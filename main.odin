@@ -24,9 +24,47 @@ client_width: i32
 client_height: i32
 needs_resize := false
 is_minimized := false
+dpi_scale: f32 = 1.0
+needs_redraw := true
+DPI_BASE :: 96.0
+WINDOW_WIDTH :: 1280
+WINDOW_HEIGHT :: 720
+
+clear_color := [4]f32{ 0xe0 / 255.0, 0xe0 / 255.0, 0x10 / 255.0, 1.0 }
+
+w32_qpc_freq: i64
+
+os_init :: proc() {
+    prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil)
+
+    freq: w32.LARGE_INTEGER
+    w32.QueryPerformanceFrequency(&freq)
+    w32_qpc_freq = i64(freq)
+}
+
+os_time_now_sec :: proc() -> f64 {
+    counter: w32.LARGE_INTEGER
+    w32.QueryPerformanceCounter(&counter)
+    now := f64(counter) / f64(w32_qpc_freq)
+    return now
+}
+
+MWMO_INPUTAVAILABLE :: 0x0004
+
+foreign import user32 "system:user32.lib"
+@(default_calling_convention = "system")
+foreign user32 {
+    MsgWaitForMultipleObjectsEx :: proc(
+        nCount:         w32.DWORD,
+        pHandles:       [^]w32.HANDLE,
+        dwMilliseconds: w32.DWORD,
+        dwWakeMask:     w32.DWORD,
+        dwFlags:        w32.DWORD,
+    ) -> w32.DWORD ---
+}
 
 main :: proc() {
-    prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil)
+    os_init()
 
     // (garbu): set DPI context
     w32_enable_dpi_awareness()
@@ -54,8 +92,16 @@ main :: proc() {
     window_ex_style : w32.DWORD = 0
 
     dpi := w32.GetDpiForSystem()
+    dpi_scale = f32(dpi) / DPI_BASE
 
-    rect := w32.RECT { 0, 0, 1280, 720 }
+    logical_width: i32 = WINDOW_WIDTH
+    logical_height: i32 = WINDOW_HEIGHT
+
+    rect := w32.RECT {
+        0, 0,
+        i32(f32(logical_width) * dpi_scale),
+        i32(f32(logical_height) * dpi_scale),
+    }
     w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
 
     // (garbu): Create Window
@@ -70,6 +116,9 @@ main :: proc() {
         fmt.printfln("cannot create the main window: %v", error)
         return
     }
+
+    actual_dpi := w32.GetDpiForWindow(window_handle)
+    if actual_dpi != 0 do dpi_scale = f32(actual_dpi) / DPI_BASE
 
     DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
     dark_true := w32.TRUE
@@ -146,7 +195,26 @@ main :: proc() {
         // =============================================================================================
         // Main Loop
         // =============================================================================================
+        blink_on := false
+        next_blink_time_sec := os_time_now_sec() + 0.5
+
         for !should_close {
+            if !needs_redraw {
+                now := os_time_now_sec()
+                timeout_ms := w32.INFINITE
+
+                if next_blink_time_sec > 0 {
+                    remaining := next_blink_time_sec - now
+                    if remaining <= 0 {
+                        timeout_ms = 0
+                    } else {
+                        timeout_ms = w32.DWORD(remaining * 1000.0) + 1
+                    }
+                }
+
+                MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            }
+
             free_all(context.temp_allocator)
 
             // (garbu): event processing
@@ -160,7 +228,25 @@ main :: proc() {
                 }
             }
 
-            render_frame(1)
+            if should_close do break
+
+            now := os_time_now_sec()
+            if next_blink_time_sec > 0 && now >= next_blink_time_sec {
+                blink_on = !blink_on
+                next_blink_time_sec = now + 0.5
+                needs_redraw = true
+
+                if blink_on {
+                    clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
+                } else {
+                    clear_color = [4]f32{ 0xe0 / 255.0, 0xe0 / 255.0, 0x10 / 255.0, 1.0 }
+                }
+            }
+
+            if needs_redraw {
+                render_frame(window_handle, 1)
+                needs_redraw = false
+            }
         }
     }
 
@@ -177,7 +263,7 @@ main :: proc() {
     w32.UnregisterClassW(WINDOW_CLASS_NAME, prog_instance)
 }
 
-render_frame :: proc(sync: u32) {
+render_frame :: proc(hwnd: w32.HWND, sync: u32) {
     if !is_minimized && needs_resize {
         device_immediate_ctx->OMSetRenderTargets(0, nil, nil)
         if render_target_view != nil {
@@ -200,12 +286,15 @@ render_frame :: proc(sync: u32) {
     }
 
     if !is_minimized {
-        t := f32(client_width % 500) / 500.0
-        clear_color := [4]f32{ 0.1 + 0.5 * t, 0.2, 0.3, 1.0 }
         device_immediate_ctx->OMSetRenderTargets(1, &render_target_view, nil)
         device_immediate_ctx->ClearRenderTargetView(render_target_view, &clear_color)
         swapchain->Present(sync, {})
     }
+
+    title := fmt.tprintf("%vx%v @ %.0f%%", client_width, client_height, dpi_scale * 100)
+    title_wstr := w32.utf8_to_wstring(title)
+    w32.SetWindowTextW(hwnd, title_wstr)
+
 }
 
 // =================================================================================================
@@ -241,17 +330,29 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             }
 
             is_minimized = wparam == w32.SIZE_MINIMIZED || width == 0 || height == 0
+            if needs_resize && swapchain != nil do render_frame(hwnd, 0)
+        case w32.WM_DPICHANGED:
+            dpi_new := u32(w32.LOWORD(wparam))
+            dpi_scale = f32(dpi_new) / DPI_BASE
 
-            if needs_resize && swapchain != nil {
-                render_frame(0)
-            }
+            rect_suggested := cast(^w32.RECT)uintptr(lparam)
+            w32.SetWindowPos(
+                hwnd, nil,
+                rect_suggested.left,
+                rect_suggested.top,
+                rect_suggested.right - rect_suggested.left,
+                rect_suggested.bottom - rect_suggested.top,
+                w32.SWP_NOZORDER | w32.SWP_NOACTIVATE
+            )
 
-            title := fmt.tprintf("%v %v", width, height)
-            title_wstr := w32.utf8_to_wstring(title)
-            w32.SetWindowTextW(hwnd, title_wstr)
-
+        // paint
+        case w32.WM_PAINT:
+            w32.ValidateRect(hwnd, nil)
+            needs_redraw = true
         case w32.WM_ERASEBKGND:
             result = 1
+
+        // default
         case:
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
     }
