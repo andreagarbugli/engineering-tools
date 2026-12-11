@@ -6,10 +6,15 @@ import "core:fmt"
 import "core:strings"
 import "core:strconv"
 
+import "core:c"
+import "core:os"
+
 import w32 "core:sys/windows"
 
 import "vendor:directx/dxgi"
 import "vendor:directx/d3d11"
+
+import stbi "vendor:stb/image"
 
 // (garbu): Windows Win32 state
 WINDOW_CLASS_NAME :: "EngineeringToolsWindowClass"
@@ -77,8 +82,120 @@ foreign user32 {
     ) -> w32.DWORD ---
 }
 
+
+draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width, height: i32, scale: f32) {
+    rtv_target := rtv
+    device_immediate_ctx->OMSetRenderTargets(1, &rtv_target, nil)
+    device_immediate_ctx->ClearRenderTargetView(rtv, &clear_color)
+
+    // udpate constant buffer
+    mapped_source: d3d11.MAPPED_SUBRESOURCE
+    {
+        hr := device_immediate_ctx->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped_source)
+        assert(hr >= 0)
+        defer device_immediate_ctx->Unmap(frame_cbuffer, 0)
+
+        frame_const := Frame_Constants {
+            viewport_size = { f32(width), f32(height) }
+        }
+        mem.copy(mapped_source.pData, &frame_const, size_of(frame_const))
+    }
+
+    // Upload quad instances (one static panel + one DPI-scaled quad centered on mouse)
+    quad_sz := 48.0 * scale
+    quads := [?]Quad_Instance{
+        {
+            pos   = { 40 * scale, 40 * scale },
+            size  = { 240 * scale, 140 * scale },
+            color = { 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }, // --sheet
+        },
+        {
+            pos   = mouse_pos - { quad_sz * 0.5, quad_sz * 0.5 },
+            size  = { quad_sz, quad_sz },
+            color = { 0xdd / 255.0, 0xde / 255.0, 0x4b / 255.0, 0.85 }, // --lime (translucent)
+        },
+    }
+
+    hr := device_immediate_ctx->Map(quad_instance_buffer, 0, .WRITE_DISCARD, {}, &mapped_source)
+    assert(hr >= 0)
+
+    mem.copy(mapped_source.pData, raw_data(quads[:]), len(quads) * size_of(Quad_Instance))
+    device_immediate_ctx->Unmap(quad_instance_buffer, 0)
+
+    // 3. Bind pipeline state, viewport, scissor, and draw
+    viewport := d3d11.VIEWPORT{
+        TopLeftX = 0,
+        TopLeftY = 0,
+        Width    = f32(width),
+        Height   = f32(height),
+        MinDepth = 0,
+        MaxDepth = 1,
+    }
+
+    scissor := d3d11.RECT{ 0, 0, width, height }
+    stride := u32(size_of(Quad_Instance))
+    offset := u32(0)
+
+    device_immediate_ctx->IASetInputLayout(quad_input_layout)
+    device_immediate_ctx->IASetPrimitiveTopology(.TRIANGLESTRIP)
+    device_immediate_ctx->IASetVertexBuffers(0, 1, &quad_instance_buffer, &stride, &offset)
+    device_immediate_ctx->VSSetShader(quad_vertex_shader, nil, 0)
+    device_immediate_ctx->VSSetConstantBuffers(0, 1, &frame_cbuffer)
+    device_immediate_ctx->PSSetShader(quad_pixel_shader, nil, 0)
+    device_immediate_ctx->RSSetState(rasterizer_state)
+    device_immediate_ctx->RSSetViewports(1, &viewport)
+    device_immediate_ctx->RSSetScissorRects(1, &scissor)
+    device_immediate_ctx->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+
+    device_immediate_ctx->DrawInstanced(4, u32(len(quads)), 0, 0)
+}
+
+
+render_frame :: proc(hwnd: w32.HWND, sync: u32) {
+    if !is_minimized && needs_resize {
+        device_immediate_ctx->OMSetRenderTargets(0, nil, nil)
+        if render_target_view != nil {
+            render_target_view->Release()
+            render_target_view = nil
+        }
+
+        hr := swapchain->ResizeBuffers(0, u32(client_width), u32(client_height), .UNKNOWN, {})
+        assert(hr >= 0)
+
+        back_buffer: ^d3d11.ITexture2D
+        hr = swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
+        assert(hr >= 0)
+        defer back_buffer->Release()
+
+        hr = device->CreateRenderTargetView(back_buffer, nil, &render_target_view)
+        assert(hr >= 0)
+
+        needs_resize = false
+    }
+
+    if !is_minimized {
+        draw_scene(render_target_view, client_width, client_height, dpi_scale)
+        swapchain->Present(sync, {})
+    }
+
+    title := fmt.tprintf("%vx%v @ %.0f%%", client_width, client_height, dpi_scale * 100)
+    title_wstr := w32.utf8_to_wstring(title)
+    w32.SetWindowTextW(hwnd, title_wstr)
+
+}
+
+
 main :: proc() {
     os_init()
+
+    shot_path := ""
+    args := os.args
+    for i := 1; i < len(args); i += 1 {
+        if args[i] == "--shot" && i + 3 < len(args) {
+            shot_path = args[i + 3]
+            break
+        }
+    }
 
     // (garbu): set DPI context
     w32_enable_dpi_awareness()
@@ -264,64 +381,115 @@ main :: proc() {
         }
         hr = device->CreateBlendState(&blend_desc, &blend_state)
 
-        // (garbu): show window
-        w32.ShowWindow(window_handle, w32.SW_SHOWNORMAL)
-        w32.SetForegroundWindow(window_handle)
+        // =========================================================================================
+        // Offscreen rendering for the goldens
+        // =========================================================================================
+        if len(shot_path) > 0 {
+            SHOT_W :: 1440
+            SHOT_H :: 900
 
-        // =============================================================================================
-        // Main Loop
-        // =============================================================================================
-        blink_on := false
-        next_blink_time_sec := os_time_now_sec() + 0.5
+            offscreen_desc := d3d11.TEXTURE2D_DESC {
+                Width      = SHOT_W,
+                Height     = SHOT_H,
+                MipLevels  = 1,
+                ArraySize  = 1,
+                Format     = .R8G8B8A8_UNORM,
+                SampleDesc = { Count = 1},
+                Usage      = .DEFAULT,
+                BindFlags  = { .RENDER_TARGET },
+            }
 
-        for !should_close {
-            if !needs_redraw {
-                now := os_time_now_sec()
-                timeout_ms := w32.INFINITE
+            offscreen_tex: ^d3d11.ITexture2D
+            hr = device->CreateTexture2D(&offscreen_desc, nil, &offscreen_tex)
+            assert(hr >= 0)
 
-                if next_blink_time_sec > 0 {
-                    remaining := next_blink_time_sec - now
-                    if remaining <= 0 {
-                        timeout_ms = 0
+            offscreen_render_target_view: ^d3d11.IRenderTargetView
+            hr = device->CreateRenderTargetView(offscreen_tex, nil, &offscreen_render_target_view)
+            assert(hr >= 0)
+
+            staging_desc := offscreen_desc
+            staging_desc.Usage          = .STAGING
+            staging_desc.BindFlags      = {}
+            staging_desc.CPUAccessFlags = { .READ }
+
+            staging_tex: ^d3d11.ITexture2D
+            hr = device->CreateTexture2D(&staging_desc, nil, &staging_tex)
+            assert(hr >= 0)
+
+            draw_scene(offscreen_render_target_view, SHOT_W, SHOT_H, 1.0)
+
+            device_immediate_ctx->CopyResource(staging_tex, offscreen_tex)
+
+            mapped_source: d3d11.MAPPED_SUBRESOURCE
+            hr = device_immediate_ctx->Map(staging_tex, 0, .READ, {}, &mapped_source)
+            assert(hr >= 0)
+
+            out_cstr := strings.clone_to_cstring(shot_path, context.temp_allocator)
+            ok := stbi.write_png(out_cstr, SHOT_W, SHOT_H, 4, mapped_source.pData, c.ptrdiff_t(mapped_source.RowPitch))
+            assert(ok != 0)
+
+            device_immediate_ctx->Unmap(staging_tex, 0)
+            fmt.printfln("wrote %s (%dx%d", shot_path, SHOT_W, SHOT_H)
+        } else {
+            // (garbu): show window
+            w32.ShowWindow(window_handle, w32.SW_SHOWNORMAL)
+            w32.SetForegroundWindow(window_handle)
+
+            // =========================================================================================
+            // Main Loop
+            // =========================================================================================
+            blink_on := false
+            next_blink_time_sec := os_time_now_sec() + 0.5
+
+            for !should_close {
+                if !needs_redraw {
+                    now := os_time_now_sec()
+                    timeout_ms := w32.INFINITE
+
+                    if next_blink_time_sec > 0 {
+                        remaining := next_blink_time_sec - now
+                        if remaining <= 0 {
+                            timeout_ms = 0
+                        } else {
+                            timeout_ms = w32.DWORD(remaining * 1000.0) + 1
+                        }
+                    }
+
+                    MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                }
+
+                free_all(context.temp_allocator)
+
+                // (garbu): event processing
+                msg: w32.MSG
+                for w32.PeekMessageW(&msg, nil, 0, 0, w32.PM_REMOVE) {
+                    if msg.message == w32.WM_QUIT {
+                        should_close = true
                     } else {
-                        timeout_ms = w32.DWORD(remaining * 1000.0) + 1
+                        w32.TranslateMessage(&msg)
+                        w32.DispatchMessageW(&msg)
                     }
                 }
 
-                MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-            }
+                if should_close do break
 
-            free_all(context.temp_allocator)
+                now := os_time_now_sec()
+                if next_blink_time_sec > 0 && now >= next_blink_time_sec {
+                    blink_on = !blink_on
+                    next_blink_time_sec = now + 0.5
+                    needs_redraw = true
 
-            // (garbu): event processing
-            msg: w32.MSG
-            for w32.PeekMessageW(&msg, nil, 0, 0, w32.PM_REMOVE) {
-                if msg.message == w32.WM_QUIT {
-                    should_close = true
-                } else {
-                    w32.TranslateMessage(&msg)
-                    w32.DispatchMessageW(&msg)
+                    if blink_on {
+                        clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
+                    } else {
+                        clear_color = [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
+                    }
                 }
-            }
 
-            if should_close do break
-
-            now := os_time_now_sec()
-            if next_blink_time_sec > 0 && now >= next_blink_time_sec {
-                blink_on = !blink_on
-                next_blink_time_sec = now + 0.5
-                needs_redraw = true
-
-                if blink_on {
-                    clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
-                } else {
-                    clear_color = [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
+                if needs_redraw {
+                    render_frame(window_handle, 1)
+                    needs_redraw = false
                 }
-            }
-
-            if needs_redraw {
-                render_frame(window_handle, 1)
-                needs_redraw = false
             }
         }
     }
@@ -337,104 +505,6 @@ main :: proc() {
     if device_immediate_ctx != nil do device_immediate_ctx->Release()
     if device != nil do device->Release()
     w32.UnregisterClassW(WINDOW_CLASS_NAME, prog_instance)
-}
-
-render_frame :: proc(hwnd: w32.HWND, sync: u32) {
-    if !is_minimized && needs_resize {
-        device_immediate_ctx->OMSetRenderTargets(0, nil, nil)
-        if render_target_view != nil {
-            render_target_view->Release()
-            render_target_view = nil
-        }
-
-        hr := swapchain->ResizeBuffers(0, u32(client_width), u32(client_height), .UNKNOWN, {})
-        assert(hr >= 0)
-
-        back_buffer: ^d3d11.ITexture2D
-        hr = swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
-        assert(hr >= 0)
-        defer back_buffer->Release()
-
-        hr = device->CreateRenderTargetView(back_buffer, nil, &render_target_view)
-        assert(hr >= 0)
-
-        needs_resize = false
-    }
-
-    if !is_minimized {
-        // clear
-        device_immediate_ctx->OMSetRenderTargets(1, &render_target_view, nil)
-        device_immediate_ctx->ClearRenderTargetView(render_target_view, &clear_color)
-
-        // udpate constant buffer
-        mapped_source: d3d11.MAPPED_SUBRESOURCE
-        {
-            hr := device_immediate_ctx->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped_source)
-            assert(hr >= 0)
-            defer device_immediate_ctx->Unmap(frame_cbuffer, 0)
-
-            frame_const := Frame_Constants {
-                viewport_size = { f32(client_width), f32(client_height) }
-            }
-            mem.copy(mapped_source.pData, &frame_const, size_of(frame_const))
-        }
-
-        // Upload quad instances (one static panel + one DPI-scaled quad centered on mouse)
-        quad_sz := 48.0 * dpi_scale
-        quads := [?]Quad_Instance{
-            {
-                pos   = { 40 * dpi_scale, 40 * dpi_scale },
-                size  = { 240 * dpi_scale, 140 * dpi_scale },
-                color = { 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }, // --sheet
-            },
-            {
-                pos   = mouse_pos - { quad_sz * 0.5, quad_sz * 0.5 },
-                size  = { quad_sz, quad_sz },
-                color = { 0xdd / 255.0, 0xde / 255.0, 0x4b / 255.0, 0.85 }, // --lime (translucent)
-            },
-        }
-
-        hr := device_immediate_ctx->Map(quad_instance_buffer, 0, .WRITE_DISCARD, {}, &mapped_source)
-        assert(hr >= 0)
-
-        mem.copy(mapped_source.pData, raw_data(quads[:]), len(quads) * size_of(Quad_Instance))
-        device_immediate_ctx->Unmap(quad_instance_buffer, 0)
-
-        // 3. Bind pipeline state, viewport, scissor, and draw
-        vp := d3d11.VIEWPORT{
-            TopLeftX = 0,
-            TopLeftY = 0,
-            Width    = f32(client_width),
-            Height   = f32(client_height),
-            MinDepth = 0,
-            MaxDepth = 1,
-        }
-
-        scissor := d3d11.RECT{ 0, 0, client_width, client_height }
-        stride := u32(size_of(Quad_Instance))
-        offset := u32(0)
-
-        device_immediate_ctx->IASetInputLayout(quad_input_layout)
-        device_immediate_ctx->IASetPrimitiveTopology(.TRIANGLESTRIP)
-        device_immediate_ctx->IASetVertexBuffers(0, 1, &quad_instance_buffer, &stride, &offset)
-        device_immediate_ctx->VSSetShader(quad_vertex_shader, nil, 0)
-        device_immediate_ctx->VSSetConstantBuffers(0, 1, &frame_cbuffer)
-        device_immediate_ctx->PSSetShader(quad_pixel_shader, nil, 0)
-        device_immediate_ctx->RSSetState(rasterizer_state)
-        device_immediate_ctx->RSSetViewports(1, &vp)
-        device_immediate_ctx->RSSetScissorRects(1, &scissor)
-        device_immediate_ctx->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
-
-        device_immediate_ctx->DrawInstanced(4, u32(len(quads)), 0, 0)
-
-        // present
-        swapchain->Present(sync, {})
-    }
-
-    title := fmt.tprintf("%vx%v @ %.0f%%", client_width, client_height, dpi_scale * 100)
-    title_wstr := w32.utf8_to_wstring(title)
-    w32.SetWindowTextW(hwnd, title_wstr)
-
 }
 
 // =================================================================================================
