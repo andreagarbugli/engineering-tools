@@ -1,8 +1,13 @@
 package main
 
 import "base:runtime"
+import "core:mem"
 import "core:fmt"
+import "core:strings"
+import "core:strconv"
+
 import w32 "core:sys/windows"
+
 import "vendor:directx/dxgi"
 import "vendor:directx/d3d11"
 
@@ -18,10 +23,19 @@ device_immediate_ctx: ^d3d11.IDeviceContext
 swapchain:            ^dxgi.ISwapChain1
 render_target_view:   ^d3d11.IRenderTargetView
 
+quad_vertex_shader:   ^d3d11.IVertexShader
+quad_pixel_shader:    ^d3d11.IPixelShader
+quad_input_layout:    ^d3d11.IInputLayout
+quad_instance_buffer: ^d3d11.IBuffer
+frame_cbuffer:        ^d3d11.IBuffer
+rasterizer_state:     ^d3d11.IRasterizerState
+blend_state:          ^d3d11.IBlendState
+
 // (garbu): App platform independent state
 should_close := false
 client_width: i32
 client_height: i32
+mouse_pos: [2]f32
 needs_resize := false
 is_minimized := false
 dpi_scale: f32 = 1.0
@@ -30,7 +44,7 @@ DPI_BASE :: 96.0
 WINDOW_WIDTH :: 1280
 WINDOW_HEIGHT :: 720
 
-clear_color := [4]f32{ 0xe0 / 255.0, 0xe0 / 255.0, 0x10 / 255.0, 1.0 }
+clear_color := [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
 
 w32_qpc_freq: i64
 
@@ -188,6 +202,68 @@ main :: proc() {
 
         dxgi_device->Release()
 
+        // first Shader
+        vertex_shader_blob := compile_shader(QUAD_HLSL, "vs_main", "vs_5_0")
+        pixel_shader_blob := compile_shader(QUAD_HLSL, "ps_main", "ps_5_0")
+
+        hr = device->CreateVertexShader(vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(), nil, &quad_vertex_shader);
+        assert(hr >= 0)
+        hr = device->CreatePixelShader(pixel_shader_blob->GetBufferPointer(), pixel_shader_blob->GetBufferSize(), nil, &quad_pixel_shader);
+        assert(hr >= 0)
+
+        layout_desc := []d3d11.INPUT_ELEMENT_DESC {
+            { "INST_POS",   0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, pos)),   .INSTANCE_DATA, 1 },
+            { "INST_SIZE",  0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, size)),  .INSTANCE_DATA, 1 },
+            { "INST_COLOR", 0, .R32G32B32A32_FLOAT, 0, u32(offset_of(Quad_Instance, color)), .INSTANCE_DATA, 1 },
+        }
+        hr = device->CreateInputLayout(
+            raw_data(layout_desc[:]), cast(u32)len(layout_desc),
+            vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(),
+            &quad_input_layout
+        )
+        assert(hr >= 0)
+
+        vertex_shader_blob->Release()
+        pixel_shader_blob->Release()
+
+        // constant buffer
+        cbuffer_desc := d3d11.BUFFER_DESC {
+            ByteWidth      = size_of(Frame_Constants),
+            Usage          = .DYNAMIC,
+            BindFlags      = { .CONSTANT_BUFFER },
+            CPUAccessFlags = { .WRITE },
+        }
+        hr = device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
+
+        instance_buffer_desc := d3d11.BUFFER_DESC {
+            ByteWidth      = MAX_QUADS * size_of(Quad_Instance),
+            Usage          = .DYNAMIC,
+            BindFlags      = { .VERTEX_BUFFER },
+            CPUAccessFlags = { .WRITE },
+        }
+        hr = device->CreateBuffer(&instance_buffer_desc, nil, &quad_instance_buffer)
+
+        rasterizer_state_desc := d3d11.RASTERIZER_DESC {
+            FillMode      = .SOLID,
+            CullMode      = .NONE,
+            ScissorEnable = true,
+        }
+        hr = device->CreateRasterizerState(&rasterizer_state_desc, &rasterizer_state)
+        assert(hr >= 0)
+
+        blend_desc := d3d11.BLEND_DESC{}
+        blend_desc.RenderTarget[0] = d3d11.RENDER_TARGET_BLEND_DESC {
+            BlendEnable           = true,
+            SrcBlend              = .ONE,
+            DestBlend             = .INV_SRC_ALPHA,
+            BlendOp               = .ADD,
+            SrcBlendAlpha         = .ONE,
+            DestBlendAlpha        = .INV_SRC_ALPHA,
+            BlendOpAlpha          = .ADD,
+            RenderTargetWriteMask = u8(transmute(u32)d3d11.COLOR_WRITE_ENABLE_ALL),
+        }
+        hr = device->CreateBlendState(&blend_desc, &blend_state)
+
         // (garbu): show window
         w32.ShowWindow(window_handle, w32.SW_SHOWNORMAL)
         w32.SetForegroundWindow(window_handle)
@@ -239,7 +315,7 @@ main :: proc() {
                 if blink_on {
                     clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
                 } else {
-                    clear_color = [4]f32{ 0xe0 / 255.0, 0xe0 / 255.0, 0x10 / 255.0, 1.0 }
+                    clear_color = [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
                 }
             }
 
@@ -286,8 +362,72 @@ render_frame :: proc(hwnd: w32.HWND, sync: u32) {
     }
 
     if !is_minimized {
+        // clear
         device_immediate_ctx->OMSetRenderTargets(1, &render_target_view, nil)
         device_immediate_ctx->ClearRenderTargetView(render_target_view, &clear_color)
+
+        // udpate constant buffer
+        mapped_source: d3d11.MAPPED_SUBRESOURCE
+        {
+            hr := device_immediate_ctx->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped_source)
+            assert(hr >= 0)
+            defer device_immediate_ctx->Unmap(frame_cbuffer, 0)
+
+            frame_const := Frame_Constants {
+                viewport_size = { f32(client_width), f32(client_height) }
+            }
+            mem.copy(mapped_source.pData, &frame_const, size_of(frame_const))
+        }
+
+        // Upload quad instances (one static panel + one DPI-scaled quad centered on mouse)
+        quad_sz := 48.0 * dpi_scale
+        quads := [?]Quad_Instance{
+            {
+                pos   = { 40 * dpi_scale, 40 * dpi_scale },
+                size  = { 240 * dpi_scale, 140 * dpi_scale },
+                color = { 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }, // --sheet
+            },
+            {
+                pos   = mouse_pos - { quad_sz * 0.5, quad_sz * 0.5 },
+                size  = { quad_sz, quad_sz },
+                color = { 0xdd / 255.0, 0xde / 255.0, 0x4b / 255.0, 0.85 }, // --lime (translucent)
+            },
+        }
+
+        hr := device_immediate_ctx->Map(quad_instance_buffer, 0, .WRITE_DISCARD, {}, &mapped_source)
+        assert(hr >= 0)
+
+        mem.copy(mapped_source.pData, raw_data(quads[:]), len(quads) * size_of(Quad_Instance))
+        device_immediate_ctx->Unmap(quad_instance_buffer, 0)
+
+        // 3. Bind pipeline state, viewport, scissor, and draw
+        vp := d3d11.VIEWPORT{
+            TopLeftX = 0,
+            TopLeftY = 0,
+            Width    = f32(client_width),
+            Height   = f32(client_height),
+            MinDepth = 0,
+            MaxDepth = 1,
+        }
+
+        scissor := d3d11.RECT{ 0, 0, client_width, client_height }
+        stride := u32(size_of(Quad_Instance))
+        offset := u32(0)
+
+        device_immediate_ctx->IASetInputLayout(quad_input_layout)
+        device_immediate_ctx->IASetPrimitiveTopology(.TRIANGLESTRIP)
+        device_immediate_ctx->IASetVertexBuffers(0, 1, &quad_instance_buffer, &stride, &offset)
+        device_immediate_ctx->VSSetShader(quad_vertex_shader, nil, 0)
+        device_immediate_ctx->VSSetConstantBuffers(0, 1, &frame_cbuffer)
+        device_immediate_ctx->PSSetShader(quad_pixel_shader, nil, 0)
+        device_immediate_ctx->RSSetState(rasterizer_state)
+        device_immediate_ctx->RSSetViewports(1, &vp)
+        device_immediate_ctx->RSSetScissorRects(1, &scissor)
+        device_immediate_ctx->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+
+        device_immediate_ctx->DrawInstanced(4, u32(len(quads)), 0, 0)
+
+        // present
         swapchain->Present(sync, {})
     }
 
@@ -317,6 +457,11 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             key_code := u32(wparam)
             if w32.VK_ESCAPE == key_code do should_close = true
 
+        // mouse
+        case w32.WM_MOUSEMOVE:
+            mouse_pos.x = f32(w32.GET_X_LPARAM(lparam))
+            mouse_pos.y = f32(w32.GET_Y_LPARAM(lparam))
+            needs_redraw = true
 
         // Sizing
         case w32.WM_SIZE:
@@ -372,3 +517,89 @@ w32_enable_dpi_awareness :: proc() -> bool {
 
     return ok == w32.TRUE
 }
+
+// =================================================================================================
+// GPU Renderer
+// =================================================================================================
+
+import "vendor:directx/d3d_compiler"
+
+MAX_QUADS :: 1024
+
+Frame_Constants :: struct {
+    viewport_size: [2]f32,
+    _pad:          [2]f32,
+}
+
+Quad_Instance :: struct {
+    pos:    [2]f32, // top-left in physical pixels
+    size:   [2]f32, // width, height, in physical pixels
+    color:  [4]f32, // straight RGBA in gamma space
+}
+
+compile_shader :: proc(src, entry, target: string) -> ^d3d11.IBlob {
+    flags: u32 = 0
+    when ODIN_DEBUG {
+        flags = transmute(u32)d3d_compiler.D3DCOMPILE{ .DEBUG, .SKIP_OPTIMIZATION }
+    }
+
+    blob, err_blob: ^d3d11.IBlob
+
+    entry_cstr := strings.clone_to_cstring(entry, context.temp_allocator)
+    target_cstr := strings.clone_to_cstring(target, context.temp_allocator)
+
+    hr := d3d_compiler.Compile(
+        raw_data(src), len(src), "quad.hlsl",
+        nil, nil, entry_cstr, target_cstr,
+        flags, 0, &blob, &err_blob
+    )
+    if err_blob != nil {
+        err_buff := cast([^]u8)err_blob->GetBufferPointer()
+        err_buf_size := err_blob->GetBufferSize()
+        msg := string(err_buff[:err_buf_size])
+        fmt.eprintfln("HLSL compiler: %s", msg)
+        err_blob->Release()
+    }
+    assert(hr >= 0)
+
+    return blob
+}
+
+QUAD_HLSL :: `
+cbuffer FrameConstants : register(b0) {
+    float2 viewport_size;
+    float2 _pad;
+};
+
+struct VS_Input {
+    uint   vid   : SV_VertexID;
+    float2 pos   : INST_POS;
+    float2 size  : INST_SIZE;
+    float4 color : INST_COLOR;
+};
+
+struct PS_InOut {
+    float4 pos   : SV_Position;
+    float4 color : COLOR0;
+};
+
+PS_InOut vs_main(VS_Input input) {
+    // TRIANGLESTRIP corners: 0=(0, 0), 1=(1, 0), 2=(0, 1), 3=(1, 1)
+    float2 corner = float2(input.vid & 1, (input.vid >> 1) & 1);
+    float2 px = input.pos + corner * input.size;
+
+    float2 ndc;
+    ndc.x = (px.x / viewport_size.x) * 2.0 - 1.0;
+    ndc.y = 1.0 - (px.y / viewport_size.y) * 2.0;
+
+    PS_InOut output;
+    output.pos = float4(ndc, 0.0, 1.0);
+    output.color = input.color;
+    return output;
+}
+
+float4 ps_main(PS_InOut input) : SV_Target {
+    // Premultiply RGB by alpha to match Src=ONE, Dest=INV_SRC_ALPHA
+    return float4(input.color.rgb * input.color.a, input.color.a);
+}
+`
