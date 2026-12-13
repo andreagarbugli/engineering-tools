@@ -1,32 +1,104 @@
 package main
 
 import "base:runtime"
-import "core:mem"
-import "core:fmt"
-import "core:strings"
-import "core:strconv"
-
 import "core:c"
+import "core:fmt"
+import "core:mem"
 import "core:os"
-
+import "core:slice"
+import "core:strconv"
+import "core:strings"
 import w32 "core:sys/windows"
-
-import "vendor:directx/dxgi"
 import "vendor:directx/d3d11"
-
+import "vendor:directx/d3d_compiler"
+import "vendor:directx/dxgi"
 import stbi "vendor:stb/image"
 
-// (garbu): Windows Win32 state
-WINDOW_CLASS_NAME :: "EngineeringToolsWindowClass"
-prog_instance: w32.HINSTANCE
+// =================================================================================================
+// Constants & Limits
+// =================================================================================================
 
-// (garbu): D3D11 state
-factory:              ^dxgi.IFactory2
-adapter:              ^dxgi.IAdapter
-device:               ^d3d11.IDevice
-device_immediate_ctx: ^d3d11.IDeviceContext
-swapchain:            ^dxgi.ISwapChain1
-render_target_view:   ^d3d11.IRenderTargetView
+WINDOW_CLASS_NAME        :: "EngineeringToolsWindowClass"
+DPI_BASE                 :: 96.0
+WINDOW_WIDTH_DEFAULT_PX  :: 1280
+WINDOW_HEIGHT_DEFAULT_PX :: 720
+SHOT_WIDTH_PX            :: 1440
+SHOT_HEIGHT_PX           :: 900
+BENCH_WIDTH_PX           :: 2560
+BENCH_HEIGHT_PX          :: 1440
+BENCH_FRAMES_DEFAULT     :: 2000
+BENCH_WARMUP_FRAMES      :: 10
+WM_EVENTS_PER_FRAME_MAX  :: 256
+QUAD_COUNT_MAX           :: 1024
+GPU_TIMER_RING_COUNT     :: 4
+GPU_TIMER_POLL_MAX       :: 1_000_000
+MWMO_INPUTAVAILABLE      :: 0x0004
+
+#assert(GPU_TIMER_RING_COUNT >= 3)
+
+// =================================================================================================
+// Types
+// =================================================================================================
+
+Run_Mode :: enum {
+    Interactive,
+    Shot,
+    Bench,
+}
+
+Alloc_Counter :: struct {
+    backing:           mem.Allocator,
+    alloc_frame_count: int,
+    alloc_total_count: int,
+    in_frame:          bool,
+}
+
+Frame_Constants :: struct {
+    viewport_size_px: [2]f32,
+    _pad:             [2]f32,
+}
+#assert(size_of(Frame_Constants) % 16 == 0)
+
+Quad_Instance :: struct {
+    pos_px:  [2]f32, // top-left in physical pixels
+    size_px: [2]f32, // width, height in physical pixels
+    color:   [4]f32, // straight RGBA in gamma space
+}
+#assert(size_of(Quad_Instance) == 32)
+
+GPU_Timer_Slot :: struct {
+    disjoint: ^d3d11.IQuery,
+    ts_start: ^d3d11.IQuery,
+    ts_end:   ^d3d11.IQuery,
+    written:  bool,
+}
+
+Offscreen_Target :: struct {
+    texture:   ^d3d11.ITexture2D,
+    rtv:       ^d3d11.IRenderTargetView,
+    width_px:  u32,
+    height_px: u32,
+}
+
+// =================================================================================================
+// Global State (single-file M0; splits cleanly into core/os + core/rhi once stable)
+// =================================================================================================
+
+app_context:   runtime.Context
+alloc_counter: Alloc_Counter
+
+// OS / Win32 state
+prog_instance: w32.HINSTANCE
+window_handle: w32.HWND
+w32_qpc_freq:  i64
+
+// D3D11 state
+dxgi_factory:         ^dxgi.IFactory2
+dxgi_adapter:         ^dxgi.IAdapter
+d3d_device:           ^d3d11.IDevice
+d3d_device_context:   ^d3d11.IDeviceContext
+dxgi_swapchain:       ^dxgi.ISwapChain1
+swapchain_rtv:        ^d3d11.IRenderTargetView
 
 quad_vertex_shader:   ^d3d11.IVertexShader
 quad_pixel_shader:    ^d3d11.IPixelShader
@@ -36,39 +108,28 @@ frame_cbuffer:        ^d3d11.IBuffer
 rasterizer_state:     ^d3d11.IRasterizerState
 blend_state:          ^d3d11.IBlendState
 
-// (garbu): App platform independent state
-should_close := false
-client_width: i32
-client_height: i32
-mouse_pos: [2]f32
-needs_resize := false
-is_minimized := false
-dpi_scale: f32 = 1.0
-needs_redraw := true
-DPI_BASE :: 96.0
-WINDOW_WIDTH :: 1280
-WINDOW_HEIGHT :: 720
+gpu_timers:            [GPU_TIMER_RING_COUNT]GPU_Timer_Slot
+gpu_timer_frame_count: u64
+gpu_last_time_ms:      f64
+cpu_last_time_ms:      f64
+frame_draw_count:      u32
+frame_instance_count:  u32
+
+// App state
+should_close:     bool
+client_width_px:  i32
+client_height_px: i32
+mouse_pos_px:     [2]f32
+needs_resize:     bool
+is_minimized:     bool
+dpi_scale:        f32 = 1.0
+needs_redraw:     bool = true
 
 clear_color := [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
 
-w32_qpc_freq: i64
-
-os_init :: proc() {
-    prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil)
-
-    freq: w32.LARGE_INTEGER
-    w32.QueryPerformanceFrequency(&freq)
-    w32_qpc_freq = i64(freq)
-}
-
-os_time_now_sec :: proc() -> f64 {
-    counter: w32.LARGE_INTEGER
-    w32.QueryPerformanceCounter(&counter)
-    now := f64(counter) / f64(w32_qpc_freq)
-    return now
-}
-
-MWMO_INPUTAVAILABLE :: 0x0004
+// =================================================================================================
+// Foreign Win32 Declarations
+// =================================================================================================
 
 foreign import user32 "system:user32.lib"
 @(default_calling_convention = "system")
@@ -82,128 +143,474 @@ foreign user32 {
     ) -> w32.DWORD ---
 }
 
+// =================================================================================================
+// Allocation Counter
+// =================================================================================================
 
-draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width, height: i32, scale: f32) {
-    rtv_target := rtv
-    device_immediate_ctx->OMSetRenderTargets(1, &rtv_target, nil)
-    device_immediate_ctx->ClearRenderTargetView(rtv, &clear_color)
-
-    // udpate constant buffer
-    mapped_source: d3d11.MAPPED_SUBRESOURCE
-    {
-        hr := device_immediate_ctx->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped_source)
-        assert(hr >= 0)
-        defer device_immediate_ctx->Unmap(frame_cbuffer, 0)
-
-        frame_const := Frame_Constants {
-            viewport_size = { f32(width), f32(height) }
+counting_allocation_proc :: proc(
+    allocator_data: rawptr,
+    mode:           mem.Allocator_Mode,
+    size_bytes:     int,
+    alignment:      int,
+    old_memory:     rawptr,
+    old_size_bytes: int,
+    loc := #caller_location,
+) -> ([]byte, mem.Allocator_Error) {
+    counter := cast(^Alloc_Counter)allocator_data
+    #partial switch mode {
+    case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+        counter.alloc_frame_count += 1
+        counter.alloc_total_count += 1
+        if counter.in_frame {
+            fmt.eprintfln("HEAP ALLOC IN FRAME: %v (%d bytes)", loc, size_bytes)
         }
-        mem.copy(mapped_source.pData, &frame_const, size_of(frame_const))
+    }
+    return counter.backing.procedure(
+        counter.backing.data, mode, size_bytes, alignment, old_memory, old_size_bytes, loc,
+    )
+}
+
+// =================================================================================================
+// Entry Point
+// =================================================================================================
+
+main :: proc() {
+    alloc_counter.backing = context.allocator
+    context.allocator = mem.Allocator{
+        procedure = counting_allocation_proc,
+        data      = &alloc_counter,
+    }
+    app_context = context
+
+    os_init()
+    startup_start_sec := os_time_now_sec()
+
+    // Parse CLI flags:
+    //   --shot <workspace> <dark|light> <out.png>
+    //   --bench <scene> [--frames N]
+    run_mode := Run_Mode.Interactive
+    shot_path := ""
+    bench_scene := ""
+    bench_frame_count := BENCH_FRAMES_DEFAULT
+
+    args := os.args
+    for i := 1; i < len(args); i += 1 {
+        if args[i] == "--shot" && i + 3 < len(args) {
+            run_mode = .Shot
+            shot_path = args[i + 3]
+            i += 3
+        } else if args[i] == "--bench" && i + 1 < len(args) {
+            run_mode = .Bench
+            bench_scene = args[i + 1]
+            i += 1
+        } else if args[i] == "--frames" && i + 1 < len(args) {
+            parsed_count, ok := strconv.parse_int(args[i + 1])
+            if ok && parsed_count > 0 {
+                bench_frame_count = parsed_count
+            }
+            i += 1
+        }
+    }
+
+    assert(wm_init())
+    assert(rhi_init())
+    defer {
+        rhi_shutdown()
+        wm_shutdown()
+    }
+
+    switch run_mode {
+    case .Shot:
+        run_shot_mode(shot_path)
+    case .Bench:
+        run_bench_mode(bench_scene, bench_frame_count, startup_start_sec)
+    case .Interactive:
+        run_interactive_mode(startup_start_sec)
+    }
+}
+
+run_shot_mode :: proc(out_path: string) {
+    assert(len(out_path) > 0)
+
+    target := rhi_offscreen_target_create(SHOT_WIDTH_PX, SHOT_HEIGHT_PX)
+    defer rhi_offscreen_target_destroy(&target)
+
+    staging_desc := d3d11.TEXTURE2D_DESC{
+        Width          = SHOT_WIDTH_PX,
+        Height         = SHOT_HEIGHT_PX,
+        MipLevels      = 1,
+        ArraySize      = 1,
+        Format         = .R8G8B8A8_UNORM,
+        SampleDesc     = { Count = 1 },
+        Usage          = .STAGING,
+        BindFlags      = {},
+        CPUAccessFlags = { .READ },
+    }
+    staging_tex: ^d3d11.ITexture2D
+    hr := d3d_device->CreateTexture2D(&staging_desc, nil, &staging_tex)
+    assert(hr >= 0)
+    defer staging_tex->Release()
+
+    draw_scene(target.rtv, SHOT_WIDTH_PX, SHOT_HEIGHT_PX, 1.0)
+    d3d_device_context->CopyResource(staging_tex, target.texture)
+
+    mapped: d3d11.MAPPED_SUBRESOURCE
+    hr = d3d_device_context->Map(staging_tex, 0, .READ, {}, &mapped)
+    assert(hr >= 0)
+    defer d3d_device_context->Unmap(staging_tex, 0)
+
+    out_cstr := strings.clone_to_cstring(out_path, context.temp_allocator)
+    ok := stbi.write_png(out_cstr, SHOT_WIDTH_PX, SHOT_HEIGHT_PX, 4, mapped.pData, c.ptrdiff_t(mapped.RowPitch))
+    assert(ok != 0)
+
+    fmt.printfln("wrote %s (%dx%d)", out_path, SHOT_WIDTH_PX, SHOT_HEIGHT_PX)
+}
+
+run_bench_mode :: proc(scene_name: string, frame_count: int, startup_start_sec: f64) {
+    assert(frame_count > 0)
+
+    target := rhi_offscreen_target_create(BENCH_WIDTH_PX, BENCH_HEIGHT_PX)
+    defer rhi_offscreen_target_destroy(&target)
+
+    // Pre-allocate sample buffers before the measured loop so steady state stays at 0 heap allocs.
+    cpu_samples_ms := make([]f64, frame_count)
+    defer delete(cpu_samples_ms)
+    gpu_samples_ms := make([dynamic]f64, 0, frame_count)
+    defer delete(gpu_samples_ms)
+
+    startup_alloc_count := alloc_counter.alloc_total_count
+
+    for _ in 0 ..< BENCH_WARMUP_FRAMES {
+        gpu_timer_begin()
+        draw_scene(target.rtv, BENCH_WIDTH_PX, BENCH_HEIGHT_PX, 1.0)
+        _, _ = gpu_timer_end(wait_for_oldest = true)
+    }
+    first_frame_ms := (os_time_now_sec() - startup_start_sec) * 1000.0
+
+    alloc_frame_max := 0
+    alloc_counter.in_frame = true
+    for frame_index in 0 ..< frame_count {
+        free_all(context.temp_allocator)
+        alloc_counter.alloc_frame_count = 0
+
+        frame_start_sec := os_time_now_sec()
+        gpu_timer_begin()
+        draw_scene(target.rtv, BENCH_WIDTH_PX, BENCH_HEIGHT_PX, 1.0)
+        cpu_samples_ms[frame_index] = (os_time_now_sec() - frame_start_sec) * 1000.0
+
+        // Read back the oldest in-flight slot outside the CPU timer so CPU measures submission only.
+        if gpu_ms, ok := gpu_timer_end(wait_for_oldest = true); ok {
+            append(&gpu_samples_ms, gpu_ms)
+        }
+
+        if alloc_counter.alloc_frame_count > alloc_frame_max {
+            alloc_frame_max = alloc_counter.alloc_frame_count
+        }
+    }
+    alloc_counter.in_frame = false
+
+    slice.sort(cpu_samples_ms)
+    slice.sort(gpu_samples_ms[:])
+
+    cpu_p50_ms := cpu_samples_ms[len(cpu_samples_ms) * 50 / 100]
+    cpu_p99_ms := cpu_samples_ms[len(cpu_samples_ms) * 99 / 100]
+    cpu_max_ms := cpu_samples_ms[len(cpu_samples_ms) - 1]
+
+    gpu_p50_ms, gpu_p99_ms, gpu_max_ms: f64
+    if len(gpu_samples_ms) > 0 {
+        gpu_p50_ms = gpu_samples_ms[len(gpu_samples_ms) * 50 / 100]
+        gpu_p99_ms = gpu_samples_ms[len(gpu_samples_ms) * 99 / 100]
+        gpu_max_ms = gpu_samples_ms[len(gpu_samples_ms) - 1]
+    }
+
+    fmt.printfln(
+        "bench %s (%d frames @ %dx%d) | first_frame=%.2fms | startup_allocs=%d frame_allocs_max=%d",
+        scene_name, frame_count, BENCH_WIDTH_PX, BENCH_HEIGHT_PX,
+        first_frame_ms, startup_alloc_count, alloc_frame_max,
+    )
+    fmt.printfln(
+        "  CPU: p50=%.3fms p99=%.3fms max=%.3fms | GPU (%d samples): p50=%.3fms p99=%.3fms max=%.3fms",
+        cpu_p50_ms, cpu_p99_ms, cpu_max_ms,
+        len(gpu_samples_ms), gpu_p50_ms, gpu_p99_ms, gpu_max_ms,
+    )
+}
+
+run_interactive_mode :: proc(startup_start_sec: f64) {
+    wm_window_show(window_handle)
+
+    // Render frame 0 immediately to measure startup-to-first-frame latency.
+    render_frame(window_handle, 1)
+    needs_redraw = false
+    first_frame_ms := (os_time_now_sec() - startup_start_sec) * 1000.0
+    fmt.printfln(
+        "first_frame=%.2fms | startup_allocs=%d",
+        first_frame_ms, alloc_counter.alloc_total_count,
+    )
+
+    blink_on := false
+    next_blink_time_sec := os_time_now_sec() + 0.5
+
+    alloc_counter.in_frame = true
+    defer { alloc_counter.in_frame = false }
+
+    for !wm_window_should_close() {
+        if !needs_redraw {
+            timeout_ms := u32(w32.INFINITE)
+            if next_blink_time_sec > 0 {
+                remaining_sec := next_blink_time_sec - os_time_now_sec()
+                if remaining_sec <= 0 {
+                    timeout_ms = 0
+                } else {
+                    timeout_ms = u32(remaining_sec * 1000.0) + 1
+                }
+            }
+            wm_wait_events(timeout_ms)
+        }
+
+        free_all(context.temp_allocator)
+        alloc_counter.alloc_frame_count = 0
+
+        wm_process_events()
+        if wm_window_should_close() do break
+
+        now_sec := os_time_now_sec()
+        if next_blink_time_sec > 0 && now_sec >= next_blink_time_sec {
+            blink_on = !blink_on
+            next_blink_time_sec = now_sec + 0.5
+            needs_redraw = true
+
+            if blink_on {
+                clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
+            } else {
+                clear_color = [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
+            }
+        }
+
+        if needs_redraw {
+            render_frame(window_handle, 1)
+            needs_redraw = false
+        }
+    }
+}
+
+// =================================================================================================
+// Scene & Frame Rendering
+// =================================================================================================
+
+draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32, scale: f32) {
+    assert(rtv != nil)
+    assert(width_px > 0)
+    assert(height_px > 0)
+
+    rtv_target := rtv
+    d3d_device_context->OMSetRenderTargets(1, &rtv_target, nil)
+    d3d_device_context->ClearRenderTargetView(rtv, &clear_color)
+
+    // Update per-frame constant buffer
+    mapped: d3d11.MAPPED_SUBRESOURCE
+    {
+        hr := d3d_device_context->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)
+        assert(hr >= 0)
+        defer d3d_device_context->Unmap(frame_cbuffer, 0)
+
+        frame_constants := Frame_Constants{
+            viewport_size_px = { f32(width_px), f32(height_px) },
+        }
+        mem.copy(mapped.pData, &frame_constants, size_of(frame_constants))
     }
 
     // Upload quad instances (one static panel + one DPI-scaled quad centered on mouse)
-    quad_sz := 48.0 * scale
+    quad_size_px := 48.0 * scale
     quads := [?]Quad_Instance{
         {
-            pos   = { 40 * scale, 40 * scale },
-            size  = { 240 * scale, 140 * scale },
-            color = { 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }, // --sheet
+            pos_px  = { 40 * scale, 40 * scale },
+            size_px = { 240 * scale, 140 * scale },
+            color   = { 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }, // --sheet
         },
         {
-            pos   = mouse_pos - { quad_sz * 0.5, quad_sz * 0.5 },
-            size  = { quad_sz, quad_sz },
-            color = { 0xdd / 255.0, 0xde / 255.0, 0x4b / 255.0, 0.85 }, // --lime (translucent)
+            pos_px  = mouse_pos_px - { quad_size_px * 0.5, quad_size_px * 0.5 },
+            size_px = { quad_size_px, quad_size_px },
+            color   = { 0xdd / 255.0, 0xde / 255.0, 0x4b / 255.0, 0.85 }, // --lime
         },
     }
+    assert(len(quads) <= QUAD_COUNT_MAX)
 
-    hr := device_immediate_ctx->Map(quad_instance_buffer, 0, .WRITE_DISCARD, {}, &mapped_source)
-    assert(hr >= 0)
+    {
+        hr := d3d_device_context->Map(quad_instance_buffer, 0, .WRITE_DISCARD, {}, &mapped)
+        assert(hr >= 0)
+        defer d3d_device_context->Unmap(quad_instance_buffer, 0)
 
-    mem.copy(mapped_source.pData, raw_data(quads[:]), len(quads) * size_of(Quad_Instance))
-    device_immediate_ctx->Unmap(quad_instance_buffer, 0)
+        mem.copy(mapped.pData, raw_data(quads[:]), len(quads) * size_of(Quad_Instance))
+    }
 
-    // 3. Bind pipeline state, viewport, scissor, and draw
+    // Bind pipeline state, viewport, scissor, and draw
     viewport := d3d11.VIEWPORT{
         TopLeftX = 0,
         TopLeftY = 0,
-        Width    = f32(width),
-        Height   = f32(height),
+        Width    = f32(width_px),
+        Height   = f32(height_px),
         MinDepth = 0,
         MaxDepth = 1,
     }
+    scissor := d3d11.RECT{ 0, 0, width_px, height_px }
+    stride_bytes := u32(size_of(Quad_Instance))
+    offset_bytes := u32(0)
 
-    scissor := d3d11.RECT{ 0, 0, width, height }
-    stride := u32(size_of(Quad_Instance))
-    offset := u32(0)
+    d3d_device_context->IASetInputLayout(quad_input_layout)
+    d3d_device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
+    d3d_device_context->IASetVertexBuffers(0, 1, &quad_instance_buffer, &stride_bytes, &offset_bytes)
+    d3d_device_context->VSSetShader(quad_vertex_shader, nil, 0)
+    d3d_device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
+    d3d_device_context->PSSetShader(quad_pixel_shader, nil, 0)
+    d3d_device_context->RSSetState(rasterizer_state)
+    d3d_device_context->RSSetViewports(1, &viewport)
+    d3d_device_context->RSSetScissorRects(1, &scissor)
+    d3d_device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
 
-    device_immediate_ctx->IASetInputLayout(quad_input_layout)
-    device_immediate_ctx->IASetPrimitiveTopology(.TRIANGLESTRIP)
-    device_immediate_ctx->IASetVertexBuffers(0, 1, &quad_instance_buffer, &stride, &offset)
-    device_immediate_ctx->VSSetShader(quad_vertex_shader, nil, 0)
-    device_immediate_ctx->VSSetConstantBuffers(0, 1, &frame_cbuffer)
-    device_immediate_ctx->PSSetShader(quad_pixel_shader, nil, 0)
-    device_immediate_ctx->RSSetState(rasterizer_state)
-    device_immediate_ctx->RSSetViewports(1, &viewport)
-    device_immediate_ctx->RSSetScissorRects(1, &scissor)
-    device_immediate_ctx->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+    d3d_device_context->DrawInstanced(4, u32(len(quads)), 0, 0)
 
-    device_immediate_ctx->DrawInstanced(4, u32(len(quads)), 0, 0)
+    frame_draw_count = 1
+    frame_instance_count = u32(len(quads))
 }
 
-
-render_frame :: proc(hwnd: w32.HWND, sync: u32) {
+render_frame :: proc(window: w32.HWND, sync_interval: u32) {
     if !is_minimized && needs_resize {
-        device_immediate_ctx->OMSetRenderTargets(0, nil, nil)
-        if render_target_view != nil {
-            render_target_view->Release()
-            render_target_view = nil
+        d3d_device_context->OMSetRenderTargets(0, nil, nil)
+        if swapchain_rtv != nil {
+            swapchain_rtv->Release()
+            swapchain_rtv = nil
         }
 
-        hr := swapchain->ResizeBuffers(0, u32(client_width), u32(client_height), .UNKNOWN, {})
+        hr := dxgi_swapchain->ResizeBuffers(0, u32(client_width_px), u32(client_height_px), .UNKNOWN, {})
         assert(hr >= 0)
 
-        back_buffer: ^d3d11.ITexture2D
-        hr = swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
-        assert(hr >= 0)
-        defer back_buffer->Release()
-
-        hr = device->CreateRenderTargetView(back_buffer, nil, &render_target_view)
-        assert(hr >= 0)
-
+        rhi_swapchain_create_rtv()
         needs_resize = false
     }
 
     if !is_minimized {
-        draw_scene(render_target_view, client_width, client_height, dpi_scale)
-        swapchain->Present(sync, {})
+        frame_start_sec := os_time_now_sec()
+        gpu_timer_begin()
+        draw_scene(swapchain_rtv, client_width_px, client_height_px, dpi_scale)
+        if gpu_ms, ok := gpu_timer_end(wait_for_oldest = false); ok {
+            gpu_last_time_ms = gpu_ms
+        }
+        cpu_last_time_ms = (os_time_now_sec() - frame_start_sec) * 1000.0
+
+        dxgi_swapchain->Present(sync_interval, {})
     }
 
-    title := fmt.tprintf("%vx%v @ %.0f%%", client_width, client_height, dpi_scale * 100)
+    title := fmt.tprintf(
+        "%dx%d @ %.0f%% | cpu %.2fms gpu %.2fms | draws %d inst %d allocs %d",
+        client_width_px, client_height_px, dpi_scale * 100,
+        cpu_last_time_ms, gpu_last_time_ms,
+        frame_draw_count, frame_instance_count, alloc_counter.alloc_frame_count,
+    )
     title_wstr := w32.utf8_to_wstring(title)
-    w32.SetWindowTextW(hwnd, title_wstr)
-
+    w32.SetWindowTextW(window, title_wstr)
 }
 
+// =================================================================================================
+// OS / Win32 Layer
+// =================================================================================================
 
-main :: proc() {
-    os_init()
+os_init :: proc() {
+    prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil)
 
-    shot_path := ""
-    args := os.args
-    for i := 1; i < len(args); i += 1 {
-        if args[i] == "--shot" && i + 3 < len(args) {
-            shot_path = args[i + 3]
-            break
+    freq: w32.LARGE_INTEGER
+    w32.QueryPerformanceFrequency(&freq)
+    w32_qpc_freq = i64(freq)
+    assert(w32_qpc_freq > 0)
+}
+
+os_time_now_sec :: proc() -> f64 {
+    counter: w32.LARGE_INTEGER
+    w32.QueryPerformanceCounter(&counter)
+    return f64(counter) / f64(w32_qpc_freq)
+}
+
+w32_enable_dpi_awareness :: proc() -> bool {
+    ok := w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    if !ok {
+        ok = w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
+    }
+    return ok == w32.TRUE
+}
+
+w32_window_procedure :: proc "system" (
+    hwnd:   w32.HWND,
+    msg:    w32.UINT,
+    wparam: w32.WPARAM,
+    lparam: w32.LPARAM,
+) -> w32.LRESULT {
+    // Restore the app context so counting_allocation_proc tracks allocations during WM_SIZE too.
+    context = app_context
+
+    result: w32.LRESULT = 0
+    switch msg {
+    case w32.WM_CLOSE:
+        w32.DestroyWindow(hwnd)
+    case w32.WM_DESTROY:
+        w32.PostQuitMessage(0)
+
+    case w32.WM_KEYDOWN:
+        if u32(wparam) == w32.VK_ESCAPE {
+            should_close = true
         }
+
+    case w32.WM_MOUSEMOVE:
+        mouse_pos_px.x = f32(w32.GET_X_LPARAM(lparam))
+        mouse_pos_px.y = f32(w32.GET_Y_LPARAM(lparam))
+        needs_redraw = true
+
+    case w32.WM_SIZE:
+        width_px := w32.GET_X_LPARAM(lparam)
+        height_px := w32.GET_Y_LPARAM(lparam)
+
+        if wparam != w32.SIZE_MINIMIZED && width_px > 0 && height_px > 0 {
+            client_width_px = width_px
+            client_height_px = height_px
+            needs_resize = true
+        }
+
+        is_minimized = wparam == w32.SIZE_MINIMIZED || width_px == 0 || height_px == 0
+        if needs_resize && dxgi_swapchain != nil && quad_vertex_shader != nil {
+            render_frame(hwnd, 0)
+        }
+
+    case w32.WM_DPICHANGED:
+        dpi_new := u32(w32.LOWORD(wparam))
+        dpi_scale = f32(dpi_new) / DPI_BASE
+
+        rect_suggested := cast(^w32.RECT)uintptr(lparam)
+        w32.SetWindowPos(
+            hwnd, nil,
+            rect_suggested.left,
+            rect_suggested.top,
+            rect_suggested.right - rect_suggested.left,
+            rect_suggested.bottom - rect_suggested.top,
+            w32.SWP_NOZORDER | w32.SWP_NOACTIVATE,
+        )
+
+    case w32.WM_PAINT:
+        w32.ValidateRect(hwnd, nil)
+        needs_redraw = true
+
+    case w32.WM_ERASEBKGND:
+        result = 1
+
+    case:
+        result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
-    // (garbu): set DPI context
+    return result
+}
+
+@(require_results)
+wm_init :: proc() -> bool {
     w32_enable_dpi_awareness()
 
-    // =============================================================================================
-    // Win32 Window Setup
-    // =============================================================================================
-    window_class := w32.WNDCLASSEXW {
+    window_class := w32.WNDCLASSEXW{
         cbSize        = size_of(w32.WNDCLASSEXW),
         lpfnWndProc   = w32_window_procedure,
         hInstance     = prog_instance,
@@ -211,53 +618,177 @@ main :: proc() {
         hbrBackground = nil,
         lpszClassName = WINDOW_CLASS_NAME,
     }
-    register_ok := w32.RegisterClassExW(&window_class)
-    if register_ok == 0 {
-        error := w32.GetLastError()
-        fmt.printfln("cannot register class: %v", error)
-        return
+    if w32.RegisterClassExW(&window_class) == 0 {
+        fmt.eprintfln("cannot register window class: %v", w32.GetLastError())
+        return false
     }
 
-    // (garbu): adjust window rect for DPI
     window_style := w32.WS_OVERLAPPEDWINDOW
-    window_ex_style : w32.DWORD = 0
+    window_ex_style: w32.DWORD = 0
 
     dpi := w32.GetDpiForSystem()
     dpi_scale = f32(dpi) / DPI_BASE
 
-    logical_width: i32 = WINDOW_WIDTH
-    logical_height: i32 = WINDOW_HEIGHT
-
-    rect := w32.RECT {
+    rect := w32.RECT{
         0, 0,
-        i32(f32(logical_width) * dpi_scale),
-        i32(f32(logical_height) * dpi_scale),
+        i32(f32(WINDOW_WIDTH_DEFAULT_PX) * dpi_scale),
+        i32(f32(WINDOW_HEIGHT_DEFAULT_PX) * dpi_scale),
     }
     w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
 
-    // (garbu): Create Window
-    window_handle := w32.CreateWindowExW(
+    window_handle = w32.CreateWindowExW(
         window_ex_style,
         WINDOW_CLASS_NAME, "Engineering Tools", window_style,
         10, 10, rect.right - rect.left, rect.bottom - rect.top,
-        nil, nil, prog_instance, nil
+        nil, nil, prog_instance, nil,
     )
     if window_handle == nil {
-        error := w32.GetLastError()
-        fmt.printfln("cannot create the main window: %v", error)
-        return
+        fmt.eprintfln("cannot create main window: %v", w32.GetLastError())
+        return false
     }
 
     actual_dpi := w32.GetDpiForWindow(window_handle)
-    if actual_dpi != 0 do dpi_scale = f32(actual_dpi) / DPI_BASE
+    if actual_dpi != 0 {
+        dpi_scale = f32(actual_dpi) / DPI_BASE
+    }
 
     DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
     dark_true := w32.TRUE
     w32.DwmSetWindowAttribute(window_handle, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_true, size_of(dark_true))
+    return true
+}
 
-    // (garbu): setup D3D11
+wm_shutdown :: proc() {
+    w32.UnregisterClassW(WINDOW_CLASS_NAME, prog_instance)
+}
 
-    // should we get adapters?
+wm_window_show :: proc(window: w32.HWND) {
+    w32.ShowWindow(window, w32.SW_SHOWNORMAL)
+    w32.SetForegroundWindow(window)
+}
+
+wm_window_should_close :: proc() -> bool {
+    return should_close
+}
+
+wm_wait_events :: proc(timeout_ms: u32) {
+    MsgWaitForMultipleObjectsEx(0, nil, w32.DWORD(timeout_ms), w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+}
+
+wm_process_events :: proc() {
+    msg: w32.MSG
+    for _ in 0 ..< WM_EVENTS_PER_FRAME_MAX {
+        if !w32.PeekMessageW(&msg, nil, 0, 0, w32.PM_REMOVE) do break
+        if msg.message == w32.WM_QUIT {
+            should_close = true
+        } else {
+            w32.TranslateMessage(&msg)
+            w32.DispatchMessageW(&msg)
+        }
+    }
+}
+
+// =================================================================================================
+// D3D11 RHI Layer
+// =================================================================================================
+
+rhi_swapchain_create_rtv :: proc() {
+    back_buffer: ^d3d11.ITexture2D
+    hr := dxgi_swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
+    assert(hr >= 0)
+    defer back_buffer->Release()
+
+    hr = d3d_device->CreateRenderTargetView(back_buffer, nil, &swapchain_rtv)
+    assert(hr >= 0)
+}
+
+rhi_offscreen_target_create :: proc(width_px, height_px: u32) -> Offscreen_Target {
+    assert(width_px > 0)
+    assert(height_px > 0)
+
+    desc := d3d11.TEXTURE2D_DESC{
+        Width      = width_px,
+        Height     = height_px,
+        MipLevels  = 1,
+        ArraySize  = 1,
+        Format     = .R8G8B8A8_UNORM,
+        SampleDesc = { Count = 1 },
+        Usage      = .DEFAULT,
+        BindFlags  = { .RENDER_TARGET },
+    }
+
+    target := Offscreen_Target{
+        width_px  = width_px,
+        height_px = height_px,
+    }
+    hr := d3d_device->CreateTexture2D(&desc, nil, &target.texture)
+    assert(hr >= 0)
+    hr = d3d_device->CreateRenderTargetView(target.texture, nil, &target.rtv)
+    assert(hr >= 0)
+    return target
+}
+
+rhi_offscreen_target_destroy :: proc(target: ^Offscreen_Target) {
+    if target.rtv != nil {
+        target.rtv->Release()
+        target.rtv = nil
+    }
+    if target.texture != nil {
+        target.texture->Release()
+        target.texture = nil
+    }
+}
+
+gpu_query_get_data :: proc(query: ^d3d11.IQuery, out_ptr: rawptr, size_bytes: u32, wait: bool) -> bool {
+    if !wait {
+        no_flush := transmute(u32)d3d11.ASYNC_GETDATA_FLAGS{ .DONOTFLUSH }
+        return d3d_device_context->GetData(query, out_ptr, size_bytes, no_flush) == 0
+    }
+    for _ in 0 ..< GPU_TIMER_POLL_MAX {
+        if d3d_device_context->GetData(query, out_ptr, size_bytes, 0) == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+gpu_timer_begin :: proc() {
+    slot := &gpu_timers[gpu_timer_frame_count % GPU_TIMER_RING_COUNT]
+    d3d_device_context->Begin(slot.disjoint)
+    d3d_device_context->End(slot.ts_start) // TIMESTAMP queries use End only, never Begin.
+}
+
+gpu_timer_end :: proc(wait_for_oldest: bool) -> (gpu_ms: f64, ok: bool) {
+    current := &gpu_timers[gpu_timer_frame_count % GPU_TIMER_RING_COUNT]
+    d3d_device_context->End(current.ts_end)
+    d3d_device_context->End(current.disjoint)
+    current.written = true
+    gpu_timer_frame_count += 1
+
+    oldest := &gpu_timers[gpu_timer_frame_count % GPU_TIMER_RING_COUNT]
+    if !oldest.written do return 0, false
+
+    disjoint_data: d3d11.QUERY_DATA_TIMESTAMP_DISJOINT
+    if !gpu_query_get_data(oldest.disjoint, &disjoint_data, size_of(disjoint_data), wait_for_oldest) {
+        return 0, false
+    }
+    if disjoint_data.Disjoint != false || disjoint_data.Frequency == 0 {
+        return 0, false
+    }
+
+    ts_start_ticks, ts_end_ticks: u64
+    if !gpu_query_get_data(oldest.ts_start, &ts_start_ticks, size_of(ts_start_ticks), wait_for_oldest) {
+        return 0, false
+    }
+    if !gpu_query_get_data(oldest.ts_end, &ts_end_ticks, size_of(ts_end_ticks), wait_for_oldest) {
+        return 0, false
+    }
+
+    return f64(ts_end_ticks - ts_start_ticks) / f64(disjoint_data.Frequency) * 1000.0, true
+}
+
+@(require_results)
+rhi_init :: proc() -> bool {
     device_flags := d3d11.CREATE_DEVICE_FLAGS{ .BGRA_SUPPORT }
     when ODIN_DEBUG {
         device_flags += { .DEBUG }
@@ -269,342 +800,151 @@ main :: proc() {
         device_flags,
         raw_data(feature_levels[:]), len(feature_levels),
         d3d11.SDK_VERSION,
-        &device, nil, &device_immediate_ctx
+        &d3d_device, nil, &d3d_device_context,
     )
-    if hr < 0 {
-        if hr == dxgi.ERROR_SDK_COMPONENT_MISSING {
-            device_flags -= { .DEBUG }
-            hr = d3d11.CreateDevice(
-                nil, .HARDWARE, nil,
-                device_flags,
-                raw_data(feature_levels[:]), len(feature_levels),
-                d3d11.SDK_VERSION,
-                &device, nil, &device_immediate_ctx
-            )
-        }
-    }
-
-    if device != nil {
-        dxgi_device: ^dxgi.IDevice
-        hr := device->QueryInterface(dxgi.IDevice_UUID, cast(^rawptr)&dxgi_device)
-        assert(hr >= 0)
-        hr = dxgi_device->GetAdapter(&adapter)
-        assert(hr >= 0)
-        hr = adapter->GetParent(dxgi.IFactory2_UUID, cast(^rawptr)&factory)
-        assert(hr >= 0)
-
-        swapchain_desc := dxgi.SWAP_CHAIN_DESC1{
-            Format      = .R8G8B8A8_UNORM,
-            SampleDesc  = { Count = 1 },
-            BufferUsage = { .RENDER_TARGET_OUTPUT },
-            BufferCount = 2,
-            SwapEffect  = .FLIP_DISCARD,
-            Scaling     = .NONE,
-        }
-
-        hr = factory->CreateSwapChainForHwnd(device, window_handle, &swapchain_desc, nil, nil, &swapchain)
-        assert(hr >= 0)
-
-        factory->MakeWindowAssociation(window_handle, { .NO_ALT_ENTER })
-
-        {
-            back_buffer: ^d3d11.ITexture2D
-            hr = swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
-            assert(hr >= 0)
-            defer back_buffer->Release()
-
-            hr = device->CreateRenderTargetView(back_buffer, nil, &render_target_view)
-            assert(hr >= 0)
-        }
-
-        dxgi_device->Release()
-
-        // first Shader
-        vertex_shader_blob := compile_shader(QUAD_HLSL, "vs_main", "vs_5_0")
-        pixel_shader_blob := compile_shader(QUAD_HLSL, "ps_main", "ps_5_0")
-
-        hr = device->CreateVertexShader(vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(), nil, &quad_vertex_shader);
-        assert(hr >= 0)
-        hr = device->CreatePixelShader(pixel_shader_blob->GetBufferPointer(), pixel_shader_blob->GetBufferSize(), nil, &quad_pixel_shader);
-        assert(hr >= 0)
-
-        layout_desc := []d3d11.INPUT_ELEMENT_DESC {
-            { "INST_POS",   0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, pos)),   .INSTANCE_DATA, 1 },
-            { "INST_SIZE",  0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, size)),  .INSTANCE_DATA, 1 },
-            { "INST_COLOR", 0, .R32G32B32A32_FLOAT, 0, u32(offset_of(Quad_Instance, color)), .INSTANCE_DATA, 1 },
-        }
-        hr = device->CreateInputLayout(
-            raw_data(layout_desc[:]), cast(u32)len(layout_desc),
-            vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(),
-            &quad_input_layout
+    if hr == dxgi.ERROR_SDK_COMPONENT_MISSING {
+        device_flags -= { .DEBUG }
+        hr = d3d11.CreateDevice(
+            nil, .HARDWARE, nil,
+            device_flags,
+            raw_data(feature_levels[:]), len(feature_levels),
+            d3d11.SDK_VERSION,
+            &d3d_device, nil, &d3d_device_context,
         )
-        assert(hr >= 0)
-
-        vertex_shader_blob->Release()
-        pixel_shader_blob->Release()
-
-        // constant buffer
-        cbuffer_desc := d3d11.BUFFER_DESC {
-            ByteWidth      = size_of(Frame_Constants),
-            Usage          = .DYNAMIC,
-            BindFlags      = { .CONSTANT_BUFFER },
-            CPUAccessFlags = { .WRITE },
-        }
-        hr = device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
-
-        instance_buffer_desc := d3d11.BUFFER_DESC {
-            ByteWidth      = MAX_QUADS * size_of(Quad_Instance),
-            Usage          = .DYNAMIC,
-            BindFlags      = { .VERTEX_BUFFER },
-            CPUAccessFlags = { .WRITE },
-        }
-        hr = device->CreateBuffer(&instance_buffer_desc, nil, &quad_instance_buffer)
-
-        rasterizer_state_desc := d3d11.RASTERIZER_DESC {
-            FillMode      = .SOLID,
-            CullMode      = .NONE,
-            ScissorEnable = true,
-        }
-        hr = device->CreateRasterizerState(&rasterizer_state_desc, &rasterizer_state)
-        assert(hr >= 0)
-
-        blend_desc := d3d11.BLEND_DESC{}
-        blend_desc.RenderTarget[0] = d3d11.RENDER_TARGET_BLEND_DESC {
-            BlendEnable           = true,
-            SrcBlend              = .ONE,
-            DestBlend             = .INV_SRC_ALPHA,
-            BlendOp               = .ADD,
-            SrcBlendAlpha         = .ONE,
-            DestBlendAlpha        = .INV_SRC_ALPHA,
-            BlendOpAlpha          = .ADD,
-            RenderTargetWriteMask = u8(transmute(u32)d3d11.COLOR_WRITE_ENABLE_ALL),
-        }
-        hr = device->CreateBlendState(&blend_desc, &blend_state)
-
-        // =========================================================================================
-        // Offscreen rendering for the goldens
-        // =========================================================================================
-        if len(shot_path) > 0 {
-            SHOT_W :: 1440
-            SHOT_H :: 900
-
-            offscreen_desc := d3d11.TEXTURE2D_DESC {
-                Width      = SHOT_W,
-                Height     = SHOT_H,
-                MipLevels  = 1,
-                ArraySize  = 1,
-                Format     = .R8G8B8A8_UNORM,
-                SampleDesc = { Count = 1},
-                Usage      = .DEFAULT,
-                BindFlags  = { .RENDER_TARGET },
-            }
-
-            offscreen_tex: ^d3d11.ITexture2D
-            hr = device->CreateTexture2D(&offscreen_desc, nil, &offscreen_tex)
-            assert(hr >= 0)
-
-            offscreen_render_target_view: ^d3d11.IRenderTargetView
-            hr = device->CreateRenderTargetView(offscreen_tex, nil, &offscreen_render_target_view)
-            assert(hr >= 0)
-
-            staging_desc := offscreen_desc
-            staging_desc.Usage          = .STAGING
-            staging_desc.BindFlags      = {}
-            staging_desc.CPUAccessFlags = { .READ }
-
-            staging_tex: ^d3d11.ITexture2D
-            hr = device->CreateTexture2D(&staging_desc, nil, &staging_tex)
-            assert(hr >= 0)
-
-            draw_scene(offscreen_render_target_view, SHOT_W, SHOT_H, 1.0)
-
-            device_immediate_ctx->CopyResource(staging_tex, offscreen_tex)
-
-            mapped_source: d3d11.MAPPED_SUBRESOURCE
-            hr = device_immediate_ctx->Map(staging_tex, 0, .READ, {}, &mapped_source)
-            assert(hr >= 0)
-
-            out_cstr := strings.clone_to_cstring(shot_path, context.temp_allocator)
-            ok := stbi.write_png(out_cstr, SHOT_W, SHOT_H, 4, mapped_source.pData, c.ptrdiff_t(mapped_source.RowPitch))
-            assert(ok != 0)
-
-            device_immediate_ctx->Unmap(staging_tex, 0)
-            fmt.printfln("wrote %s (%dx%d", shot_path, SHOT_W, SHOT_H)
-        } else {
-            // (garbu): show window
-            w32.ShowWindow(window_handle, w32.SW_SHOWNORMAL)
-            w32.SetForegroundWindow(window_handle)
-
-            // =========================================================================================
-            // Main Loop
-            // =========================================================================================
-            blink_on := false
-            next_blink_time_sec := os_time_now_sec() + 0.5
-
-            for !should_close {
-                if !needs_redraw {
-                    now := os_time_now_sec()
-                    timeout_ms := w32.INFINITE
-
-                    if next_blink_time_sec > 0 {
-                        remaining := next_blink_time_sec - now
-                        if remaining <= 0 {
-                            timeout_ms = 0
-                        } else {
-                            timeout_ms = w32.DWORD(remaining * 1000.0) + 1
-                        }
-                    }
-
-                    MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-                }
-
-                free_all(context.temp_allocator)
-
-                // (garbu): event processing
-                msg: w32.MSG
-                for w32.PeekMessageW(&msg, nil, 0, 0, w32.PM_REMOVE) {
-                    if msg.message == w32.WM_QUIT {
-                        should_close = true
-                    } else {
-                        w32.TranslateMessage(&msg)
-                        w32.DispatchMessageW(&msg)
-                    }
-                }
-
-                if should_close do break
-
-                now := os_time_now_sec()
-                if next_blink_time_sec > 0 && now >= next_blink_time_sec {
-                    blink_on = !blink_on
-                    next_blink_time_sec = now + 0.5
-                    needs_redraw = true
-
-                    if blink_on {
-                        clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
-                    } else {
-                        clear_color = [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
-                    }
-                }
-
-                if needs_redraw {
-                    render_frame(window_handle, 1)
-                    needs_redraw = false
-                }
-            }
-        }
+    }
+    if hr < 0 || d3d_device == nil {
+        fmt.eprintfln("D3D11 CreateDevice failed: 0x%08x", u32(hr))
+        return false
     }
 
-    // =============================================================================================
-    // Cleanup
-    // =============================================================================================
+    dxgi_device: ^dxgi.IDevice
+    hr = d3d_device->QueryInterface(dxgi.IDevice_UUID, cast(^rawptr)&dxgi_device)
+    assert(hr >= 0)
+    defer dxgi_device->Release()
 
-    if render_target_view != nil do render_target_view->Release()
-    if swapchain != nil do swapchain->Release()
-    if factory != nil do factory->Release()
-    if adapter != nil do adapter->Release()
-    if device_immediate_ctx != nil do device_immediate_ctx->Release()
-    if device != nil do device->Release()
-    w32.UnregisterClassW(WINDOW_CLASS_NAME, prog_instance)
-}
+    hr = dxgi_device->GetAdapter(&dxgi_adapter)
+    assert(hr >= 0)
+    hr = dxgi_adapter->GetParent(dxgi.IFactory2_UUID, cast(^rawptr)&dxgi_factory)
+    assert(hr >= 0)
 
-// =================================================================================================
-// Win32 Layer
-// =================================================================================================
+    swapchain_desc := dxgi.SWAP_CHAIN_DESC1{
+        Format      = .R8G8B8A8_UNORM, // Non-sRGB gamma space so blends match browser goldens.
+        SampleDesc  = { Count = 1 },
+        BufferUsage = { .RENDER_TARGET_OUTPUT },
+        BufferCount = 2,
+        SwapEffect  = .FLIP_DISCARD,
+        Scaling     = .NONE,
+    }
+    hr = dxgi_factory->CreateSwapChainForHwnd(d3d_device, window_handle, &swapchain_desc, nil, nil, &dxgi_swapchain)
+    assert(hr >= 0)
 
-w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w32.WPARAM, lparam: w32.LPARAM) -> w32.LRESULT {
-    context = runtime.default_context()
+    dxgi_factory->MakeWindowAssociation(window_handle, { .NO_ALT_ENTER })
+    rhi_swapchain_create_rtv()
+    needs_resize = false
 
-    result := 0
+    // Compile quad shaders and create input layout
+    vertex_shader_blob := compile_shader(QUAD_HLSL, "vs_main", "vs_5_0")
+    defer vertex_shader_blob->Release()
+    pixel_shader_blob := compile_shader(QUAD_HLSL, "ps_main", "ps_5_0")
+    defer pixel_shader_blob->Release()
 
-    switch (msg) {
-        case w32.WM_CLOSE:
-            w32.DestroyWindow(hwnd)
-        case w32.WM_DESTROY:
-            w32.PostQuitMessage(0)
+    hr = d3d_device->CreateVertexShader(
+        vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(),
+        nil, &quad_vertex_shader,
+    )
+    assert(hr >= 0)
 
-        // key
-        case w32.WM_KEYDOWN:
-            key_code := u32(wparam)
-            if w32.VK_ESCAPE == key_code do should_close = true
+    hr = d3d_device->CreatePixelShader(
+        pixel_shader_blob->GetBufferPointer(), pixel_shader_blob->GetBufferSize(),
+        nil, &quad_pixel_shader,
+    )
+    assert(hr >= 0)
 
-        // mouse
-        case w32.WM_MOUSEMOVE:
-            mouse_pos.x = f32(w32.GET_X_LPARAM(lparam))
-            mouse_pos.y = f32(w32.GET_Y_LPARAM(lparam))
-            needs_redraw = true
+    layout_desc := [?]d3d11.INPUT_ELEMENT_DESC{
+        { "INST_POS",   0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, pos_px)),  .INSTANCE_DATA, 1 },
+        { "INST_SIZE",  0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, size_px)), .INSTANCE_DATA, 1 },
+        { "INST_COLOR", 0, .R32G32B32A32_FLOAT, 0, u32(offset_of(Quad_Instance, color)),   .INSTANCE_DATA, 1 },
+    }
+    hr = d3d_device->CreateInputLayout(
+        raw_data(layout_desc[:]), len(layout_desc),
+        vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(),
+        &quad_input_layout,
+    )
+    assert(hr >= 0)
 
-        // Sizing
-        case w32.WM_SIZE:
-            width := w32.GET_X_LPARAM(lparam)
-            height := w32.GET_Y_LPARAM(lparam)
+    // Buffers
+    cbuffer_desc := d3d11.BUFFER_DESC{
+        ByteWidth      = size_of(Frame_Constants),
+        Usage          = .DYNAMIC,
+        BindFlags      = { .CONSTANT_BUFFER },
+        CPUAccessFlags = { .WRITE },
+    }
+    hr = d3d_device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
+    assert(hr >= 0)
 
-            if wparam != w32.SIZE_MINIMIZED && width > 0 && height > 0  {
-                client_width = width
-                client_height = height
-                needs_resize = true
-            }
+    instance_buffer_desc := d3d11.BUFFER_DESC{
+        ByteWidth      = QUAD_COUNT_MAX * size_of(Quad_Instance),
+        Usage          = .DYNAMIC,
+        BindFlags      = { .VERTEX_BUFFER },
+        CPUAccessFlags = { .WRITE },
+    }
+    hr = d3d_device->CreateBuffer(&instance_buffer_desc, nil, &quad_instance_buffer)
+    assert(hr >= 0)
 
-            is_minimized = wparam == w32.SIZE_MINIMIZED || width == 0 || height == 0
-            if needs_resize && swapchain != nil do render_frame(hwnd, 0)
-        case w32.WM_DPICHANGED:
-            dpi_new := u32(w32.LOWORD(wparam))
-            dpi_scale = f32(dpi_new) / DPI_BASE
+    // Fixed-function states
+    rasterizer_desc := d3d11.RASTERIZER_DESC{
+        FillMode      = .SOLID,
+        CullMode      = .NONE,
+        ScissorEnable = true,
+    }
+    hr = d3d_device->CreateRasterizerState(&rasterizer_desc, &rasterizer_state)
+    assert(hr >= 0)
 
-            rect_suggested := cast(^w32.RECT)uintptr(lparam)
-            w32.SetWindowPos(
-                hwnd, nil,
-                rect_suggested.left,
-                rect_suggested.top,
-                rect_suggested.right - rect_suggested.left,
-                rect_suggested.bottom - rect_suggested.top,
-                w32.SWP_NOZORDER | w32.SWP_NOACTIVATE
-            )
+    blend_desc := d3d11.BLEND_DESC{}
+    blend_desc.RenderTarget[0] = d3d11.RENDER_TARGET_BLEND_DESC{
+        BlendEnable           = true,
+        SrcBlend              = .ONE,
+        DestBlend             = .INV_SRC_ALPHA,
+        BlendOp               = .ADD,
+        SrcBlendAlpha         = .ONE,
+        DestBlendAlpha        = .INV_SRC_ALPHA,
+        BlendOpAlpha          = .ADD,
+        RenderTargetWriteMask = u8(transmute(u32)d3d11.COLOR_WRITE_ENABLE_ALL),
+    }
+    hr = d3d_device->CreateBlendState(&blend_desc, &blend_state)
+    assert(hr >= 0)
 
-        // paint
-        case w32.WM_PAINT:
-            w32.ValidateRect(hwnd, nil)
-            needs_redraw = true
-        case w32.WM_ERASEBKGND:
-            result = 1
-
-        // default
-        case:
-            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+    // GPU timestamp query ring
+    disjoint_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP_DISJOINT }
+    timestamp_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP }
+    for &slot in gpu_timers {
+        assert(d3d_device->CreateQuery(&disjoint_desc, &slot.disjoint) >= 0)
+        assert(d3d_device->CreateQuery(&timestamp_desc, &slot.ts_start) >= 0)
+        assert(d3d_device->CreateQuery(&timestamp_desc, &slot.ts_end) >= 0)
     }
 
-    return result
+    return true
 }
 
-w32_enable_dpi_awareness :: proc() -> bool {
-    // (garbu):
-    //  TODO - does it make sense to call it directly, or in order to support
-    //  old systems, try to load from a Module (user32.dll), with fallback
-    //  to old metods, flags?
-    ok := w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-    if !ok {
-        ok = w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
+rhi_shutdown :: proc() {
+    for &slot in gpu_timers {
+        if slot.ts_end != nil do slot.ts_end->Release()
+        if slot.ts_start != nil do slot.ts_start->Release()
+        if slot.disjoint != nil do slot.disjoint->Release()
     }
-
-    return ok == w32.TRUE
-}
-
-// =================================================================================================
-// GPU Renderer
-// =================================================================================================
-
-import "vendor:directx/d3d_compiler"
-
-MAX_QUADS :: 1024
-
-Frame_Constants :: struct {
-    viewport_size: [2]f32,
-    _pad:          [2]f32,
-}
-
-Quad_Instance :: struct {
-    pos:    [2]f32, // top-left in physical pixels
-    size:   [2]f32, // width, height, in physical pixels
-    color:  [4]f32, // straight RGBA in gamma space
+    if blend_state != nil do blend_state->Release()
+    if rasterizer_state != nil do rasterizer_state->Release()
+    if quad_instance_buffer != nil do quad_instance_buffer->Release()
+    if frame_cbuffer != nil do frame_cbuffer->Release()
+    if quad_input_layout != nil do quad_input_layout->Release()
+    if quad_pixel_shader != nil do quad_pixel_shader->Release()
+    if quad_vertex_shader != nil do quad_vertex_shader->Release()
+    if swapchain_rtv != nil do swapchain_rtv->Release()
+    if dxgi_swapchain != nil do dxgi_swapchain->Release()
+    if dxgi_factory != nil do dxgi_factory->Release()
+    if dxgi_adapter != nil do dxgi_adapter->Release()
+    if d3d_device_context != nil do d3d_device_context->Release()
+    if d3d_device != nil do d3d_device->Release()
 }
 
 compile_shader :: proc(src, entry, target: string) -> ^d3d11.IBlob {
@@ -614,30 +954,27 @@ compile_shader :: proc(src, entry, target: string) -> ^d3d11.IBlob {
     }
 
     blob, err_blob: ^d3d11.IBlob
-
     entry_cstr := strings.clone_to_cstring(entry, context.temp_allocator)
     target_cstr := strings.clone_to_cstring(target, context.temp_allocator)
 
     hr := d3d_compiler.Compile(
         raw_data(src), len(src), "quad.hlsl",
         nil, nil, entry_cstr, target_cstr,
-        flags, 0, &blob, &err_blob
+        flags, 0, &blob, &err_blob,
     )
     if err_blob != nil {
-        err_buff := cast([^]u8)err_blob->GetBufferPointer()
-        err_buf_size := err_blob->GetBufferSize()
-        msg := string(err_buff[:err_buf_size])
-        fmt.eprintfln("HLSL compiler: %s", msg)
+        err_buf := cast([^]u8)err_blob->GetBufferPointer()
+        err_size := err_blob->GetBufferSize()
+        fmt.eprintfln("HLSL compiler: %s", string(err_buf[:err_size]))
         err_blob->Release()
     }
     assert(hr >= 0)
-
     return blob
 }
 
 QUAD_HLSL :: `
 cbuffer FrameConstants : register(b0) {
-    float2 viewport_size;
+    float2 viewport_size_px;
     float2 _pad;
 };
 
@@ -659,8 +996,8 @@ PS_InOut vs_main(VS_Input input) {
     float2 px = input.pos + corner * input.size;
 
     float2 ndc;
-    ndc.x = (px.x / viewport_size.x) * 2.0 - 1.0;
-    ndc.y = 1.0 - (px.y / viewport_size.y) * 2.0;
+    ndc.x = (px.x / viewport_size_px.x) * 2.0 - 1.0;
+    ndc.y = 1.0 - (px.y / viewport_size_px.y) * 2.0;
 
     PS_InOut output;
     output.pos = float4(ndc, 0.0, 1.0);
