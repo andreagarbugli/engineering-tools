@@ -29,16 +29,19 @@ BENCH_HEIGHT_PX          :: 1440
 BENCH_FRAMES_DEFAULT     :: 2000
 BENCH_WARMUP_FRAMES      :: 10
 WM_EVENTS_PER_FRAME_MAX  :: 256
-QUAD_COUNT_MAX           :: 1024
 GPU_TIMER_RING_COUNT     :: 4
 GPU_TIMER_POLL_MAX       :: 1_000_000
-MWMO_INPUTAVAILABLE      :: 0x0004
+MWMO_INPUTAVAILABLE        :: 0x0004
+PRIM_COUNT_INTERACTIVE_MAX :: 16_384
+PRIM_COUNT_BENCH_MAX       :: 131_072
 
 #assert(GPU_TIMER_RING_COUNT >= 3)
 
 // =================================================================================================
 // Types
 // =================================================================================================
+
+Color_Rgba8_Packed :: distinct u32
 
 Run_Mode :: enum {
     Interactive,
@@ -59,12 +62,23 @@ Frame_Constants :: struct {
 }
 #assert(size_of(Frame_Constants) % 16 == 0)
 
-Quad_Instance :: struct {
-    pos_px:  [2]f32, // top-left in physical pixels
-    size_px: [2]f32, // width, height in physical pixels
-    color:   [4]f32, // straight RGBA in gamma space
+Prim_Instance :: struct {
+    pos_px:           [2]f32,
+    size_px:          [2]f32,
+    radii_px:         [4]f32,             // (TL, TR, BR, BL) 16-byte aligned
+    borders_px:       [4]f32,             // (Top, Right, Bottom, Left) 16-byte aligned
+    shadow_offset_px: [2]f32,             // 8-byte aligned
+    shadow_blur_px:   f32,
+    fill_color:       Color_Rgba8_Packed,
+    border_color:     Color_Rgba8_Packed,
+    shadow_color:     Color_Rgba8_Packed,
+    _pad:             [2]u32,
 }
-#assert(size_of(Quad_Instance) == 32)
+#assert(size_of(Prim_Instance) == 80)
+#assert(size_of(Prim_Instance) % 16 == 0)
+
+radii_all   :: proc(r: f32) -> [4]f32 { return { r, r, r, r } }
+borders_all :: proc(b: f32) -> [4]f32 { return { b, b, b, b } }
 
 GPU_Timer_Slot :: struct {
     disjoint: ^d3d11.IQuery,
@@ -100,10 +114,10 @@ d3d_device_context:   ^d3d11.IDeviceContext
 dxgi_swapchain:       ^dxgi.ISwapChain1
 swapchain_rtv:        ^d3d11.IRenderTargetView
 
-quad_vertex_shader:   ^d3d11.IVertexShader
-quad_pixel_shader:    ^d3d11.IPixelShader
-quad_input_layout:    ^d3d11.IInputLayout
-quad_instance_buffer: ^d3d11.IBuffer
+prim_vertex_shader:     ^d3d11.IVertexShader
+prim_pixel_shader:      ^d3d11.IPixelShader
+primitives_buffer:      ^d3d11.IBuffer
+primitives_shader_view: ^d3d11.IShaderResourceView
 frame_cbuffer:        ^d3d11.IBuffer
 rasterizer_state:     ^d3d11.IRasterizerState
 blend_state:          ^d3d11.IBlendState
@@ -126,6 +140,9 @@ dpi_scale:        f32 = 1.0
 needs_redraw:     bool = true
 
 clear_color := [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
+
+frame_primitives:       []Prim_Instance
+frame_primitives_count: u32
 
 // =================================================================================================
 // Foreign Win32 Declarations
@@ -212,8 +229,12 @@ main :: proc() {
         }
     }
 
+    prim_capacity := u32(PRIM_COUNT_BENCH_MAX) if run_mode == .Bench else u32(PRIM_COUNT_INTERACTIVE_MAX)
+    frame_primitives = make([]Prim_Instance, prim_capacity)
+    defer delete(frame_primitives)
+
     assert(wm_init())
-    assert(rhi_init())
+    assert(rhi_init(prim_capacity))
     defer {
         rhi_shutdown()
         wm_shutdown()
@@ -251,7 +272,8 @@ run_shot_mode :: proc(out_path: string) {
     assert(hr >= 0)
     defer staging_tex->Release()
 
-    draw_scene(target.rtv, SHOT_WIDTH_PX, SHOT_HEIGHT_PX, 1.0)
+    build_demo_scene(1.0)
+    draw_scene(target.rtv, SHOT_WIDTH_PX, SHOT_HEIGHT_PX)
     d3d_device_context->CopyResource(staging_tex, target.texture)
 
     mapped: d3d11.MAPPED_SUBRESOURCE
@@ -281,8 +303,13 @@ run_bench_mode :: proc(scene_name: string, frame_count: int, startup_start_sec: 
     startup_alloc_count := alloc_counter.alloc_total_count
 
     for _ in 0 ..< BENCH_WARMUP_FRAMES {
+        if scene_name == "100k" {
+            build_bench_100k_scene(BENCH_WIDTH_PX, BENCH_HEIGHT_PX)
+        } else {
+            build_demo_scene(1.0)
+        }
         gpu_timer_begin()
-        draw_scene(target.rtv, BENCH_WIDTH_PX, BENCH_HEIGHT_PX, 1.0)
+        draw_scene(target.rtv, BENCH_WIDTH_PX, BENCH_HEIGHT_PX)
         _, _ = gpu_timer_end(wait_for_oldest = true)
     }
     first_frame_ms := (os_time_now_sec() - startup_start_sec) * 1000.0
@@ -294,8 +321,13 @@ run_bench_mode :: proc(scene_name: string, frame_count: int, startup_start_sec: 
         alloc_counter.alloc_frame_count = 0
 
         frame_start_sec := os_time_now_sec()
+        if scene_name == "100k" {
+            build_bench_100k_scene(BENCH_WIDTH_PX, BENCH_HEIGHT_PX)
+        } else {
+            build_demo_scene(1.0)
+        }
         gpu_timer_begin()
-        draw_scene(target.rtv, BENCH_WIDTH_PX, BENCH_HEIGHT_PX, 1.0)
+        draw_scene(target.rtv, BENCH_WIDTH_PX, BENCH_HEIGHT_PX)
         cpu_samples_ms[frame_index] = (os_time_now_sec() - frame_start_sec) * 1000.0
 
         // Read back the oldest in-flight slot outside the CPU timer so CPU measures submission only.
@@ -347,24 +379,12 @@ run_interactive_mode :: proc(startup_start_sec: f64) {
         first_frame_ms, alloc_counter.alloc_total_count,
     )
 
-    blink_on := false
-    next_blink_time_sec := os_time_now_sec() + 0.5
-
     alloc_counter.in_frame = true
     defer { alloc_counter.in_frame = false }
 
     for !wm_window_should_close() {
         if !needs_redraw {
-            timeout_ms := u32(w32.INFINITE)
-            if next_blink_time_sec > 0 {
-                remaining_sec := next_blink_time_sec - os_time_now_sec()
-                if remaining_sec <= 0 {
-                    timeout_ms = 0
-                } else {
-                    timeout_ms = u32(remaining_sec * 1000.0) + 1
-                }
-            }
-            wm_wait_events(timeout_ms)
+            wm_wait_events(u32(w32.INFINITE))
         }
 
         free_all(context.temp_allocator)
@@ -372,19 +392,6 @@ run_interactive_mode :: proc(startup_start_sec: f64) {
 
         wm_process_events()
         if wm_window_should_close() do break
-
-        now_sec := os_time_now_sec()
-        if next_blink_time_sec > 0 && now_sec >= next_blink_time_sec {
-            blink_on = !blink_on
-            next_blink_time_sec = now_sec + 0.5
-            needs_redraw = true
-
-            if blink_on {
-                clear_color = [4]f32{ 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }
-            } else {
-                clear_color = [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
-            }
-        }
 
         if needs_redraw {
             render_frame(window_handle, 1)
@@ -394,10 +401,103 @@ run_interactive_mode :: proc(startup_start_sec: f64) {
 }
 
 // =================================================================================================
+// Color
+// =================================================================================================
+
+rgba8 :: proc(r, g, b, a: u8) -> Color_Rgba8_Packed {
+    color_packed := cast(Color_Rgba8_Packed)(u32(r) | (u32(g) << 8) | (u32(b) << 16) | (u32(a) << 24))
+    return color_packed
+}
+
+hex_rgba :: proc(rgb: u32, a: u8 = 255) -> Color_Rgba8_Packed {
+    r := cast(u8)((rgb >>  16) & 0xFF)
+    g := cast(u8)((rgb >>  8) & 0xFF)
+    b := cast(u8)(rgb & 0xFF)
+    color := rgba8(r, g, b, a)
+    return color
+}
+
+// =================================================================================================
 // Scene & Frame Rendering
 // =================================================================================================
 
-draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32, scale: f32) {
+push_primitive :: proc(p: Prim_Instance) {
+    assert(int(frame_primitives_count) < len(frame_primitives))
+    frame_primitives[frame_primitives_count] = p
+    frame_primitives_count += 1
+}
+
+build_demo_scene :: proc(scale: f32) {
+    frame_primitives_count = 0
+
+    // 1. Rounded island card with 1 px border and soft drop shadow
+    push_primitive(Prim_Instance{
+        pos_px           = { 40 * scale, 40 * scale },
+        size_px          = { 260 * scale, 150 * scale },
+        radii_px         = radii_all(8 * scale),
+        borders_px       = borders_all(1),
+        shadow_offset_px = { 0, 12 * scale },
+        shadow_blur_px   = 24 * scale,
+        fill_color       = hex_rgba(0x1f1f23),      // --menu
+        border_color     = hex_rgba(0x34343a),      // --menu-edge
+        shadow_color     = hex_rgba(0x000000, 140), // --pop-sh
+    })
+
+    // 2. Keycap with asymmetric border (1 px sides/top, 2 px bottom)
+    push_primitive(Prim_Instance{
+        pos_px       = { 60 * scale, 64 * scale },
+        size_px      = { 54 * scale, 26 * scale },
+        radii_px     = radii_all(4 * scale),
+        borders_px   = { 1, 1, 2, 1 },
+        fill_color   = hex_rgba(0x27272b), // --key2
+        border_color = hex_rgba(0x303036), // --raised-edge
+    })
+
+    // 3. Bottom-border-only tab header strip (tests zero-width sides don't bleed border color)
+    push_primitive(Prim_Instance{
+        pos_px       = { 340 * scale, 40 * scale },
+        size_px      = { 220 * scale, 32 * scale },
+        radii_px     = { 8 * scale, 8 * scale, 0, 0 }, // rounded top, flat bottom
+        borders_px   = { 0, 0, 1, 0 },                 // bottom hairline only
+        fill_color   = hex_rgba(0x141416),             // --isle
+        border_color = hex_rgba(0x26262a),             // --hair
+    })
+
+    // 4. Rounded lime cursor follower
+    cursor_size_px := 48.0 * scale
+    push_primitive(Prim_Instance{
+        pos_px       = mouse_pos_px - { cursor_size_px * 0.5, cursor_size_px * 0.5 },
+        size_px      = { cursor_size_px, cursor_size_px },
+        radii_px     = radii_all(10 * scale),
+        borders_px   = borders_all(1),
+        fill_color   = hex_rgba(0xddde4b, 217), // --lime @ 85%
+        border_color = hex_rgba(0x1a1a06, 255),
+    })
+}
+
+build_bench_100k_scene :: proc(width_px, height_px: i32) {
+    frame_primitives_count = 0
+
+    COLS :: 400
+    ROWS :: 250
+    cell_w := f32(width_px) / f32(COLS)
+    cell_h := f32(height_px) / f32(ROWS)
+
+    for row in 0 ..< ROWS {
+        for col in 0 ..< COLS {
+            push_primitive(Prim_Instance{
+                pos_px       = { f32(col) * cell_w + 1, f32(row) * cell_h + 1 },
+                size_px      = { cell_w - 2, cell_h - 2 },
+                radii_px     = radii_all(2),
+                borders_px   = borders_all(1),
+                fill_color   = hex_rgba(0x1e1e22),
+                border_color = hex_rgba(0x303036),
+            })
+        }
+    }
+}
+
+draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32) {
     assert(rtv != nil)
     assert(width_px > 0)
     assert(height_px > 0)
@@ -419,30 +519,6 @@ draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32, scal
         mem.copy(mapped.pData, &frame_constants, size_of(frame_constants))
     }
 
-    // Upload quad instances (one static panel + one DPI-scaled quad centered on mouse)
-    quad_size_px := 48.0 * scale
-    quads := [?]Quad_Instance{
-        {
-            pos_px  = { 40 * scale, 40 * scale },
-            size_px = { 240 * scale, 140 * scale },
-            color   = { 0x19 / 255.0, 0x19 / 255.0, 0x1c / 255.0, 1.0 }, // --sheet
-        },
-        {
-            pos_px  = mouse_pos_px - { quad_size_px * 0.5, quad_size_px * 0.5 },
-            size_px = { quad_size_px, quad_size_px },
-            color   = { 0xdd / 255.0, 0xde / 255.0, 0x4b / 255.0, 0.85 }, // --lime
-        },
-    }
-    assert(len(quads) <= QUAD_COUNT_MAX)
-
-    {
-        hr := d3d_device_context->Map(quad_instance_buffer, 0, .WRITE_DISCARD, {}, &mapped)
-        assert(hr >= 0)
-        defer d3d_device_context->Unmap(quad_instance_buffer, 0)
-
-        mem.copy(mapped.pData, raw_data(quads[:]), len(quads) * size_of(Quad_Instance))
-    }
-
     // Bind pipeline state, viewport, scissor, and draw
     viewport := d3d11.VIEWPORT{
         TopLeftX = 0,
@@ -453,24 +529,35 @@ draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32, scal
         MaxDepth = 1,
     }
     scissor := d3d11.RECT{ 0, 0, width_px, height_px }
-    stride_bytes := u32(size_of(Quad_Instance))
-    offset_bytes := u32(0)
 
-    d3d_device_context->IASetInputLayout(quad_input_layout)
-    d3d_device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
-    d3d_device_context->IASetVertexBuffers(0, 1, &quad_instance_buffer, &stride_bytes, &offset_bytes)
-    d3d_device_context->VSSetShader(quad_vertex_shader, nil, 0)
-    d3d_device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
-    d3d_device_context->PSSetShader(quad_pixel_shader, nil, 0)
-    d3d_device_context->RSSetState(rasterizer_state)
-    d3d_device_context->RSSetViewports(1, &viewport)
-    d3d_device_context->RSSetScissorRects(1, &scissor)
-    d3d_device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+    frame_draw_count = 0
+    frame_instance_count = 0
+    if frame_primitives_count > 0 {
+        assert(int(frame_primitives_count) <= len(frame_primitives))
+        {
+            hr := d3d_device_context->Map(primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
+            assert(hr >= 0)
+            defer d3d_device_context->Unmap(primitives_buffer, 0)
 
-    d3d_device_context->DrawInstanced(4, u32(len(quads)), 0, 0)
+            mem.copy(mapped.pData, &frame_primitives[0], int(frame_primitives_count) * size_of(Prim_Instance))
+        }
 
-    frame_draw_count = 1
-    frame_instance_count = u32(len(quads))
+        d3d_device_context->IASetInputLayout(nil)
+        d3d_device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
+        d3d_device_context->VSSetShader(prim_vertex_shader, nil, 0)
+        d3d_device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
+        d3d_device_context->VSSetShaderResources(0, 1, &primitives_shader_view)
+        d3d_device_context->PSSetShader(prim_pixel_shader, nil, 0)
+        d3d_device_context->PSSetShaderResources(0, 1, &primitives_shader_view)
+        d3d_device_context->RSSetState(rasterizer_state)
+        d3d_device_context->RSSetViewports(1, &viewport)
+        d3d_device_context->RSSetScissorRects(1, &scissor)
+        d3d_device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+
+        d3d_device_context->DrawInstanced(4, frame_primitives_count, 0, 0)
+        frame_draw_count = 1
+        frame_instance_count = frame_primitives_count
+    }
 }
 
 render_frame :: proc(window: w32.HWND, sync_interval: u32) {
@@ -490,8 +577,9 @@ render_frame :: proc(window: w32.HWND, sync_interval: u32) {
 
     if !is_minimized {
         frame_start_sec := os_time_now_sec()
+        build_demo_scene(dpi_scale)
         gpu_timer_begin()
-        draw_scene(swapchain_rtv, client_width_px, client_height_px, dpi_scale)
+        draw_scene(swapchain_rtv, client_width_px, client_height_px)
         if gpu_ms, ok := gpu_timer_end(wait_for_oldest = false); ok {
             gpu_last_time_ms = gpu_ms
         }
@@ -574,7 +662,7 @@ w32_window_procedure :: proc "system" (
         }
 
         is_minimized = wparam == w32.SIZE_MINIMIZED || width_px == 0 || height_px == 0
-        if needs_resize && dxgi_swapchain != nil && quad_vertex_shader != nil {
+        if needs_resize && dxgi_swapchain != nil && prim_vertex_shader != nil {
             render_frame(hwnd, 0)
         }
 
@@ -788,7 +876,8 @@ gpu_timer_end :: proc(wait_for_oldest: bool) -> (gpu_ms: f64, ok: bool) {
 }
 
 @(require_results)
-rhi_init :: proc() -> bool {
+rhi_init :: proc(prim_capacity: u32) -> bool {
+    assert(prim_capacity > 0)
     device_flags := d3d11.CREATE_DEVICE_FLAGS{ .BGRA_SUPPORT }
     when ODIN_DEBUG {
         device_flags += { .DEBUG }
@@ -842,34 +931,44 @@ rhi_init :: proc() -> bool {
     rhi_swapchain_create_rtv()
     needs_resize = false
 
-    // Compile quad shaders and create input layout
-    vertex_shader_blob := compile_shader(QUAD_HLSL, "vs_main", "vs_5_0")
+    // Compile primitive shaders
+    vertex_shader_blob := compile_shader(PRIM_HLSL, "vs_main", "vs_5_0")
     defer vertex_shader_blob->Release()
-    pixel_shader_blob := compile_shader(QUAD_HLSL, "ps_main", "ps_5_0")
+    pixel_shader_blob := compile_shader(PRIM_HLSL, "ps_main", "ps_5_0")
     defer pixel_shader_blob->Release()
 
     hr = d3d_device->CreateVertexShader(
         vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(),
-        nil, &quad_vertex_shader,
+        nil, &prim_vertex_shader,
     )
     assert(hr >= 0)
 
     hr = d3d_device->CreatePixelShader(
         pixel_shader_blob->GetBufferPointer(), pixel_shader_blob->GetBufferSize(),
-        nil, &quad_pixel_shader,
+        nil, &prim_pixel_shader,
     )
     assert(hr >= 0)
 
-    layout_desc := [?]d3d11.INPUT_ELEMENT_DESC{
-        { "INST_POS",   0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, pos_px)),  .INSTANCE_DATA, 1 },
-        { "INST_SIZE",  0, .R32G32_FLOAT,       0, u32(offset_of(Quad_Instance, size_px)), .INSTANCE_DATA, 1 },
-        { "INST_COLOR", 0, .R32G32B32A32_FLOAT, 0, u32(offset_of(Quad_Instance, color)),   .INSTANCE_DATA, 1 },
+    primitives_buffer_desc := d3d11.BUFFER_DESC{
+        ByteWidth           = prim_capacity * size_of(Prim_Instance),
+        Usage               = .DYNAMIC,
+        BindFlags           = { .SHADER_RESOURCE },
+        CPUAccessFlags      = { .WRITE },
+        MiscFlags           = { .BUFFER_STRUCTURED },
+        StructureByteStride = size_of(Prim_Instance),
     }
-    hr = d3d_device->CreateInputLayout(
-        raw_data(layout_desc[:]), len(layout_desc),
-        vertex_shader_blob->GetBufferPointer(), vertex_shader_blob->GetBufferSize(),
-        &quad_input_layout,
-    )
+    hr = d3d_device->CreateBuffer(&primitives_buffer_desc, nil, &primitives_buffer)
+    assert(hr >= 0)
+
+    primitives_shader_view_desc := d3d11.SHADER_RESOURCE_VIEW_DESC{
+        Format        = .UNKNOWN, // Required by D3D11 for structured buffers
+        ViewDimension = .BUFFER,
+        Buffer = {
+            FirstElement = 0,
+            NumElements  = prim_capacity,
+        },
+    }
+    hr = d3d_device->CreateShaderResourceView(primitives_buffer, &primitives_shader_view_desc, &primitives_shader_view)
     assert(hr >= 0)
 
     // Buffers
@@ -880,15 +979,6 @@ rhi_init :: proc() -> bool {
         CPUAccessFlags = { .WRITE },
     }
     hr = d3d_device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
-    assert(hr >= 0)
-
-    instance_buffer_desc := d3d11.BUFFER_DESC{
-        ByteWidth      = QUAD_COUNT_MAX * size_of(Quad_Instance),
-        Usage          = .DYNAMIC,
-        BindFlags      = { .VERTEX_BUFFER },
-        CPUAccessFlags = { .WRITE },
-    }
-    hr = d3d_device->CreateBuffer(&instance_buffer_desc, nil, &quad_instance_buffer)
     assert(hr >= 0)
 
     // Fixed-function states
@@ -932,13 +1022,13 @@ rhi_shutdown :: proc() {
         if slot.ts_start != nil do slot.ts_start->Release()
         if slot.disjoint != nil do slot.disjoint->Release()
     }
+    if primitives_shader_view != nil do primitives_shader_view->Release()
+    if primitives_buffer != nil do primitives_buffer->Release()
     if blend_state != nil do blend_state->Release()
     if rasterizer_state != nil do rasterizer_state->Release()
-    if quad_instance_buffer != nil do quad_instance_buffer->Release()
     if frame_cbuffer != nil do frame_cbuffer->Release()
-    if quad_input_layout != nil do quad_input_layout->Release()
-    if quad_pixel_shader != nil do quad_pixel_shader->Release()
-    if quad_vertex_shader != nil do quad_vertex_shader->Release()
+    if prim_pixel_shader != nil do prim_pixel_shader->Release()
+    if prim_vertex_shader != nil do prim_vertex_shader->Release()
     if swapchain_rtv != nil do swapchain_rtv->Release()
     if dxgi_swapchain != nil do dxgi_swapchain->Release()
     if dxgi_factory != nil do dxgi_factory->Release()
@@ -958,7 +1048,7 @@ compile_shader :: proc(src, entry, target: string) -> ^d3d11.IBlob {
     target_cstr := strings.clone_to_cstring(target, context.temp_allocator)
 
     hr := d3d_compiler.Compile(
-        raw_data(src), len(src), "quad.hlsl",
+        raw_data(src), len(src), "prim.hlsl",
         nil, nil, entry_cstr, target_cstr,
         flags, 0, &blob, &err_blob,
     )
@@ -972,41 +1062,133 @@ compile_shader :: proc(src, entry, target: string) -> ^d3d11.IBlob {
     return blob
 }
 
-QUAD_HLSL :: `
+PRIM_HLSL :: `
 cbuffer FrameConstants : register(b0) {
     float2 viewport_size_px;
     float2 _pad;
 };
 
-struct VS_Input {
-    uint   vid   : SV_VertexID;
-    float2 pos   : INST_POS;
-    float2 size  : INST_SIZE;
-    float4 color : INST_COLOR;
+struct Prim_Instance {
+    float2 pos_px;
+    float2 size_px;
+    float4 radii_px;         // TL, TR, BR, BL
+    float4 borders_px;       // Top, Right, Bottom, Left
+    float2 shadow_offset_px;
+    float  shadow_blur_px;
+    uint   fill_color;
+    uint   border_color;
+    uint   shadow_color;
+    uint2  _pad;
 };
 
-struct PS_InOut {
-    float4 pos   : SV_Position;
-    float4 color : COLOR0;
+StructuredBuffer<Prim_Instance> prims : register(t0);
+
+struct PS_Input {
+    float4               sv_pos  : SV_Position;
+    float2               px_pos  : TEXCOORD0;
+    nointerpolation uint prim_id : TEXCOORD1;
 };
 
-PS_InOut vs_main(VS_Input input) {
-    // TRIANGLESTRIP corners: 0=(0, 0), 1=(1, 0), 2=(0, 1), 3=(1, 1)
-    float2 corner = float2(input.vid & 1, (input.vid >> 1) & 1);
-    float2 px = input.pos + corner * input.size;
+float4 unpack_rgba8(uint c) {
+    return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, (c >> 24) & 0xFF) / 255.0;
+}
+
+// Signed distance to a rounded box centered at 0, with per-corner radii (TL, TR, BR, BL).
+float sd_rounded_box_4(float2 p, float2 half_size, float4 radii) {
+    float2 side = (p.x > 0.0) ? radii.yz : radii.xw;
+    float  r    = (p.y > 0.0) ? side.y   : side.x;
+    r = min(r, min(half_size.x, half_size.y));
+
+    float2 q = abs(p) - half_size + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+PS_Input vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    Prim_Instance p = prims[iid];
+
+    float2 box_min = p.pos_px;
+    float2 box_max = p.pos_px + p.size_px;
+
+    // 1 px AA margin so rounded edges never clip against the quad boundary.
+    float2 quad_min = box_min - 1.0;
+    float2 quad_max = box_max + 1.0;
+
+    // Expand quad only when this primitive casts a drop shadow.
+    if (p.shadow_blur_px > 0.0) {
+        float pad = p.shadow_blur_px + 1.0;
+        quad_min = min(quad_min, box_min + p.shadow_offset_px - pad);
+        quad_max = max(quad_max, box_max + p.shadow_offset_px + pad);
+    }
+
+    // TRIANGLESTRIP corners: 0=(0,0), 1=(1,0), 2=(0,1), 3=(1,1)
+    float2 corner = float2(vid & 1, (vid >> 1) & 1);
+    float2 px = lerp(quad_min, quad_max, corner);
 
     float2 ndc;
     ndc.x = (px.x / viewport_size_px.x) * 2.0 - 1.0;
     ndc.y = 1.0 - (px.y / viewport_size_px.y) * 2.0;
 
-    PS_InOut output;
-    output.pos = float4(ndc, 0.0, 1.0);
-    output.color = input.color;
-    return output;
+    PS_Input o;
+    o.sv_pos  = float4(ndc, 0.0, 1.0);
+    o.px_pos  = px;
+    o.prim_id = iid;
+    return o;
 }
 
-float4 ps_main(PS_InOut input) : SV_Target {
-    // Premultiply RGB by alpha to match Src=ONE, Dest=INV_SRC_ALPHA
-    return float4(input.color.rgb * input.color.a, input.color.a);
+float4 ps_main(PS_Input input) : SV_Target {
+    Prim_Instance p = prims[input.prim_id];
+
+    float2 box_min   = p.pos_px;
+    float2 box_max   = p.pos_px + p.size_px;
+    float2 half_size = p.size_px * 0.5;
+    float2 center    = box_min + half_size;
+
+    float d_outer   = sd_rounded_box_4(input.px_pos - center, half_size, p.radii_px);
+    float outer_cov = smoothstep(0.5, -0.5, d_outer);
+
+    float4 fill_col = unpack_rgba8(p.fill_color);
+    float4 fill_pm  = float4(fill_col.rgb * fill_col.a, fill_col.a);
+    float4 surf_pm  = fill_pm;
+
+    if (any(p.borders_px > 0.0)) {
+        // Push zero-width sides outward by 2 px so border color never bleeds into borderless AA edges.
+        float4 inset = float4(
+            p.borders_px.x > 0.0 ? p.borders_px.x : -2.0, // top
+            p.borders_px.y > 0.0 ? p.borders_px.y : -2.0, // right
+            p.borders_px.z > 0.0 ? p.borders_px.z : -2.0, // bottom
+            p.borders_px.w > 0.0 ? p.borders_px.w : -2.0  // left
+        );
+
+        float2 inner_min  = box_min + float2(inset.w, inset.x);
+        float2 inner_max  = box_max - float2(inset.y, inset.z);
+        float2 inner_half = max((inner_max - inner_min) * 0.5, 0.0);
+        float2 inner_ctr  = (inner_min + inner_max) * 0.5;
+
+        float4 inner_radii = max(p.radii_px - float4(
+            max(p.borders_px.w, p.borders_px.x), // TL: left, top
+            max(p.borders_px.y, p.borders_px.x), // TR: right, top
+            max(p.borders_px.y, p.borders_px.z), // BR: right, bottom
+            max(p.borders_px.w, p.borders_px.z)  // BL: left, bottom
+        ), 0.0);
+
+        float d_inner   = sd_rounded_box_4(input.px_pos - inner_ctr, inner_half, inner_radii);
+        float inner_cov = smoothstep(0.5, -0.5, d_inner);
+
+        float4 border_col = unpack_rgba8(p.border_color);
+        float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
+        surf_pm = lerp(border_pm, fill_pm, inner_cov);
+    }
+    surf_pm *= outer_cov;
+
+    if (p.shadow_blur_px > 0.0) {
+        float  d_sh       = sd_rounded_box_4(input.px_pos - (center + p.shadow_offset_px), half_size, p.radii_px);
+        float  shadow_cov = smoothstep(p.shadow_blur_px, -p.shadow_blur_px, d_sh);
+        float4 sh_col     = unpack_rgba8(p.shadow_color);
+        float  sh_a       = sh_col.a * shadow_cov;
+        float4 shadow_pm  = float4(sh_col.rgb * sh_a, sh_a);
+        return surf_pm + shadow_pm * (1.0 - surf_pm.a);
+    }
+
+    return surf_pm;
 }
 `
