@@ -1,3 +1,8 @@
+#define PRIM_KIND_MASK    0xFFu
+#define PRIM_KIND_RECT    0u
+#define PRIM_KIND_CAPSULE 1u
+#define PRIM_FLAG_HATCH   (1u << 8)
+
 cbuffer FrameConstants : register(b0) {
     float2 viewport_size_px;
     float2 _pad;
@@ -19,7 +24,7 @@ struct Prim_Instance {
     uint   shadow_color;     // 96..100
     uint   inset_color;      // 100..104
     float  inset_px;         // 104..108
-    uint   _pad;             // 108..112
+    uint   kind_flags;       // 108..112
 };
 
 StructuredBuffer<Prim_Instance> prims : register(t0);
@@ -43,35 +48,59 @@ float sd_rounded_box_4(float2 p, float2 half_size, float4 radii) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
 
+float sd_capsule(float2 p, float2 a, float2 b, float r) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float  h  = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6));
+    return length(pa - ba * h) - r;
+}
+
 PS_Input vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     Prim_Instance p = prims[iid];
-
-    float2 box_min = p.pos_px;
-    float2 box_max = p.pos_px + p.size_px;
-
-    // 1. Base quad with 1 px AA margin
-    float2 quad_min = box_min - 1.0;
-    float2 quad_max = box_max + 1.0;
-
-    // 2. Expand only if this primitive casts a drop shadow
-    if (p.shadow_blur_px > 0.0) {
-        float pad = p.shadow_blur_px + 1.0;
-        quad_min = min(quad_min, box_min + p.shadow_offset_px - pad);
-        quad_max = max(quad_max, box_max + p.shadow_offset_px + pad);
-    }
-
-    // 3. Clamp quad to clip_px so off-clip pixels aren't even rasterized
-    if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
-        quad_min = max(quad_min, p.clip_px.xy);
-        quad_max = min(quad_max, p.clip_px.zw);
-        if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
-            quad_max = quad_min; // Zero-area quad -> culled by GPU
-        }
-    }
-
-    // 4. Emit TRIANGLESTRIP corner in NDC
+    uint   kind   = p.kind_flags & PRIM_KIND_MASK;
     float2 corner = float2(vid & 1, (vid >> 1) & 1);
-    float2 px = lerp(quad_min, quad_max, corner);
+    float2 px;
+
+    if (kind == PRIM_KIND_CAPSULE) {
+        // Oriented bounding quad from a (pos_px) to b (size_px) with half-width r (radii_px.x)
+        float2 a   = p.pos_px;
+        float2 b   = p.size_px;
+        float  r   = p.radii_px.x;
+        float  pad = r + 1.5;
+        float2 ab  = b - a;
+        float  len = length(ab);
+        float2 dir = (len > 1e-4) ? (ab / len) : float2(1.0, 0.0);
+        float2 nrm = float2(-dir.y, dir.x);
+
+        float along  = (corner.x == 0.0) ? -pad : (len + pad);
+        float across = (corner.y == 0.0) ? -pad : pad;
+        px = a + dir * along + nrm * across;
+    } else {
+        float2 box_min = p.pos_px;
+        float2 box_max = p.pos_px + p.size_px;
+
+        // 1. Base quad with 1 px AA margin
+        float2 quad_min = box_min - 1.0;
+        float2 quad_max = box_max + 1.0;
+
+        // 2. Expand only if this primitive casts a drop shadow
+        if (p.shadow_blur_px > 0.0) {
+            float pad = p.shadow_blur_px + 1.0;
+            quad_min = min(quad_min, box_min + p.shadow_offset_px - pad);
+            quad_max = max(quad_max, box_max + p.shadow_offset_px + pad);
+        }
+
+        // 3. Clamp quad to clip_px so off-clip pixels aren't even rasterized
+        if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
+            quad_min = max(quad_min, p.clip_px.xy);
+            quad_max = min(quad_max, p.clip_px.zw);
+            if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
+                quad_max = quad_min; // Zero-area quad -> culled by GPU
+            }
+        }
+
+        px = lerp(quad_min, quad_max, corner);
+    }
 
     float2 ndc;
     ndc.x = (px.x / viewport_size_px.x) * 2.0 - 1.0;
@@ -93,6 +122,16 @@ float4 ps_main(PS_Input input) : SV_Target {
             input.px_pos.x > p.clip_px.z || input.px_pos.y > p.clip_px.w) {
             discard;
         }
+    }
+
+    // Capsule segment path (inherits per-instance clip rect)
+    uint kind = p.kind_flags & PRIM_KIND_MASK;
+    if (kind == PRIM_KIND_CAPSULE) {
+        float  d   = sd_capsule(input.px_pos, p.pos_px, p.size_px, p.radii_px.x);
+        float  cov = smoothstep(0.5, -0.5, d);
+        float4 col = unpack_rgba8(p.fill_color);
+        float  a   = col.a * cov;
+        return float4(col.rgb * a, a);
     }
 
     // Stage 2: Outer rounded-box SDF
@@ -120,7 +159,18 @@ float4 ps_main(PS_Input input) : SV_Target {
             }
         }
     }
+
     float4 fill_pm = float4(fill_col.rgb * fill_col.a, fill_col.a);
+
+    if ((p.kind_flags & PRIM_FLAG_HATCH) != 0) {
+        // 45-degree diagonal stripes every 8 px (3 px stripe width, 1 px AA)
+        float diag   = input.px_pos.x + input.px_pos.y;
+        float cell   = frac(diag / 8.0) * 8.0;
+        float stripe = smoothstep(2.5, 3.5, cell) * (1.0 - smoothstep(5.5, 6.5, cell));
+        // Darken or tint stripe over fill_pm (uses border_color or a subtle dark band)
+        float4 hatch_pm = float4(0.0, 0.0, 0.0, 0.28 * stripe);
+        fill_pm = hatch_pm + fill_pm * (1.0 - hatch_pm.a);
+    }
 
     if (p.inset_px > 0.0) {
         float top_y   = box_min.y + p.borders_px.x;
@@ -134,28 +184,32 @@ float4 ps_main(PS_Input input) : SV_Target {
     // Stage 4: Optional per-edge inner border, masked by outer_cov
     float4 surf_pm = fill_pm;
     if (any(p.borders_px > 0.0)) {
-        float4 inset = float4(
-            p.borders_px.x > 0.0 ? p.borders_px.x : -2.0, // top
-            p.borders_px.y > 0.0 ? p.borders_px.y : -2.0, // right
-            p.borders_px.z > 0.0 ? p.borders_px.z : -2.0, // bottom
-            p.borders_px.w > 0.0 ? p.borders_px.w : -2.0  // left
-        );
+        float d_inner;
+        if (p.borders_px.x == p.borders_px.y && p.borders_px.x == p.borders_px.z && p.borders_px.x == p.borders_px.w) {
+            // Fast path: uniform border is concentric with the outer SDF
+            d_inner = d_outer + p.borders_px.x;
+        } else {
+            // Asymmetric borders: shift & shrink inner box (push 0-width sides out by -2 px)
+            float4 inset = float4(
+                p.borders_px.x > 0.0 ? p.borders_px.x : -2.0,
+                p.borders_px.y > 0.0 ? p.borders_px.y : -2.0,
+                p.borders_px.z > 0.0 ? p.borders_px.z : -2.0,
+                p.borders_px.w > 0.0 ? p.borders_px.w : -2.0
+            );
+            float2 inner_min  = box_min + float2(inset.w, inset.x);
+            float2 inner_max  = box_max - float2(inset.y, inset.z);
+            float2 inner_half = max((inner_max - inner_min) * 0.5, 0.0);
+            float2 inner_ctr  = (inner_min + inner_max) * 0.5;
+            float4 inner_radii = max(p.radii_px - float4(
+                max(p.borders_px.w, p.borders_px.x),
+                max(p.borders_px.y, p.borders_px.x),
+                max(p.borders_px.y, p.borders_px.z),
+                max(p.borders_px.w, p.borders_px.z)
+            ), 0.0);
+            d_inner = sd_rounded_box_4(input.px_pos - inner_ctr, inner_half, inner_radii);
+        }
 
-        float2 inner_min  = box_min + float2(inset.w, inset.x);
-        float2 inner_max  = box_max - float2(inset.y, inset.z);
-        float2 inner_half = max((inner_max - inner_min) * 0.5, 0.0);
-        float2 inner_ctr  = (inner_min + inner_max) * 0.5;
-
-        float4 inner_radii = max(p.radii_px - float4(
-            max(p.borders_px.w, p.borders_px.x), // TL
-            max(p.borders_px.y, p.borders_px.x), // TR
-            max(p.borders_px.y, p.borders_px.z), // BR
-            max(p.borders_px.w, p.borders_px.z)  // BL
-        ), 0.0);
-
-        float d_inner   = sd_rounded_box_4(input.px_pos - inner_ctr, inner_half, inner_radii);
-        float inner_cov = smoothstep(0.5, -0.5, d_inner);
-
+        float  inner_cov  = smoothstep(0.5, -0.5, d_inner);
         float4 border_col = unpack_rgba8(p.border_color);
         float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
         surf_pm = lerp(border_pm, fill_pm, inner_cov);
