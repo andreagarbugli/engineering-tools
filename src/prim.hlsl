@@ -4,16 +4,22 @@ cbuffer FrameConstants : register(b0) {
 };
 
 struct Prim_Instance {
-    float2 pos_px;
-    float2 size_px;
-    float4 radii_px;         // TL, TR, BR, BL
-    float4 borders_px;       // Top, Right, Bottom, Left
-    float2 shadow_offset_px;
-    float  shadow_blur_px;
-    uint   fill_color;
-    uint   border_color;
-    uint   shadow_color;
-    uint2  _pad;
+    float2 pos_px;           // 0..8
+    float2 size_px;          // 8..16
+    float4 radii_px;         // 16..32  (TL, TR, BR, BL)
+    float4 borders_px;       // 32..48  (Top, Right, Bottom, Left)
+    float4 clip_px;          // 48..64  (min_x, min_y, max_x, max_y; 0 = unclipped)
+    float2 shadow_offset_px; // 64..72
+    float  shadow_blur_px;   // 72..76
+    float  grad_stop;        // 76..80  (0 = solid, >=1 = 2-stop, 0<t<1 = 3-stop mid)
+    uint   fill_color;       // 80..84
+    uint   fill_color_mid;   // 84..88
+    uint   fill_color_end;   // 88..92
+    uint   border_color;     // 92..96
+    uint   shadow_color;     // 96..100
+    uint   inset_color;      // 100..104
+    float  inset_px;         // 104..108
+    uint   _pad;             // 108..112
 };
 
 StructuredBuffer<Prim_Instance> prims : register(t0);
@@ -28,7 +34,6 @@ float4 unpack_rgba8(uint c) {
     return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, (c >> 24) & 0xFF) / 255.0;
 }
 
-// Signed distance to a rounded box centered at 0, with per-corner radii (TL, TR, BR, BL).
 float sd_rounded_box_4(float2 p, float2 half_size, float4 radii) {
     float2 side = (p.x > 0.0) ? radii.yz : radii.xw;
     float  r    = (p.y > 0.0) ? side.y   : side.x;
@@ -44,18 +49,27 @@ PS_Input vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float2 box_min = p.pos_px;
     float2 box_max = p.pos_px + p.size_px;
 
-    // 1 px AA margin so rounded edges never clip against the quad boundary.
+    // 1. Base quad with 1 px AA margin
     float2 quad_min = box_min - 1.0;
     float2 quad_max = box_max + 1.0;
 
-    // Expand quad only when this primitive casts a drop shadow.
+    // 2. Expand only if this primitive casts a drop shadow
     if (p.shadow_blur_px > 0.0) {
         float pad = p.shadow_blur_px + 1.0;
         quad_min = min(quad_min, box_min + p.shadow_offset_px - pad);
         quad_max = max(quad_max, box_max + p.shadow_offset_px + pad);
     }
 
-    // TRIANGLESTRIP corners: 0=(0,0), 1=(1,0), 2=(0,1), 3=(1,1)
+    // 3. Clamp quad to clip_px so off-clip pixels aren't even rasterized
+    if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
+        quad_min = max(quad_min, p.clip_px.xy);
+        quad_max = min(quad_max, p.clip_px.zw);
+        if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
+            quad_max = quad_min; // Zero-area quad -> culled by GPU
+        }
+    }
+
+    // 4. Emit TRIANGLESTRIP corner in NDC
     float2 corner = float2(vid & 1, (vid >> 1) & 1);
     float2 px = lerp(quad_min, quad_max, corner);
 
@@ -73,6 +87,15 @@ PS_Input vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 float4 ps_main(PS_Input input) : SV_Target {
     Prim_Instance p = prims[input.prim_id];
 
+    // Stage 1: Per-instance clip rect
+    if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
+        if (input.px_pos.x < p.clip_px.x || input.px_pos.y < p.clip_px.y ||
+            input.px_pos.x > p.clip_px.z || input.px_pos.y > p.clip_px.w) {
+            discard;
+        }
+    }
+
+    // Stage 2: Outer rounded-box SDF
     float2 box_min   = p.pos_px;
     float2 box_max   = p.pos_px + p.size_px;
     float2 half_size = p.size_px * 0.5;
@@ -81,12 +104,36 @@ float4 ps_main(PS_Input input) : SV_Target {
     float d_outer   = sd_rounded_box_4(input.px_pos - center, half_size, p.radii_px);
     float outer_cov = smoothstep(0.5, -0.5, d_outer);
 
+    // Stage 3: Fill (solid or 2/3-stop vertical gradient) + optional top inset (--hi / --well-sh)
     float4 fill_col = unpack_rgba8(p.fill_color);
-    float4 fill_pm  = float4(fill_col.rgb * fill_col.a, fill_col.a);
-    float4 surf_pm  = fill_pm;
+    if (p.grad_stop > 0.0) {
+        float  t       = saturate((input.px_pos.y - box_min.y) / max(p.size_px.y, 1.0));
+        float4 end_col = unpack_rgba8(p.fill_color_end);
+        if (p.grad_stop >= 1.0) {
+            fill_col = lerp(fill_col, end_col, t);
+        } else {
+            float4 mid_col = unpack_rgba8(p.fill_color_mid);
+            if (t < p.grad_stop) {
+                fill_col = lerp(fill_col, mid_col, t / p.grad_stop);
+            } else {
+                fill_col = lerp(mid_col, end_col, (t - p.grad_stop) / (1.0 - p.grad_stop));
+            }
+        }
+    }
+    float4 fill_pm = float4(fill_col.rgb * fill_col.a, fill_col.a);
 
+    if (p.inset_px > 0.0) {
+        float top_y   = box_min.y + p.borders_px.x;
+        float inset_t = (input.px_pos.y >= top_y) ? saturate(1.0 - (input.px_pos.y - top_y) / p.inset_px) : 0.0;
+        float4 in_col = unpack_rgba8(p.inset_color);
+        float  in_a   = in_col.a * inset_t;
+        float4 in_pm  = float4(in_col.rgb * in_a, in_a);
+        fill_pm = in_pm + fill_pm * (1.0 - in_pm.a);
+    }
+
+    // Stage 4: Optional per-edge inner border, masked by outer_cov
+    float4 surf_pm = fill_pm;
     if (any(p.borders_px > 0.0)) {
-        // Push zero-width sides outward by 2 px so border color never bleeds into borderless AA edges.
         float4 inset = float4(
             p.borders_px.x > 0.0 ? p.borders_px.x : -2.0, // top
             p.borders_px.y > 0.0 ? p.borders_px.y : -2.0, // right
@@ -100,10 +147,10 @@ float4 ps_main(PS_Input input) : SV_Target {
         float2 inner_ctr  = (inner_min + inner_max) * 0.5;
 
         float4 inner_radii = max(p.radii_px - float4(
-            max(p.borders_px.w, p.borders_px.x), // TL: left, top
-            max(p.borders_px.y, p.borders_px.x), // TR: right, top
-            max(p.borders_px.y, p.borders_px.z), // BR: right, bottom
-            max(p.borders_px.w, p.borders_px.z)  // BL: left, bottom
+            max(p.borders_px.w, p.borders_px.x), // TL
+            max(p.borders_px.y, p.borders_px.x), // TR
+            max(p.borders_px.y, p.borders_px.z), // BR
+            max(p.borders_px.w, p.borders_px.z)  // BL
         ), 0.0);
 
         float d_inner   = sd_rounded_box_4(input.px_pos - inner_ctr, inner_half, inner_radii);
@@ -115,6 +162,7 @@ float4 ps_main(PS_Input input) : SV_Target {
     }
     surf_pm *= outer_cov;
 
+    // Stage 5: Optional drop shadow behind surface (premultiplied SrcOver)
     if (p.shadow_blur_px > 0.0) {
         float  d_sh       = sd_rounded_box_4(input.px_pos - (center + p.shadow_offset_px), half_size, p.radii_px);
         float  shadow_cov = smoothstep(p.shadow_blur_px, -p.shadow_blur_px, d_sh);

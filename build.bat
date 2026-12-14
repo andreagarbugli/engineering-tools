@@ -32,17 +32,17 @@ if /i "%MODE%"=="debug" (
     exit /b 1
 )
 
-"%FXC%" %FXC_FLAGS% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso prim.hlsl || exit /b 1
-"%FXC%" %FXC_FLAGS% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso prim.hlsl || exit /b 1
+"%FXC%" %FXC_FLAGS% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso src\prim.hlsl || exit /b 1
+"%FXC%" %FXC_FLAGS% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso src\prim.hlsl || exit /b 1
 
 set "COMMON=-out:build\haze-studio.exe -vet"
 
 if /i "%MODE%"=="debug" (
-    odin build . %COMMON% -debug -subsystem:console
+    odin build src %COMMON% -debug -subsystem:console
 ) else if /i "%MODE%"=="release" (
-    odin build . %COMMON% -o:speed -subsystem:console
+    odin build src %COMMON% -o:speed -subsystem:console
 ) else if /i "%MODE%"=="gui" (
-    odin build . %COMMON% -o:speed -subsystem:windows
+    odin build src %COMMON% -o:speed -subsystem:windows
 )
 
 exit /b %ERRORLEVEL%
