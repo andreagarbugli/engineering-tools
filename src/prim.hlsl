@@ -252,8 +252,8 @@ float4 ps_main(PS_Input input) : SV_Target {
             float  cov = smoothstep(0.5, -0.5, d);
             float4 col = unpack_rgba8(p.fill_color);
             float  a   = col.a * cov;
-            return float4(col.rgb * a, a);
-        }
+            out_color = float4(col.rgb * a, a);
+        } break;
 
         case PRIM_KIND_GLYPH: {
             float2 local_t = (input.px_pos - p.pos_px) / max(p.size_px, 1e-4);
@@ -265,15 +265,17 @@ float4 ps_main(PS_Input input) : SV_Target {
             float  cov = glyph_atlas.SampleLevel(glyph_sampler, uv, 0);
             float4 col = unpack_rgba8(p.fill_color);
             float  a   = col.a * cov;
-            return float4(col.rgb * a, a);
-        }
+
+            out_color = float4(col.rgb * a, a);
+        } break;
 
         default: {
             uint2  cell = uint2(floor(input.px_pos / 8.0));
             bool   odd  = ((cell.x ^ cell.y) & 1u) != 0u;
             float3 rgb  = odd ? float3(1.0, 0.0, 1.0) : float3(0.08, 0.0, 0.08);
-            return float4(rgb, 1.0);
-        }
+
+            out_color = float4(rgb, 1.0);
+        } break;
     }
 
     return out_color;
