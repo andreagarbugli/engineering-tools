@@ -78,7 +78,8 @@ rhi_swapchain_create_rtv :: proc() {
 // =================================================================================================
 
 @(require_results)
-rhi_init :: proc(prim_capacity: u32) -> bool {
+rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
+    assert(native_window.hwnd != nil)
     assert(prim_capacity > 0)
     device_flags := d3d11.CREATE_DEVICE_FLAGS{ .BGRA_SUPPORT }
     when ODIN_DEBUG {
@@ -126,12 +127,11 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         SwapEffect  = .FLIP_DISCARD,
         Scaling     = .NONE,
     }
-    hr = dxgi_factory->CreateSwapChainForHwnd(device, os_state.main_window.hwnd, &swapchain_desc, nil, nil, &dxgi_swapchain)
+    hr = dxgi_factory->CreateSwapChainForHwnd(device, native_window.hwnd, &swapchain_desc, nil, nil, &dxgi_swapchain)
     assert(hr >= 0)
 
-    dxgi_factory->MakeWindowAssociation(os_state.main_window.hwnd, { .NO_ALT_ENTER })
+    dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
     rhi_swapchain_create_rtv()
-    os_state.main_window.needs_resize = false
 
     // Create primitive shaders from offline-compiled DXBC bytecode (#load)
     hr = device->CreateVertexShader(
@@ -250,15 +250,15 @@ rhi_shutdown :: proc() {
     if device != nil do device->Release()
 }
 
-rhi_resize :: proc() {
+rhi_resize :: proc(width_px, height_px: i32) {
+    assert(width_px > 0 && height_px > 0)
     device_context->OMSetRenderTargets(0, nil, nil)
     if swapchain_rtv != nil {
         swapchain_rtv->Release()
         swapchain_rtv = nil
     }
 
-    win := &os_state.main_window
-    hr := dxgi_swapchain->ResizeBuffers(0, u32(win.client_width_px), u32(win.client_height_px), .UNKNOWN, {})
+    hr := dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, {})
     assert(hr >= 0)
 
     rhi_swapchain_create_rtv()

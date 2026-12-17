@@ -59,7 +59,7 @@ OS_Event_Kind :: enum u8 {
 
 OS_Event :: struct {
     kind:          OS_Event_Kind,
-    window_id:     Window_Id,        // Ready for multi-OS-window routing (0 = main window)
+    window:        OS_Window_Handle, // Generational handle for multi-OS-window routing
     modifiers:     Key_Modifier_Set, // Active Ctrl/Shift/Alt/Super at the moment the OS queued this event
     consumed:      bool,
     is_down:       bool,
@@ -80,7 +80,7 @@ OS_Event_Queue :: struct {
 }
 
 Input_State :: struct {
-    mouse_window_id:     Window_Id,
+    mouse_window:        OS_Window_Handle,
     mouse_pos_px:        [2]f32,
     prev_mouse_pos_px:   [2]f32,
     mouse_screen_pos_px: [2]f32,
@@ -90,93 +90,91 @@ Input_State :: struct {
     wheel_delta:         f32,
 }
 
-os_events:   OS_Event_Queue
-input_state: Input_State
-
-os_event_push :: proc(event: OS_Event) {
-    if (os_events.tail - os_events.head) >= OS_EVENT_CAPACITY {
+os_event_push :: proc(queue: ^OS_Event_Queue, event: OS_Event) {
+    if (queue.tail - queue.head) >= OS_EVENT_CAPACITY {
         return // Drop newest on overflow; never panic inside the OS window procedure.
     }
     mask := u32(OS_EVENT_CAPACITY - 1)
-    os_events.items[os_events.tail & mask] = event
-    os_events.tail += 1
+    queue.items[queue.tail & mask] = event
+    queue.tail += 1
 }
 
 // Updates persistent level state from the current frame's queued OS events.
 // Keeps WndProc purely a recorder and isolates state updates to the app loop.
-input_begin_frame :: proc() {
-    input_state.prev_mouse_pos_px = input_state.mouse_pos_px
-    input_state.wheel_delta       = 0
+input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
+    input.prev_mouse_pos_px = input.mouse_pos_px
+    input.wheel_delta       = 0
 
     mask := u32(OS_EVENT_CAPACITY - 1)
-    for idx := os_events.head; idx != os_events.tail; idx += 1 {
-        ev := &os_events.items[idx & mask]
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
         switch ev.kind {
         case .None:
         case .Mouse_Move:
-            input_state.mouse_window_id     = ev.window_id
-            input_state.mouse_pos_px        = ev.pos_px
-            input_state.mouse_screen_pos_px = ev.screen_pos_px
-            input_state.modifiers           = ev.modifiers
+            input.mouse_window        = ev.window
+            input.mouse_pos_px        = ev.pos_px
+            input.mouse_screen_pos_px = ev.screen_pos_px
+            input.modifiers           = ev.modifiers
 
         case .Mouse_Button:
-            input_state.mouse_window_id     = ev.window_id
-            input_state.mouse_pos_px        = ev.pos_px
-            input_state.mouse_screen_pos_px = ev.screen_pos_px
-            input_state.modifiers           = ev.modifiers
+            input.mouse_window        = ev.window
+            input.mouse_pos_px        = ev.pos_px
+            input.mouse_screen_pos_px = ev.screen_pos_px
+            input.modifiers           = ev.modifiers
             if ev.is_down {
-                input_state.mouse_down += { ev.mouse_button }
+                input.mouse_down += { ev.mouse_button }
             } else {
-                input_state.mouse_down -= { ev.mouse_button }
+                input.mouse_down -= { ev.mouse_button }
             }
 
         case .Mouse_Wheel:
-            input_state.mouse_window_id     = ev.window_id
-            input_state.mouse_pos_px        = ev.pos_px
-            input_state.mouse_screen_pos_px = ev.screen_pos_px
-            input_state.modifiers           = ev.modifiers
-            input_state.wheel_delta        += ev.wheel_delta
+            input.mouse_window        = ev.window
+            input.mouse_pos_px        = ev.pos_px
+            input.mouse_screen_pos_px = ev.screen_pos_px
+            input.modifiers           = ev.modifiers
+            input.wheel_delta        += ev.wheel_delta
 
         case .Key:
-            input_state.modifiers = ev.modifiers
+            input.modifiers = ev.modifiers
             if ev.key != .None {
                 if ev.is_down {
-                    input_state.key_down += { ev.key }
+                    input.key_down += { ev.key }
                 } else {
-                    input_state.key_down -= { ev.key }
+                    input.key_down -= { ev.key }
                 }
             }
 
         case .Text_Char:
 
         case .Focus_Lost:
-            input_state.mouse_down = {}
-            input_state.key_down   = {}
-            input_state.modifiers  = {}
+            input.mouse_down = {}
+            input.key_down   = {}
+            input.modifiers  = {}
         }
     }
 }
 
-input_end_frame :: proc() {
-    os_events.head = os_events.tail
+input_end_frame :: proc(queue: ^OS_Event_Queue) {
+    queue.head = queue.tail
 }
 
 @(require_results)
-input_mouse_delta_px :: proc() -> [2]f32 {
-    return input_state.mouse_pos_px - input_state.prev_mouse_pos_px
+input_mouse_delta_px :: proc(input: ^Input_State) -> [2]f32 {
+    return input.mouse_pos_px - input.prev_mouse_pos_px
 }
 
 @(require_results)
 input_consume_mouse_button :: proc(
-    window_id: Window_Id,
-    button:    Mouse_Button,
-    is_down:   bool,
+    queue:   ^OS_Event_Queue,
+    window:  OS_Window_Handle,
+    button:  Mouse_Button,
+    is_down: bool,
 ) -> (pos_px: [2]f32, modifiers: Key_Modifier_Set, ok: bool) {
     mask := u32(OS_EVENT_CAPACITY - 1)
-    for idx := os_events.head; idx != os_events.tail; idx += 1 {
-        ev := &os_events.items[idx & mask]
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
         if ev.consumed do continue
-        if ev.kind == .Mouse_Button && ev.window_id == window_id && ev.mouse_button == button && ev.is_down == is_down {
+        if ev.kind == .Mouse_Button && ev.window == window && ev.mouse_button == button && ev.is_down == is_down {
             ev.consumed = true
             return ev.pos_px, ev.modifiers, true
         }
@@ -186,13 +184,14 @@ input_consume_mouse_button :: proc(
 
 @(require_results)
 input_consume_key_press :: proc(
+    queue:         ^OS_Event_Queue,
     key:           Key_Code,
     required_mods: Key_Modifier_Set = {},
     allow_repeat   := false,
 ) -> bool {
     mask := u32(OS_EVENT_CAPACITY - 1)
-    for idx := os_events.head; idx != os_events.tail; idx += 1 {
-        ev := &os_events.items[idx & mask]
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
         if ev.consumed do continue
         if ev.kind == .Key && ev.key == key && ev.is_down && ev.modifiers == required_mods && (allow_repeat || !ev.is_repeat) {
             ev.consumed = true

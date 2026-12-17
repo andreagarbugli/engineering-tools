@@ -28,9 +28,15 @@ Alloc_Counter :: struct {
     in_frame:          bool,
 }
 
-app_context:       runtime.Context
-alloc_counter:     Alloc_Counter
-cpu_last_duration: time.Duration
+App_State :: struct {
+    os:                OS_State,
+    input:             Input_State,
+    main_window:       OS_Window_Handle,
+    cpu_last_duration: time.Duration,
+}
+
+app_context:   runtime.Context
+alloc_counter: Alloc_Counter
 
 // =================================================================================================
 // Allocation Counter
@@ -61,8 +67,15 @@ counting_allocation_proc :: proc(
 }
 
 // =================================================================================================
-// Entry Point & Run Modes
+// Entry Point & Frame Loop
 // =================================================================================================
+
+app_on_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
+    app := cast(^App_State)user_data
+    if window == app.main_window {
+        render_frame(app, 0)
+    }
+}
 
 main :: proc() {
     alloc_counter.backing = context.allocator
@@ -72,27 +85,42 @@ main :: proc() {
     }
     app_context = context
 
-    os_init()
     startup_start_tick := time.tick_now()
 
-    prim_capacity := u32(PRIM_COUNT_INTERACTIVE_MAX)
+    app: App_State
+    assert(os_init(&app.os))
+    defer os_shutdown(&app.os)
 
+    main_win, win_ok := os_window_create(&app.os, OS_Window_Desc{
+        width_px  = 1280,
+        height_px = 720,
+        title     = "Engineering Tools",
+    })
+    assert(win_ok)
+    app.main_window = main_win
+
+    prim_capacity := u32(PRIM_COUNT_INTERACTIVE_MAX)
     frame_primitives = make([]Primitive_Instance, prim_capacity)
     defer delete(frame_primitives)
 
-    assert(wm_init(Window_Desc{ 1280, 720 }))
-    assert(rhi_init(prim_capacity))
+    assert(rhi_init(os_window_native_handle(&app.os, app.main_window), prim_capacity))
+    defer rhi_shutdown()
+
+    // Initial swap chain already matches the newly created window client size.
+    os_window_get(&app.os, app.main_window).needs_resize = false
+
     text_init()
-    defer {
-        text_shutdown()
-        rhi_shutdown()
-        wm_shutdown()
-    }
+    defer text_shutdown()
 
-    wm_window_show()
-    render_frame(1)
+    // Register modal border-drag redraw callback now that RHI & text are ready.
+    app.os.on_live_resize      = app_on_live_resize
+    app.os.on_live_resize_data = &app
+    defer app.os.on_live_resize = nil
 
-    os_state.needs_redraw = false
+    os_window_show(&app.os, app.main_window)
+    render_frame(&app, 1)
+
+    app.os.needs_redraw = false
     tick_now := time.tick_now()
     first_frame_ms := time.tick_diff(startup_start_tick, tick_now)
     fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
@@ -100,32 +128,32 @@ main :: proc() {
     alloc_counter.in_frame = true
     defer { alloc_counter.in_frame = false }
 
-    for !wm_window_should_close() {
-        if !os_state.needs_redraw do wm_wait_events()
+    for !os_should_quit(&app.os) {
+        if !app.os.needs_redraw do os_wait_events(&app.os)
 
         free_all(context.temp_allocator)
         alloc_counter.alloc_frame_count = 0
 
-        wm_process_events()
-        input_begin_frame()
-        if wm_window_should_close() || input_consume_key_press(.Escape) {
-            os_state.should_close = true
+        os_pump_events(&app.os)
+        input_begin_frame(&app.input, &app.os.events)
+        if os_should_quit(&app.os) || input_consume_key_press(&app.os.events, .Escape) {
+            app.os.should_quit = true
             break
         }
 
-        if os_state.needs_redraw {
-            render_frame(1)
-            os_state.needs_redraw = false
+        if app.os.needs_redraw {
+            render_frame(&app, 1)
+            app.os.needs_redraw = false
         }
 
-        input_end_frame()
+        input_end_frame(&app.os.events)
     }
 }
 
-render_frame :: proc(sync_interval: u32) {
-    win := &os_state.main_window
+render_frame :: proc(app: ^App_State, sync_interval: u32) {
+    win := os_window_get(&app.os, app.main_window)
     if !win.is_minimized && win.needs_resize {
-        rhi_resize()
+        rhi_resize(win.client_width_px, win.client_height_px)
         win.needs_resize = false
     }
 
@@ -136,7 +164,7 @@ render_frame :: proc(sync_interval: u32) {
             draw_scene(win.client_width_px, win.client_height_px)
         }
         frame_end_tick := time.tick_now()
-        cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)
+        app.cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)
 
         dxgi_swapchain->Present(sync_interval, {})
     }
@@ -144,8 +172,8 @@ render_frame :: proc(sync_interval: u32) {
     title := fmt.tprintf(
         "%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
         win.client_width_px, win.client_height_px, win.dpi_scale * 100,
-        cpu_last_duration,
+        app.cpu_last_duration,
         frame_draw_count, frame_instance_count, alloc_counter.alloc_frame_count,
     )
-    wm_window_set_title(title)
+    os_window_set_title(&app.os, app.main_window, title)
 }

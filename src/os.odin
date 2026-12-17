@@ -4,17 +4,26 @@ package main
 // Platform-Independent OS & Window State (nbio-style `using impl` for platform fields)
 // =================================================================================================
 
-Window_Id :: distinct u32
+OS_WINDOW_CAPACITY :: 16
 
-WINDOW_ID_MAIN :: Window_Id(0)
+OS_Window_Handle :: struct {
+    index: u16,
+    gen:   u16, // 0 = invalid handle; bumped on every create/destroy to catch stale tickets
+}
 
-Window_Desc :: struct {
-    width:  f32,
-    height: f32,
+OS_Native_Window :: struct {
+    using impl: _OS_Native_Window,
+}
+
+OS_Window_Desc :: struct {
+    width_px:  f32,
+    height_px: f32,
+    title:     string,
 }
 
 OS_Window :: struct {
-    id:               Window_Id,
+    gen:              u16,
+    occupied:         bool,
     client_width_px:  i32,
     client_height_px: i32,
     dpi_scale:        f32,
@@ -23,17 +32,34 @@ OS_Window :: struct {
     using impl:       _OS_Window,
 }
 
+OS_Live_Resize_Proc :: #type proc(user_data: rawptr, window: OS_Window_Handle)
+
 OS_State :: struct {
-    should_close: bool,
-    needs_redraw: bool,
-    main_window:  OS_Window,
-    using impl:   _OS_State,
+    should_quit:         bool,
+    needs_redraw:        bool,
+    windows:             [OS_WINDOW_CAPACITY]OS_Window,
+    events:              OS_Event_Queue,
+    on_live_resize:      OS_Live_Resize_Proc,
+    on_live_resize_data: rawptr,
+    using impl:          _OS_State,
 }
 
-os_state := OS_State{
-    needs_redraw = true,
-    main_window  = {
-        id        = WINDOW_ID_MAIN,
-        dpi_scale = 1.0,
-    },
+@(require_results)
+os_window_handle_is_valid :: proc(os: ^OS_State, handle: OS_Window_Handle) -> bool {
+    if os == nil || handle.gen == 0 || int(handle.index) >= OS_WINDOW_CAPACITY {
+        return false
+    }
+    win := &os.windows[handle.index]
+    return win.occupied && win.gen == handle.gen
+}
+
+@(require_results)
+os_window_get :: proc(os: ^OS_State, handle: OS_Window_Handle) -> ^OS_Window {
+    assert(os_window_handle_is_valid(os, handle), "invalid or stale OS_Window_Handle")
+    return &os.windows[handle.index]
+}
+
+@(require_results)
+os_should_quit :: proc(os: ^OS_State) -> bool {
+    return os.should_quit
 }

@@ -13,15 +13,24 @@ WM_EVENTS_PER_FRAME_MAX :: 256
 MWMO_INPUTAVAILABLE     :: 0x0004
 WHEEL_DELTA_NOTCH       :: 120.0
 
+_OS_Native_Window :: struct {
+    hwnd: w32.HWND,
+}
+
 _OS_Window :: struct {
     hwnd: w32.HWND,
 }
 
 _OS_State :: struct {
-    prog_instance:   w32.HINSTANCE,
-    capture_buttons: Mouse_Button_Set,
-    high_surrogate:  u16,
+    prog_instance:    w32.HINSTANCE,
+    capture_buttons:  Mouse_Button_Set,
+    high_surrogate:   u16,
+    class_registered: bool,
 }
+
+// Win32's WndProc callback has no user_data parameter, so the backend keeps one private active pointer.
+@(private = "file")
+w32_active_os: ^OS_State
 
 // Read-only lookup table mapping Win32 virtual keys (0..255) -> generic Key_Code.
 @(rodata)
@@ -68,27 +77,24 @@ foreign user32 {
 }
 
 // =================================================================================================
-// Lifecycle
+// Win32 Internals
 // =================================================================================================
 
-os_init :: proc() {
-    os_state.prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil)
-}
-
-// =================================================================================================
-// Window Management
-// =================================================================================================
-
-w32_enable_dpi_awareness :: proc() -> bool {
-    ok := w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-    if !ok {
-        ok = w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
+@(private = "file")
+w32_find_window_by_hwnd :: proc(os: ^OS_State, hwnd: w32.HWND) -> (win: ^OS_Window, handle: OS_Window_Handle) {
+    if os == nil || hwnd == nil do return nil, {}
+    for i in 0 ..< OS_WINDOW_CAPACITY {
+        slot := &os.windows[i]
+        if slot.occupied && slot.hwnd == hwnd {
+            return slot, OS_Window_Handle{ index = u16(i), gen = slot.gen }
+        }
     }
-    return ok == w32.TRUE
+    return nil, {}
 }
 
 // Reads synchronous message-queue modifier state at the moment the current Win32 message arrived.
 // Covers Alt & Super too (Win32 mouse wparam only has MK_CONTROL and MK_SHIFT).
+@(private = "file")
 w32_current_modifiers :: proc() -> Key_Modifier_Set {
     mods: Key_Modifier_Set
     if w32.GetKeyState(w32.VK_SHIFT)   < 0 do mods += { .Shift }
@@ -98,19 +104,49 @@ w32_current_modifiers :: proc() -> Key_Modifier_Set {
     return mods
 }
 
+@(private = "file")
 w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w32.WPARAM, lparam: w32.LPARAM) -> w32.LRESULT {
     // Restore the app context so counting_allocation_proc tracks allocations during WM_SIZE too.
     context = app_context
 
-    window_id := Window_Id(w32.GetWindowLongPtrW(hwnd, w32.GWLP_USERDATA))
-    win       := &os_state.main_window
-    result: w32.LRESULT = 0
+    os := w32_active_os
+    if os == nil {
+        return w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 
+    // Bind hwnd on WM_NCCREATE so every subsequent message (including initial WM_SIZE) finds the slot.
+    if msg == w32.WM_NCCREATE {
+        cs := cast(^w32.CREATESTRUCTW)uintptr(lparam)
+        if cs != nil && cs.lpCreateParams != nil {
+            slot := cast(^OS_Window)cs.lpCreateParams
+            slot.hwnd = hwnd
+        }
+        return w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    win, handle := w32_find_window_by_hwnd(os, hwnd)
+    if win == nil {
+        return w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    result: w32.LRESULT = 0
     switch msg {
     case w32.WM_CLOSE:
         w32.DestroyWindow(hwnd)
+
     case w32.WM_DESTROY:
-        w32.PostQuitMessage(0)
+        win.occupied = false
+        win.hwnd     = nil
+        win.gen     += 1
+        if win.gen == 0 do win.gen = 1
+
+        open_window_count := 0
+        for &slot in os.windows {
+            if slot.occupied do open_window_count += 1
+        }
+        if open_window_count == 0 {
+            w32.PostQuitMessage(0)
+        }
 
     case w32.WM_MOUSEMOVE:
         client_x_px := w32.GET_X_LPARAM(lparam)
@@ -118,38 +154,34 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         screen_pt   := w32.POINT{ x = client_x_px, y = client_y_px }
         w32.ClientToScreen(hwnd, &screen_pt)
 
-        os_event_push(OS_Event{
+        os_event_push(&os.events, OS_Event{
             kind          = .Mouse_Move,
-            window_id     = window_id,
+            window        = handle,
             modifiers     = w32_current_modifiers(),
             pos_px        = { f32(client_x_px), f32(client_y_px) },
             screen_pos_px = { f32(screen_pt.x), f32(screen_pt.y) },
         })
-        os_state.needs_redraw = true
+        os.needs_redraw = true
 
-    case w32.WM_LBUTTONDOWN,
-         w32.WM_LBUTTONUP,
-         w32.WM_RBUTTONDOWN,
-         w32.WM_RBUTTONUP,
-         w32.WM_MBUTTONDOWN,
-         w32.WM_MBUTTONUP:
+    case w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP,
+         w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP,
+         w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP:
         button: Mouse_Button
-
         switch msg {
         case w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP: button = .Left
         case w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP: button = .Right
         case w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP: button = .Middle
         }
-
         is_down := msg == w32.WM_LBUTTONDOWN || msg == w32.WM_RBUTTONDOWN || msg == w32.WM_MBUTTONDOWN
+
         if is_down {
-            if os_state.capture_buttons == {} {
+            if os.capture_buttons == {} {
                 w32.SetCapture(hwnd)
             }
-            os_state.capture_buttons += { button }
+            os.capture_buttons += { button }
         } else {
-            os_state.capture_buttons -= { button }
-            if os_state.capture_buttons == {} {
+            os.capture_buttons -= { button }
+            if os.capture_buttons == {} {
                 w32.ReleaseCapture()
             }
         }
@@ -159,16 +191,16 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         screen_pt   := w32.POINT{ x = client_x_px, y = client_y_px }
         w32.ClientToScreen(hwnd, &screen_pt)
 
-        os_event_push(OS_Event{
+        os_event_push(&os.events, OS_Event{
             kind          = .Mouse_Button,
-            window_id     = window_id,
+            window        = handle,
             modifiers     = w32_current_modifiers(),
             is_down       = is_down,
             mouse_button  = button,
             pos_px        = { f32(client_x_px), f32(client_y_px) },
             screen_pos_px = { f32(screen_pt.x), f32(screen_pt.y) },
         })
-        os_state.needs_redraw = true
+        os.needs_redraw = true
 
     case w32.WM_MOUSEWHEEL:
         // WM_MOUSEWHEEL delivers screen coordinates in lparam (unlike WM_MOUSEMOVE).
@@ -178,15 +210,15 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         w32.ScreenToClient(hwnd, &client_pt)
 
         wheel_raw := w32.GET_WHEEL_DELTA_WPARAM(wparam)
-        os_event_push(OS_Event{
+        os_event_push(&os.events, OS_Event{
             kind          = .Mouse_Wheel,
-            window_id     = window_id,
+            window        = handle,
             modifiers     = w32_current_modifiers(),
             pos_px        = { f32(client_pt.x), f32(client_pt.y) },
             screen_pos_px = { f32(screen_x_px), f32(screen_y_px) },
             wheel_delta   = f32(wheel_raw) / WHEEL_DELTA_NOTCH,
         })
-        os_state.needs_redraw = true
+        os.needs_redraw = true
 
     case w32.WM_KEYDOWN, w32.WM_SYSKEYDOWN, w32.WM_KEYUP, w32.WM_SYSKEYUP:
         is_down   := msg == w32.WM_KEYDOWN || msg == w32.WM_SYSKEYDOWN
@@ -194,15 +226,15 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         key       := w32_vk_to_key[u8(wparam)] if wparam < len(w32_vk_to_key) else .None
 
         if key != .None {
-            os_event_push(OS_Event{
+            os_event_push(&os.events, OS_Event{
                 kind      = .Key,
-                window_id = window_id,
+                window    = handle,
                 modifiers = w32_current_modifiers(),
                 is_down   = is_down,
                 is_repeat = is_repeat,
                 key       = key,
             })
-            os_state.needs_redraw = true
+            os.needs_redraw = true
         }
         if msg == w32.WM_SYSKEYDOWN || msg == w32.WM_SYSKEYUP {
             // Preserve system shortcuts like Alt+F4.
@@ -212,44 +244,44 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_CHAR:
         code_unit := u16(wparam)
         if code_unit >= 0xD800 && code_unit <= 0xDBFF {
-            os_state.high_surrogate = code_unit
+            os.high_surrogate = code_unit
         } else if code_unit >= 0xDC00 && code_unit <= 0xDFFF {
-            if os_state.high_surrogate != 0 {
-                high := u32(os_state.high_surrogate - 0xD800)
+            if os.high_surrogate != 0 {
+                high := u32(os.high_surrogate - 0xD800)
                 low  := u32(code_unit - 0xDC00)
-                os_event_push(OS_Event{
+                os_event_push(&os.events, OS_Event{
                     kind      = .Text_Char,
-                    window_id = window_id,
+                    window    = handle,
                     modifiers = w32_current_modifiers(),
                     codepoint = rune(0x10000 + (high << 10) + low),
                 })
-                os_state.high_surrogate = 0
-                os_state.needs_redraw   = true
+                os.high_surrogate = 0
+                os.needs_redraw   = true
             }
         } else {
-            os_state.high_surrogate = 0
+            os.high_surrogate = 0
             if code_unit >= 0x20 && code_unit != 0x7F {
-                os_event_push(OS_Event{
+                os_event_push(&os.events, OS_Event{
                     kind      = .Text_Char,
-                    window_id = window_id,
+                    window    = handle,
                     modifiers = w32_current_modifiers(),
                     codepoint = rune(code_unit),
                 })
-                os_state.needs_redraw = true
+                os.needs_redraw = true
             }
         }
 
     case w32.WM_KILLFOCUS:
-        if os_state.capture_buttons != {} {
-            os_state.capture_buttons = {}
+        if os.capture_buttons != {} {
+            os.capture_buttons = {}
             w32.ReleaseCapture()
         }
-        os_state.high_surrogate = 0
-        os_event_push(OS_Event{
-            kind      = .Focus_Lost,
-            window_id = window_id,
+        os.high_surrogate = 0
+        os_event_push(&os.events, OS_Event{
+            kind   = .Focus_Lost,
+            window = handle,
         })
-        os_state.needs_redraw = true
+        os.needs_redraw = true
 
     case w32.WM_SIZE:
         width_px  := w32.GET_X_LPARAM(lparam)
@@ -262,13 +294,13 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         }
 
         win.is_minimized = wparam == w32.SIZE_MINIMIZED || width_px == 0 || height_px == 0
-        if win.needs_resize && dxgi_swapchain != nil && prim_vertex_shader != nil {
-            render_frame(0)
+        if win.needs_resize && os.on_live_resize != nil {
+            os.on_live_resize(os.on_live_resize_data, handle)
         }
 
     case w32.WM_DPICHANGED:
-        dpi_new       := u32(w32.LOWORD(wparam))
-        win.dpi_scale  = f32(dpi_new) / DPI_BASE
+        dpi_new      := u32(w32.LOWORD(wparam))
+        win.dpi_scale = f32(dpi_new) / DPI_BASE
 
         rect_suggested := cast(^w32.RECT)uintptr(lparam)
         w32.SetWindowPos(
@@ -282,7 +314,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
     case w32.WM_PAINT:
         w32.ValidateRect(hwnd, nil)
-        os_state.needs_redraw = true
+        os.needs_redraw = true
 
     case w32.WM_ERASEBKGND:
         result = 1
@@ -294,14 +326,27 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     return result
 }
 
+// =================================================================================================
+// Public OS API
+// =================================================================================================
+
 @(require_results)
-wm_init :: proc(desc: Window_Desc) -> bool {
-    w32_enable_dpi_awareness()
+os_init :: proc(os: ^OS_State) -> bool {
+    assert(os != nil)
+    os^ = OS_State{
+        needs_redraw  = true,
+        prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil),
+    }
+
+    ok := w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    if !ok {
+        w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
+    }
 
     window_class := w32.WNDCLASSEXW{
         cbSize        = size_of(w32.WNDCLASSEXW),
         lpfnWndProc   = w32_window_procedure,
-        hInstance     = os_state.prog_instance,
+        hInstance     = os.prog_instance,
         hCursor       = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_ARROW)),
         hbrBackground = nil,
         lpszClassName = WINDOW_CLASS_NAME,
@@ -311,74 +356,130 @@ wm_init :: proc(desc: Window_Desc) -> bool {
         return false
     }
 
+    os.class_registered = true
+    w32_active_os = os
+    return true
+}
+
+os_shutdown :: proc(os: ^OS_State) {
+    assert(os != nil)
+    for &slot in os.windows {
+        if slot.occupied && slot.hwnd != nil {
+            w32.DestroyWindow(slot.hwnd)
+        }
+    }
+    if os.class_registered {
+        w32.UnregisterClassW(WINDOW_CLASS_NAME, os.prog_instance)
+        os.class_registered = false
+    }
+    if w32_active_os == os {
+        w32_active_os = nil
+    }
+}
+
+@(require_results)
+os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Window_Handle, ok: bool) {
+    assert(os != nil)
+
+    slot_index := -1
+    for i in 0 ..< OS_WINDOW_CAPACITY {
+        if !os.windows[i].occupied {
+            slot_index = i
+            break
+        }
+    }
+    if slot_index < 0 {
+        fmt.eprintfln("cannot create window: OS_WINDOW_CAPACITY (%d) reached", OS_WINDOW_CAPACITY)
+        return {}, false
+    }
+
+    slot := &os.windows[slot_index]
+    next_gen := slot.gen + 1
+    if next_gen == 0 do next_gen = 1
+
+    dpi       := w32.GetDpiForSystem()
+    dpi_scale := f32(dpi) / DPI_BASE
+
+    slot^ = OS_Window{
+        gen       = next_gen,
+        occupied  = true,
+        dpi_scale = dpi_scale,
+    }
+
     window_style := w32.WS_OVERLAPPEDWINDOW
     window_ex_style: w32.DWORD = 0
-
-    win := &os_state.main_window
-    dpi := w32.GetDpiForSystem()
-    win.dpi_scale = f32(dpi) / DPI_BASE
 
     rect := w32.RECT{
         left   = 0,
         top    = 0,
-        right  = i32(desc.width  * win.dpi_scale),
-        bottom = i32(desc.height * win.dpi_scale),
+        right  = i32(desc.width_px  * dpi_scale),
+        bottom = i32(desc.height_px * dpi_scale),
     }
     w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
 
-    win.hwnd = w32.CreateWindowExW(
+    title_wstr := w32.utf8_to_wstring(desc.title)
+    hwnd := w32.CreateWindowExW(
         window_ex_style,
-        WINDOW_CLASS_NAME, "Engineering Tools", window_style,
+        WINDOW_CLASS_NAME, title_wstr, window_style,
         10, 10, rect.right - rect.left, rect.bottom - rect.top,
-        nil, nil, os_state.prog_instance, nil,
+        nil, nil, os.prog_instance, cast(w32.LPVOID)slot,
     )
-    if win.hwnd == nil {
-        fmt.eprintfln("cannot create main window: %v", w32.GetLastError())
-        return false
+    if hwnd == nil {
+        slot.occupied = false
+        fmt.eprintfln("cannot create window: %v", w32.GetLastError())
+        return {}, false
     }
+    slot.hwnd = hwnd
 
-    w32.SetWindowLongPtrW(win.hwnd, w32.GWLP_USERDATA, w32.LONG_PTR(win.id))
-
-    actual_dpi := w32.GetDpiForWindow(win.hwnd)
+    actual_dpi := w32.GetDpiForWindow(hwnd)
     if actual_dpi != 0 {
-        win.dpi_scale = f32(actual_dpi) / DPI_BASE
+        slot.dpi_scale = f32(actual_dpi) / DPI_BASE
     }
 
     DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
     dark_true := w32.TRUE
-    w32.DwmSetWindowAttribute(win.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_true, size_of(dark_true))
+    w32.DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_true, size_of(dark_true))
 
-    return true
+    return OS_Window_Handle{ index = u16(slot_index), gen = slot.gen }, true
 }
 
-wm_shutdown :: proc() {
-    w32.UnregisterClassW(WINDOW_CLASS_NAME, os_state.prog_instance)
+os_window_destroy :: proc(os: ^OS_State, handle: OS_Window_Handle) {
+    win := os_window_get(os, handle)
+    if win.hwnd != nil {
+        w32.DestroyWindow(win.hwnd)
+    }
 }
 
-wm_window_show :: proc() {
-    w32.ShowWindow(os_state.main_window.hwnd, w32.SW_SHOWNORMAL)
-    w32.SetForegroundWindow(os_state.main_window.hwnd)
+os_window_show :: proc(os: ^OS_State, handle: OS_Window_Handle) {
+    win := os_window_get(os, handle)
+    w32.ShowWindow(win.hwnd, w32.SW_SHOWNORMAL)
+    w32.SetForegroundWindow(win.hwnd)
 }
 
-wm_window_set_title :: proc(title: string) {
+os_window_set_title :: proc(os: ^OS_State, handle: OS_Window_Handle, title: string) {
+    win := os_window_get(os, handle)
     title_wstr := w32.utf8_to_wstring(title)
-    w32.SetWindowTextW(os_state.main_window.hwnd, title_wstr)
+    w32.SetWindowTextW(win.hwnd, title_wstr)
 }
 
-wm_window_should_close :: proc() -> bool {
-    return os_state.should_close
+@(require_results)
+os_window_native_handle :: proc(os: ^OS_State, handle: OS_Window_Handle) -> OS_Native_Window {
+    win := os_window_get(os, handle)
+    return OS_Native_Window{ hwnd = win.hwnd }
 }
 
-wm_wait_events :: proc(timeout_ms: u32 = max(u32)) {
+os_wait_events :: proc(os: ^OS_State, timeout_ms: u32 = max(u32)) {
+    _ = os
     MsgWaitForMultipleObjectsEx(0, nil, w32.DWORD(timeout_ms), w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
 }
 
-wm_process_events :: proc() {
+os_pump_events :: proc(os: ^OS_State) {
+    assert(os != nil)
     msg: w32.MSG
     for _ in 0 ..< WM_EVENTS_PER_FRAME_MAX {
         if !w32.PeekMessageW(&msg, nil, 0, 0, w32.PM_REMOVE) do break
         if msg.message == w32.WM_QUIT {
-            os_state.should_close = true
+            os.should_quit = true
         } else {
             w32.TranslateMessage(&msg)
             w32.DispatchMessageW(&msg)
