@@ -56,9 +56,6 @@ glyph_atlas_texture:     ^d3d11.ITexture2D
 glyph_atlas_shader_view: ^d3d11.IShaderResourceView
 glyph_sampler:           ^d3d11.ISamplerState
 
-gpu_timers:             [GPU_TIMER_RING_COUNT]GPU_Timer_Slot
-gpu_timer_frame_count:  u64
-gpu_last_time_ms:       f64
 frame_draw_count:       u32
 frame_instance_count:   u32
 
@@ -252,25 +249,10 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
      hr = d3d_device->CreateSamplerState(&sampler_desc, &glyph_sampler)
      assert(hr >= 0)
 
-    // GPU timestamp query ring
-    disjoint_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP_DISJOINT }
-    timestamp_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP }
-    for &slot in gpu_timers {
-        assert(d3d_device->CreateQuery(&disjoint_desc, &slot.disjoint) >= 0)
-        assert(d3d_device->CreateQuery(&timestamp_desc, &slot.ts_start) >= 0)
-        assert(d3d_device->CreateQuery(&timestamp_desc, &slot.ts_end) >= 0)
-    }
-
     return true
 }
 
 rhi_shutdown :: proc() {
-    for &slot in gpu_timers {
-        if slot.ts_end != nil do slot.ts_end->Release()
-        if slot.ts_start != nil do slot.ts_start->Release()
-        if slot.disjoint != nil do slot.disjoint->Release()
-    }
-
     if glyph_sampler != nil do glyph_sampler->Release()
     if glyph_atlas_shader_view != nil do glyph_atlas_shader_view->Release()
     if glyph_atlas_texture != nil do glyph_atlas_texture->Release()
@@ -355,7 +337,6 @@ draw_scene :: proc(width_px, height_px: i32) {
         d3d_device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
         d3d_device_context->VSSetShaderResources(0, 1, &primitives_shader_view)
         d3d_device_context->PSSetShader(prim_pixel_shader, nil, 0)
-        d3d_device_context->PSSetShaderResources(0, 1, &primitives_shader_view)
         ps_srvs := [2]^d3d11.IShaderResourceView{ primitives_shader_view, glyph_atlas_shader_view }
         d3d_device_context->PSSetShaderResources(0, 2, &ps_srvs[0])
         d3d_device_context->PSSetSamplers(0, 1, &glyph_sampler)

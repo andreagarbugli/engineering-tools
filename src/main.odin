@@ -93,7 +93,7 @@ main :: proc() {
     needs_redraw = false
     tick_now := time.tick_now()
     first_frame_ms := time.tick_diff(startup_start_tick, tick_now)
-    fmt.printfln("first_frame=%.2fms", first_frame_ms)
+    fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
 
     alloc_counter.in_frame = true
     defer { alloc_counter.in_frame = false }
