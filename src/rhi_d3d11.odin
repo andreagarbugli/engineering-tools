@@ -126,12 +126,12 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         SwapEffect  = .FLIP_DISCARD,
         Scaling     = .NONE,
     }
-    hr = dxgi_factory->CreateSwapChainForHwnd(device, window_handle, &swapchain_desc, nil, nil, &dxgi_swapchain)
+    hr = dxgi_factory->CreateSwapChainForHwnd(device, os_state.main_window.hwnd, &swapchain_desc, nil, nil, &dxgi_swapchain)
     assert(hr >= 0)
 
-    dxgi_factory->MakeWindowAssociation(window_handle, { .NO_ALT_ENTER })
+    dxgi_factory->MakeWindowAssociation(os_state.main_window.hwnd, { .NO_ALT_ENTER })
     rhi_swapchain_create_rtv()
-    needs_resize = false
+    os_state.main_window.needs_resize = false
 
     // Create primitive shaders from offline-compiled DXBC bytecode (#load)
     hr = device->CreateVertexShader(
@@ -257,7 +257,8 @@ rhi_resize :: proc() {
         swapchain_rtv = nil
     }
 
-    hr := dxgi_swapchain->ResizeBuffers(0, u32(client_width_px), u32(client_height_px), .UNKNOWN, {})
+    win := &os_state.main_window
+    hr := dxgi_swapchain->ResizeBuffers(0, u32(win.client_width_px), u32(win.client_height_px), .UNKNOWN, {})
     assert(hr >= 0)
 
     rhi_swapchain_create_rtv()

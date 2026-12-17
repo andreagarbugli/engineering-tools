@@ -92,7 +92,7 @@ main :: proc() {
     wm_window_show()
     render_frame(1)
 
-    needs_redraw = false
+    os_state.needs_redraw = false
     tick_now := time.tick_now()
     first_frame_ms := time.tick_diff(startup_start_tick, tick_now)
     fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
@@ -101,32 +101,39 @@ main :: proc() {
     defer { alloc_counter.in_frame = false }
 
     for !wm_window_should_close() {
-        if !needs_redraw do wm_wait_events()
+        if !os_state.needs_redraw do wm_wait_events()
 
         free_all(context.temp_allocator)
         alloc_counter.alloc_frame_count = 0
 
         wm_process_events()
-        if wm_window_should_close() do break
-
-        if needs_redraw {
-            render_frame(1)
-            needs_redraw = false
+        input_begin_frame()
+        if wm_window_should_close() || input_consume_key_press(.Escape) {
+            os_state.should_close = true
+            break
         }
+
+        if os_state.needs_redraw {
+            render_frame(1)
+            os_state.needs_redraw = false
+        }
+
+        input_end_frame()
     }
 }
 
 render_frame :: proc(sync_interval: u32) {
-    if !is_minimized && needs_resize {
+    win := &os_state.main_window
+    if !win.is_minimized && win.needs_resize {
         rhi_resize()
-        needs_resize = false
+        win.needs_resize = false
     }
 
-    if !is_minimized {
+    if !win.is_minimized {
         frame_start_tick := time.tick_now()
         {
-            build_demo_scene(dpi_scale)
-            draw_scene(client_width_px, client_height_px)
+            build_demo_scene(win.dpi_scale)
+            draw_scene(win.client_width_px, win.client_height_px)
         }
         frame_end_tick := time.tick_now()
         cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)
@@ -136,7 +143,7 @@ render_frame :: proc(sync_interval: u32) {
 
     title := fmt.tprintf(
         "%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
-        client_width_px, client_height_px, dpi_scale * 100,
+        win.client_width_px, win.client_height_px, win.dpi_scale * 100,
         cpu_last_duration,
         frame_draw_count, frame_instance_count, alloc_counter.alloc_frame_count,
     )
