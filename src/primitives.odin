@@ -72,10 +72,11 @@ push_primitive :: proc(p: Primitive_Instance) {
 // Test & Bench Scenes
 // =================================================================================================
 
-build_demo_scene :: proc(app: ^App_State, scale: f32) {
+build_demo_scene :: proc(app: ^App_State) {
     frame_primitives_count = 0
 
-    dark := app.ui.is_dark_theme
+    ui   := &app.ui
+    dark := ui.is_dark_theme
     if dark {
         clear_color    = { 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 } // --ground (dark)
         rhi_text_gamma = 0.78
@@ -84,54 +85,78 @@ build_demo_scene :: proc(app: ^App_State, scale: f32) {
         rhi_text_gamma = 1.0
     }
 
-    card_fill   := hex_rgba(dark ? 0x19191c : 0xfbfbfa) // --sheet
-    card_edge   := hex_rgba(dark ? 0x2a2a2f : 0xcdcdc8) // --edge2
-    ink_col     := hex_rgba(dark ? 0xe8e8ea : 0x1b1b1e) // --ink
-    ink2_col    := hex_rgba(dark ? 0xb4b4b9 : 0x3f3f45) // --ink2
-    accent_col  := hex_rgba(dark ? 0xddde4b : 0x76770a) // --lime-line
-    shadow_col  := hex_rgba(0x000000, dark ? 140 : 40)
-
-    // 1. Rounded sheet island card
-    push_primitive(Primitive_Instance{
-        pos_px           = { 40 * scale, 40 * scale },
-        size_px          = { 340 * scale, 168 * scale },
-        radii_px         = radii_all(8 * scale),
-        borders_px       = borders_all(1),
-        shadow_offset_px = { 0, 8 * scale },
-        shadow_blur_px   = 18 * scale,
-        fill_color       = card_fill,
-        border_color     = card_edge,
-        shadow_color     = shadow_col,
-    })
-
-    draw_text({ 56 * scale, 56 * scale },  13.0 * scale, ink_col,    "IBM Plex Sans 13px - Interactive UI")
-    draw_text({ 56 * scale, 80 * scale },  12.0 * scale, ink2_col,   "Tab / Shift+Tab moves focus; Space or Enter clicks")
-    draw_text({ 56 * scale, 102 * scale }, 11.5 * scale, accent_col, fmt.tprintf("Clicks: %d   Theme: %s", app.click_count, dark ? "Dark" : "Light"))
-
-    // 2. Interactive buttons (hover, press, drag-off cancel, keyboard focus)
-    btn_y := 134 * scale
-    btn_x := 56 * scale
-
-    count_sig, count_rect := ui_button(&app.ui, "Count +1##count", { btn_x, btn_y })
-    if count_sig.clicked {
-        app.click_count    += 1
-        app.os.needs_redraw = true
+    // Top bar (fixed height, full width, spacer pushes buttons right)
+    {
+        ui_row(ui, "topbar", width = ui_grow(), height = ui_px(36), pad = { 10, 0 }, gap = 8, cross_align = .Center)
+        ui_label(ui, "haze-studio", font_size_px = 13.0, tone = .Primary)
+        ui_label(ui, "pilot-festo-sew  r5", font_size_px = 12.0, tone = .Dim)
+        ui_spacer(ui)
+        theme_label := "Light Mode###theme" if dark else "Dark Mode###theme"
+        if ui_button(ui, theme_label).clicked {
+            ui.is_dark_theme    = !ui.is_dark_theme
+            app.os.needs_redraw = true
+        }
+        if ui_button(ui, "Reset###reset_top", style = .Primary).clicked {
+            app.click_count     = 0
+            app.os.needs_redraw = true
+        }
     }
 
-    btn_x += count_rect.width_px + 8 * scale
-    theme_label := "Light Mode###theme" if dark else "Dark Mode###theme"
-    theme_sig, theme_rect := ui_button(&app.ui, theme_label, { btn_x, btn_y })
-    if theme_sig.clicked {
-        app.ui.is_dark_theme = !app.ui.is_dark_theme
-        app.os.needs_redraw  = true
+    // Main workspace row: fixed 240 px sidebar island + growing document sheet
+    {
+        ui_row(ui, "workspace", width = ui_grow(), height = ui_grow(), pad = { 6, 0 }, gap = 6)
+
+        // Left tool island (stub project & stream list)
+        {
+            ui_col(ui, "sidebar", width = ui_px(240), height = ui_grow(), pad = { 12, 10 }, gap = 6, surface = .Island, clip = true)
+            ui_label(ui, "Project", font_size_px = 12.5, tone = .Primary)
+            ui_label(ui, "Devices (5)", font_size_px = 11.5, tone = .Dim)
+            ui_label(ui, "  edge-automazione", font_size_px = 12.0, tone = .Secondary)
+            ui_label(ui, "  relyTsnBridge", font_size_px = 12.0, tone = .Secondary)
+            ui_label(ui, "  festo-cell", font_size_px = 12.0, tone = .Secondary)
+            ui_label(ui, "Streams (2)", font_size_px = 11.5, tone = .Dim)
+            ui_label(ui, "  s1   VLAN 100  PCP 6", font_size_px = 12.0, tone = .Accent)
+            ui_label(ui, "  s2   VLAN 300  PCP 0", font_size_px = 12.0, tone = .Secondary)
+        }
+
+        // Right main document sheet
+        {
+            ui_col(ui, "document", width = ui_grow(), height = ui_grow(), pad = { 16, 14 }, gap = 10, surface = .Sheet, clip = true)
+            ui_label(ui, "Box-Tree Layout + Immediate Signals", font_size_px = 15.0, tone = .Primary)
+            ui_label(ui, "Resize the window to watch Grow + Fit reflow live. Tab / Shift+Tab moves focus.", font_size_px = 12.0, tone = .Secondary)
+
+            // Sunken value well
+            {
+                ui_row(ui, "status_well", width = ui_grow(), pad = { 10, 6 }, gap = 12, cross_align = .Center, surface = .Well)
+                ui_label(ui, fmt.tprintf("Clicks: %d", app.click_count), font_size_px = 12.0, tone = .Accent)
+                ui_label(ui, fmt.tprintf("Theme: %s", dark ? "Dark" : "Light"), font_size_px = 12.0, tone = .Secondary)
+                ui_label(ui, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 12.0, tone = .Dim)
+            }
+
+            // Button bar using ui_spacer to push primary action right
+            {
+                ui_row(ui, "action_bar", width = ui_grow(), gap = 8, cross_align = .Center)
+                if ui_button(ui, "Count +1###count").clicked {
+                    app.click_count    += 1
+                    app.os.needs_redraw = true
+                }
+                if ui_button(ui, "Count +10###count10").clicked {
+                    app.click_count    += 10
+                    app.os.needs_redraw = true
+                }
+                ui_spacer(ui)
+                if ui_button(ui, "Reset###reset_doc", style = .Primary).clicked {
+                    app.click_count     = 0
+                    app.os.needs_redraw = true
+                }
+            }
+        }
     }
 
-    btn_x += theme_rect.width_px + 8 * scale
-    reset_sig, _ := ui_button(&app.ui, "Reset##reset", { btn_x, btn_y }, style = .Primary)
-    if reset_sig.clicked {
-        app.click_count     = 0
-        app.os.needs_redraw = true
+    // Bottom status bar (24 px high)
+    {
+        ui_row(ui, "statusbar", width = ui_grow(), height = ui_px(24), pad = { 10, 0 }, gap = 16, cross_align = .Center)
+        ui_label(ui, "ops-1 watching", font_size_px = 11.5, tone = .Dim)
+        ui_label(ui, "Selected: s1 stream", font_size_px = 11.5, tone = .Secondary)
     }
-
-    draw_text({ 56 * scale, 228 * scale }, 24.0 * scale, ink_col, "Heading 24px - AV Wa To")
 }
