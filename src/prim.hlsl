@@ -187,6 +187,7 @@ float4 ps_main(PS_Input input) : SV_Target {
                 float stripe = smoothstep(2.5, 3.5, cell) * (1.0 - smoothstep(5.5, 6.5, cell));
                 // Darken or tint stripe over fill_pm (uses border_color or a subtle dark band)
                 float4 hatch_pm = float4(0.0, 0.0, 0.0, 0.28 * stripe);
+
                 fill_pm = hatch_pm + fill_pm * (1.0 - hatch_pm.a);
             }
 
@@ -196,6 +197,7 @@ float4 ps_main(PS_Input input) : SV_Target {
                 float4 in_col = unpack_rgba8(p.inset_color);
                 float  in_a   = in_col.a * inset_t;
                 float4 in_pm  = float4(in_col.rgb * in_a, in_a);
+
                 fill_pm = in_pm + fill_pm * (1.0 - in_pm.a);
             }
 
@@ -230,8 +232,10 @@ float4 ps_main(PS_Input input) : SV_Target {
                 float  inner_cov  = smoothstep(0.5, -0.5, d_inner);
                 float4 border_col = unpack_rgba8(p.border_color);
                 float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
+
                 surf_pm = lerp(border_pm, fill_pm, inner_cov);
             }
+
             surf_pm *= outer_cov;
 
             // Stage 5: Optional drop shadow behind surface (premultiplied SrcOver)
@@ -241,7 +245,8 @@ float4 ps_main(PS_Input input) : SV_Target {
                 float4 sh_col     = unpack_rgba8(p.shadow_color);
                 float  sh_a       = sh_col.a * shadow_cov;
                 float4 shadow_pm  = float4(sh_col.rgb * sh_a, sh_a);
-                return surf_pm + shadow_pm * (1.0 - surf_pm.a);
+
+                surf_pm = surf_pm + shadow_pm * (1.0 - surf_pm.a);
             }
 
             out_color = surf_pm;
