@@ -52,13 +52,17 @@ frame_cbuffer:          ^d3d11.IBuffer
 rasterizer_state:       ^d3d11.IRasterizerState
 blend_state:            ^d3d11.IBlendState
 
+glyph_atlas_texture:     ^d3d11.ITexture2D
+glyph_atlas_shader_view: ^d3d11.IShaderResourceView
+glyph_sampler:           ^d3d11.ISamplerState
+
 gpu_timers:             [GPU_TIMER_RING_COUNT]GPU_Timer_Slot
 gpu_timer_frame_count:  u64
 gpu_last_time_ms:       f64
 frame_draw_count:       u32
 frame_instance_count:   u32
 
-clear_color := [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
+clear_color := [4]f32{ 0xee / 255.0, 0xee / 255.0, 0xee / 255.0, 1.0 }
 
 // =================================================================================================
 // Targets & GPU Timestamp Queries
@@ -72,91 +76,6 @@ rhi_swapchain_create_rtv :: proc() {
 
     hr = d3d_device->CreateRenderTargetView(back_buffer, nil, &swapchain_rtv)
     assert(hr >= 0)
-}
-
-rhi_offscreen_target_create :: proc(width_px, height_px: u32) -> Offscreen_Target {
-    assert(width_px > 0)
-    assert(height_px > 0)
-
-    desc := d3d11.TEXTURE2D_DESC{
-        Width      = width_px,
-        Height     = height_px,
-        MipLevels  = 1,
-        ArraySize  = 1,
-        Format     = .R8G8B8A8_UNORM,
-        SampleDesc = { Count = 1 },
-        Usage      = .DEFAULT,
-        BindFlags  = { .RENDER_TARGET },
-    }
-
-    target := Offscreen_Target{
-        width_px  = width_px,
-        height_px = height_px,
-    }
-    hr := d3d_device->CreateTexture2D(&desc, nil, &target.texture)
-    assert(hr >= 0)
-    hr = d3d_device->CreateRenderTargetView(target.texture, nil, &target.rtv)
-    assert(hr >= 0)
-    return target
-}
-
-rhi_offscreen_target_destroy :: proc(target: ^Offscreen_Target) {
-    if target.rtv != nil {
-        target.rtv->Release()
-        target.rtv = nil
-    }
-    if target.texture != nil {
-        target.texture->Release()
-        target.texture = nil
-    }
-}
-
-gpu_query_get_data :: proc(query: ^d3d11.IQuery, out_ptr: rawptr, size_bytes: u32, wait: bool) -> bool {
-    if !wait {
-        no_flush := transmute(u32)d3d11.ASYNC_GETDATA_FLAGS{ .DONOTFLUSH }
-        return d3d_device_context->GetData(query, out_ptr, size_bytes, no_flush) == 0
-    }
-    for _ in 0 ..< GPU_TIMER_POLL_MAX {
-        if d3d_device_context->GetData(query, out_ptr, size_bytes, 0) == 0 {
-            return true
-        }
-    }
-    return false
-}
-
-gpu_timer_begin :: proc() {
-    slot := &gpu_timers[gpu_timer_frame_count % GPU_TIMER_RING_COUNT]
-    d3d_device_context->Begin(slot.disjoint)
-    d3d_device_context->End(slot.ts_start) // TIMESTAMP queries use End only, never Begin.
-}
-
-gpu_timer_end :: proc(wait_for_oldest: bool) -> (gpu_ms: f64, ok: bool) {
-    current := &gpu_timers[gpu_timer_frame_count % GPU_TIMER_RING_COUNT]
-    d3d_device_context->End(current.ts_end)
-    d3d_device_context->End(current.disjoint)
-    current.written = true
-    gpu_timer_frame_count += 1
-
-    oldest := &gpu_timers[gpu_timer_frame_count % GPU_TIMER_RING_COUNT]
-    if !oldest.written do return 0, false
-
-    disjoint_data: d3d11.QUERY_DATA_TIMESTAMP_DISJOINT
-    if !gpu_query_get_data(oldest.disjoint, &disjoint_data, size_of(disjoint_data), wait_for_oldest) {
-        return 0, false
-    }
-    if disjoint_data.Disjoint != false || disjoint_data.Frequency == 0 {
-        return 0, false
-    }
-
-    ts_start_ticks, ts_end_ticks: u64
-    if !gpu_query_get_data(oldest.ts_start, &ts_start_ticks, size_of(ts_start_ticks), wait_for_oldest) {
-        return 0, false
-    }
-    if !gpu_query_get_data(oldest.ts_end, &ts_end_ticks, size_of(ts_end_ticks), wait_for_oldest) {
-        return 0, false
-    }
-
-    return f64(ts_end_ticks - ts_start_ticks) / f64(disjoint_data.Frequency) * 1000.0, true
 }
 
 // =================================================================================================
@@ -233,12 +152,12 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
     assert(hr >= 0)
 
     primitives_buffer_desc := d3d11.BUFFER_DESC{
-        ByteWidth           = prim_capacity * size_of(Prim_Instance),
+        ByteWidth           = prim_capacity * size_of(Primitive_Instance),
         Usage               = .DYNAMIC,
         BindFlags           = { .SHADER_RESOURCE },
         CPUAccessFlags      = { .WRITE },
         MiscFlags           = { .BUFFER_STRUCTURED },
-        StructureByteStride = size_of(Prim_Instance),
+        StructureByteStride = size_of(Primitive_Instance),
     }
     hr = d3d_device->CreateBuffer(&primitives_buffer_desc, nil, &primitives_buffer)
     assert(hr >= 0)
@@ -287,6 +206,52 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
     hr = d3d_device->CreateBlendState(&blend_desc, &blend_state)
     assert(hr >= 0)
 
+    // TODO(garbu): Temporary Atlas, to be removed later
+    GLYPH_ATLAS_SIZE_PX :: 16
+    atlas_pixels: [GLYPH_ATLAS_SIZE_PX * GLYPH_ATLAS_SIZE_PX]u8
+
+    for y in 0..<GLYPH_ATLAS_SIZE_PX {
+        for x in 0..<GLYPH_ATLAS_SIZE_PX {
+            stem_left  := x >= 3  && x <= 5  && y >= 2 && y <= 13
+            stem_right := x >= 10 && x <= 12 && y >= 2 && y <= 13
+            crossbar   := x >= 5  && x <= 10 && y >= 7 && y <= 8
+            if stem_left || stem_right || crossbar {
+                atlas_pixels[y * GLYPH_ATLAS_SIZE_PX + x] = 255
+            }
+        }
+    }
+
+    atlas_desc := d3d11.TEXTURE2D_DESC{
+        Width      = GLYPH_ATLAS_SIZE_PX,
+        Height     = GLYPH_ATLAS_SIZE_PX,
+        MipLevels  = 1,
+        ArraySize  = 1,
+        Format     = .R8_UNORM,
+        SampleDesc = { Count = 1 },
+        Usage      = .DEFAULT,
+        BindFlags  = { .SHADER_RESOURCE },
+    }
+    atlas_init := d3d11.SUBRESOURCE_DATA{
+        pSysMem     = &atlas_pixels[0],
+        SysMemPitch = GLYPH_ATLAS_SIZE_PX,
+    }
+    hr = d3d_device->CreateTexture2D(&atlas_desc, &atlas_init, &glyph_atlas_texture)
+    assert(hr >= 0)
+
+    hr = d3d_device->CreateShaderResourceView(glyph_atlas_texture, nil, &glyph_atlas_shader_view)
+    assert(hr >= 0)
+
+    sampler_desc := d3d11.SAMPLER_DESC{
+         Filter         = .MIN_MAG_MIP_LINEAR,
+         AddressU       = .CLAMP,
+         AddressV       = .CLAMP,
+         AddressW       = .CLAMP,
+         ComparisonFunc = .NEVER,
+         MaxLOD         = max(f32),
+     }
+     hr = d3d_device->CreateSamplerState(&sampler_desc, &glyph_sampler)
+     assert(hr >= 0)
+
     // GPU timestamp query ring
     disjoint_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP_DISJOINT }
     timestamp_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP }
@@ -305,6 +270,10 @@ rhi_shutdown :: proc() {
         if slot.ts_start != nil do slot.ts_start->Release()
         if slot.disjoint != nil do slot.disjoint->Release()
     }
+
+    if glyph_sampler != nil do glyph_sampler->Release()
+    if glyph_atlas_shader_view != nil do glyph_atlas_shader_view->Release()
+    if glyph_atlas_texture != nil do glyph_atlas_texture->Release()
     if primitives_shader_view != nil do primitives_shader_view->Release()
     if primitives_buffer != nil do primitives_buffer->Release()
     if blend_state != nil do blend_state->Release()
@@ -320,7 +289,22 @@ rhi_shutdown :: proc() {
     if d3d_device != nil do d3d_device->Release()
 }
 
-draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32) {
+rhi_resize :: proc() {
+    d3d_device_context->OMSetRenderTargets(0, nil, nil)
+    if swapchain_rtv != nil {
+        swapchain_rtv->Release()
+        swapchain_rtv = nil
+    }
+
+    hr := dxgi_swapchain->ResizeBuffers(0, u32(client_width_px), u32(client_height_px), .UNKNOWN, {})
+    assert(hr >= 0)
+
+    rhi_swapchain_create_rtv()
+}
+
+draw_scene :: proc(width_px, height_px: i32) {
+    rtv := swapchain_rtv
+
     assert(rtv != nil)
     assert(width_px > 0)
     assert(height_px > 0)
@@ -362,7 +346,7 @@ draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32) {
             assert(hr >= 0)
             defer d3d_device_context->Unmap(primitives_buffer, 0)
 
-            mem.copy(mapped.pData, &frame_primitives[0], int(frame_primitives_count) * size_of(Prim_Instance))
+            mem.copy(mapped.pData, &frame_primitives[0], int(frame_primitives_count) * size_of(Primitive_Instance))
         }
 
         d3d_device_context->IASetInputLayout(nil)
@@ -372,6 +356,9 @@ draw_scene :: proc(rtv: ^d3d11.IRenderTargetView, width_px, height_px: i32) {
         d3d_device_context->VSSetShaderResources(0, 1, &primitives_shader_view)
         d3d_device_context->PSSetShader(prim_pixel_shader, nil, 0)
         d3d_device_context->PSSetShaderResources(0, 1, &primitives_shader_view)
+        ps_srvs := [2]^d3d11.IShaderResourceView{ primitives_shader_view, glyph_atlas_shader_view }
+        d3d_device_context->PSSetShaderResources(0, 2, &ps_srvs[0])
+        d3d_device_context->PSSetSamplers(0, 1, &glyph_sampler)
         d3d_device_context->RSSetState(rasterizer_state)
         d3d_device_context->RSSetViewports(1, &viewport)
         d3d_device_context->RSSetScissorRects(1, &scissor)

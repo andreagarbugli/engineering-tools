@@ -9,14 +9,11 @@ import w32 "core:sys/windows"
 
 WINDOW_CLASS_NAME        :: "EngineeringToolsWindowClass"
 DPI_BASE                 :: 96.0
-WINDOW_WIDTH_DEFAULT_PX  :: 1280
-WINDOW_HEIGHT_DEFAULT_PX :: 720
 WM_EVENTS_PER_FRAME_MAX  :: 256
 MWMO_INPUTAVAILABLE      :: 0x0004
 
 prog_instance:    w32.HINSTANCE
 window_handle:    w32.HWND
-w32_qpc_freq:     i64
 
 should_close:     bool
 client_width_px:  i32
@@ -44,22 +41,20 @@ foreign user32 {
 }
 
 // =================================================================================================
-// Clock & Window Management
+// Lifecycle
 // =================================================================================================
 
 os_init :: proc() {
     prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil)
-
-    freq: w32.LARGE_INTEGER
-    w32.QueryPerformanceFrequency(&freq)
-    w32_qpc_freq = i64(freq)
-    assert(w32_qpc_freq > 0)
 }
 
-os_time_now_sec :: proc() -> f64 {
-    counter: w32.LARGE_INTEGER
-    w32.QueryPerformanceCounter(&counter)
-    return f64(counter) / f64(w32_qpc_freq)
+// =================================================================================================
+// Window Management
+// =================================================================================================
+
+Window_Desc :: struct {
+    width:  f32,
+    height: f32,
 }
 
 w32_enable_dpi_awareness :: proc() -> bool {
@@ -67,15 +62,11 @@ w32_enable_dpi_awareness :: proc() -> bool {
     if !ok {
         ok = w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
     }
+
     return ok == w32.TRUE
 }
 
-w32_window_procedure :: proc "system" (
-    hwnd:   w32.HWND,
-    msg:    w32.UINT,
-    wparam: w32.WPARAM,
-    lparam: w32.LPARAM,
-) -> w32.LRESULT {
+w32_window_procedure :: proc "system" (hwnd: w32.HWND,msg: w32.UINT,wparam: w32.WPARAM,lparam: w32.LPARAM) -> w32.LRESULT {
     // Restore the app context so counting_allocation_proc tracks allocations during WM_SIZE too.
     context = app_context
 
@@ -97,7 +88,7 @@ w32_window_procedure :: proc "system" (
         needs_redraw = true
 
     case w32.WM_SIZE:
-        width_px := w32.GET_X_LPARAM(lparam)
+        width_px  := w32.GET_X_LPARAM(lparam)
         height_px := w32.GET_Y_LPARAM(lparam)
 
         if wparam != w32.SIZE_MINIMIZED && width_px > 0 && height_px > 0 {
@@ -140,7 +131,7 @@ w32_window_procedure :: proc "system" (
 }
 
 @(require_results)
-wm_init :: proc() -> bool {
+wm_init :: proc(desc: Window_Desc) -> bool {
     w32_enable_dpi_awareness()
 
     window_class := w32.WNDCLASSEXW{
@@ -163,9 +154,10 @@ wm_init :: proc() -> bool {
     dpi_scale = f32(dpi) / DPI_BASE
 
     rect := w32.RECT{
-        0, 0,
-        i32(f32(WINDOW_WIDTH_DEFAULT_PX) * dpi_scale),
-        i32(f32(WINDOW_HEIGHT_DEFAULT_PX) * dpi_scale),
+        left   = 0,
+        top    = 0,
+        right  = i32(desc.width  * dpi_scale),
+        bottom = i32(desc.height * dpi_scale),
     }
     w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
 
@@ -188,6 +180,7 @@ wm_init :: proc() -> bool {
     DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
     dark_true := w32.TRUE
     w32.DwmSetWindowAttribute(window_handle, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_true, size_of(dark_true))
+
     return true
 }
 

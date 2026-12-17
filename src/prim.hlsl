@@ -1,33 +1,38 @@
 #define PRIM_KIND_MASK    0xFFu
 #define PRIM_KIND_RECT    0u
 #define PRIM_KIND_CAPSULE 1u
+#define PRIM_KIND_GLYPH   2u
 #define PRIM_FLAG_HATCH   (1u << 8)
+
+Texture2D<float> glyph_atlas   : register(t1);
+SamplerState     glyph_sampler : register(s0);
 
 cbuffer FrameConstants : register(b0) {
     float2 viewport_size_px;
     float2 _pad;
 };
 
-struct Prim_Instance {
-    float2 pos_px;           // 0..8
-    float2 size_px;          // 8..16
-    float4 radii_px;         // 16..32  (TL, TR, BR, BL)
-    float4 borders_px;       // 32..48  (Top, Right, Bottom, Left)
-    float4 clip_px;          // 48..64  (min_x, min_y, max_x, max_y; 0 = unclipped)
-    float2 shadow_offset_px; // 64..72
-    float  shadow_blur_px;   // 72..76
-    float  grad_stop;        // 76..80  (0 = solid, >=1 = 2-stop, 0<t<1 = 3-stop mid)
-    uint   fill_color;       // 80..84
-    uint   fill_color_mid;   // 84..88
-    uint   fill_color_end;   // 88..92
-    uint   border_color;     // 92..96
-    uint   shadow_color;     // 96..100
-    uint   inset_color;      // 100..104
-    float  inset_px;         // 104..108
-    uint   kind_flags;       // 108..112
+struct Primitive_Instance {
+    float2 pos_px;
+    float2 size_px;
+    float4 radii_px;
+    float4 borders_px;
+    float4 clip_px;
+    float4 uv_rect;
+    float2 shadow_offset_px;
+    float  shadow_blur_px;
+    float  grad_stop;
+    uint   fill_color;
+    uint   fill_color_mid;
+    uint   fill_color_end;
+    uint   border_color;
+    uint   shadow_color;
+    uint   inset_color;
+    float  inset_px;
+    uint   kind_flags;
 };
 
-StructuredBuffer<Prim_Instance> prims : register(t0);
+StructuredBuffer<Primitive_Instance> prims : register(t0);
 
 struct PS_Input {
     float4               sv_pos  : SV_Position;
@@ -36,7 +41,11 @@ struct PS_Input {
 };
 
 float4 unpack_rgba8(uint c) {
-    return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, (c >> 24) & 0xFF) / 255.0;
+    float r = (c >> 0)  & 0xFF;
+    float g = (c >> 8)  & 0xFF;
+    float b = (c >> 16) & 0xFF;
+    float a = (c >> 24) & 0xFF;
+    return float4(r, g, b, a) / 255.0;
 }
 
 float sd_rounded_box_4(float2 p, float2 half_size, float4 radii) {
@@ -55,51 +64,59 @@ float sd_capsule(float2 p, float2 a, float2 b, float r) {
     return length(pa - ba * h) - r;
 }
 
-PS_Input vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    Prim_Instance p = prims[iid];
-    uint   kind   = p.kind_flags & PRIM_KIND_MASK;
-    float2 corner = float2(vid & 1, (vid >> 1) & 1);
-    float2 px;
+PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
+    Primitive_Instance primitive = prims[instance_id];
 
-    if (kind == PRIM_KIND_CAPSULE) {
-        // Oriented bounding quad from a (pos_px) to b (size_px) with half-width r (radii_px.x)
-        float2 a   = p.pos_px;
-        float2 b   = p.size_px;
-        float  r   = p.radii_px.x;
-        float  pad = r + 1.5;
-        float2 ab  = b - a;
-        float  len = length(ab);
-        float2 dir = (len > 1e-4) ? (ab / len) : float2(1.0, 0.0);
-        float2 nrm = float2(-dir.y, dir.x);
+    float2 corner = float2(vertex_id & 1, (vertex_id >> 1) & 1); // (0,0), (1,0), (0,1), (1,1)
+    float2 px = 0;
 
-        float along  = (corner.x == 0.0) ? -pad : (len + pad);
-        float across = (corner.y == 0.0) ? -pad : pad;
-        px = a + dir * along + nrm * across;
-    } else {
-        float2 box_min = p.pos_px;
-        float2 box_max = p.pos_px + p.size_px;
+    uint kind = primitive.kind_flags & PRIM_KIND_MASK;
+    switch (kind)
+    {
+        case PRIM_KIND_CAPSULE: {
+            // Oriented bounding quad from a (pos_px) to b (size_px) with half-width r (radii_px.x)
+            float2 a   = primitive.pos_px;
+            float2 b   = primitive.size_px;
+            float  r   = primitive.radii_px.x;
+            float  pad = r + 1.5;
+            float2 ab  = b - a;
+            float  len = length(ab);
+            float2 dir = (len > 1e-4) ? (ab / len) : float2(1.0, 0.0);
+            float2 nrm = float2(-dir.y, dir.x);
 
-        // 1. Base quad with 1 px AA margin
-        float2 quad_min = box_min - 1.0;
-        float2 quad_max = box_max + 1.0;
+            float along  = (corner.x == 0.0) ? -pad : (len + pad);
+            float across = (corner.y == 0.0) ? -pad : pad;
+            px = a + dir * along + nrm * across;
+        } break;
 
-        // 2. Expand only if this primitive casts a drop shadow
-        if (p.shadow_blur_px > 0.0) {
-            float pad = p.shadow_blur_px + 1.0;
-            quad_min = min(quad_min, box_min + p.shadow_offset_px - pad);
-            quad_max = max(quad_max, box_max + p.shadow_offset_px + pad);
-        }
+        case PRIM_KIND_RECT: {
+            float2 box_min = primitive.pos_px;
+            float2 box_max = primitive.pos_px + primitive.size_px;
 
-        // 3. Clamp quad to clip_px so off-clip pixels aren't even rasterized
-        if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
-            quad_min = max(quad_min, p.clip_px.xy);
-            quad_max = min(quad_max, p.clip_px.zw);
-            if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
-                quad_max = quad_min; // Zero-area quad -> culled by GPU
+            // 1. Base quad with 1 px AA margin
+            float2 quad_min = box_min - 1.0;
+            float2 quad_max = box_max + 1.0;
+
+            // 2. Expand only if this primitive casts a drop shadow
+            if (primitive.shadow_blur_px > 0.0) {
+                float pad = primitive.shadow_blur_px + 1.0;
+                quad_min = min(quad_min, box_min + primitive.shadow_offset_px - pad);
+                quad_max = max(quad_max, box_max + primitive.shadow_offset_px + pad);
             }
-        }
 
-        px = lerp(quad_min, quad_max, corner);
+            // 3. Clamp quad to clip_px so off-clip pixels aren't even rasterized
+            if (primitive.clip_px.z > primitive.clip_px.x && primitive.clip_px.w > primitive.clip_px.y)
+            {
+                quad_min = max(quad_min, primitive.clip_px.xy);
+                quad_max = min(quad_max, primitive.clip_px.zw);
+
+                if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
+                    quad_max = quad_min; // Zero-area quad -> culled by GPU
+                }
+            }
+
+            px = lerp(quad_min, quad_max, corner);
+        } break;
     }
 
     float2 ndc;
@@ -109,12 +126,12 @@ PS_Input vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     PS_Input o;
     o.sv_pos  = float4(ndc, 0.0, 1.0);
     o.px_pos  = px;
-    o.prim_id = iid;
+    o.prim_id = instance_id;
     return o;
 }
 
 float4 ps_main(PS_Input input) : SV_Target {
-    Prim_Instance p = prims[input.prim_id];
+    Primitive_Instance p = prims[input.prim_id];
 
     // Stage 1: Per-instance clip rect
     if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
@@ -129,6 +146,19 @@ float4 ps_main(PS_Input input) : SV_Target {
     if (kind == PRIM_KIND_CAPSULE) {
         float  d   = sd_capsule(input.px_pos, p.pos_px, p.size_px, p.radii_px.x);
         float  cov = smoothstep(0.5, -0.5, d);
+        float4 col = unpack_rgba8(p.fill_color);
+        float  a   = col.a * cov;
+        return float4(col.rgb * a, a);
+    }
+
+    [branch] if (kind == PRIM_KIND_GLYPH) {
+        float2 local_t = (input.px_pos - p.pos_px) / max(p.size_px, 1e-4);
+        // Reject the 1 px AA quad margin outside [0, 1] so neighbor atlas glyphs never bleed in!
+        if (local_t.x < 0.0 || local_t.y < 0.0 || local_t.x > 1.0 || local_t.y > 1.0) {
+            discard;
+        }
+        float2 uv  = lerp(p.uv_rect.xy, p.uv_rect.zw, local_t);
+        float  cov = glyph_atlas.SampleLevel(glyph_sampler, uv, 0);
         float4 col = unpack_rgba8(p.fill_color);
         float  a   = col.a * cov;
         return float4(col.rgb * a, a);
