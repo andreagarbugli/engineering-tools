@@ -9,17 +9,15 @@ import "vendor:directx/dxgi"
 // Constants & D3D11 Types / State
 // =================================================================================================
 
-GPU_TIMER_RING_COUNT :: 4
-GPU_TIMER_POLL_MAX   :: 1_000_000
-
 PRIM_VS_BYTECODE :: #load("../build/prim_vs.cso")
 PRIM_PS_BYTECODE :: #load("../build/prim_ps.cso")
 
-#assert(GPU_TIMER_RING_COUNT >= 3)
+GLYPH_ATLAS_SIZE_PX :: 2048
 
 Frame_Constants :: struct {
     viewport_size_px: [2]f32,
-    _pad:             [2]f32,
+    text_gamma:       f32,
+    _pad:             f32,
 }
 #assert(size_of(Frame_Constants) % 16 == 0)
 
@@ -39,8 +37,8 @@ Offscreen_Target :: struct {
 
 dxgi_factory:           ^dxgi.IFactory2
 dxgi_adapter:           ^dxgi.IAdapter
-d3d_device:             ^d3d11.IDevice
-d3d_device_context:     ^d3d11.IDeviceContext
+device:                 ^d3d11.IDevice
+device_context:         ^d3d11.IDeviceContext
 dxgi_swapchain:         ^dxgi.ISwapChain1
 swapchain_rtv:          ^d3d11.IRenderTargetView
 
@@ -71,7 +69,7 @@ rhi_swapchain_create_rtv :: proc() {
     assert(hr >= 0)
     defer back_buffer->Release()
 
-    hr = d3d_device->CreateRenderTargetView(back_buffer, nil, &swapchain_rtv)
+    hr = device->CreateRenderTargetView(back_buffer, nil, &swapchain_rtv)
     assert(hr >= 0)
 }
 
@@ -93,7 +91,7 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         device_flags,
         raw_data(feature_levels[:]), len(feature_levels),
         d3d11.SDK_VERSION,
-        &d3d_device, nil, &d3d_device_context,
+        &device, nil, &device_context,
     )
     if hr == dxgi.ERROR_SDK_COMPONENT_MISSING {
         device_flags -= { .DEBUG }
@@ -102,16 +100,16 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
             device_flags,
             raw_data(feature_levels[:]), len(feature_levels),
             d3d11.SDK_VERSION,
-            &d3d_device, nil, &d3d_device_context,
+            &device, nil, &device_context,
         )
     }
-    if hr < 0 || d3d_device == nil {
+    if hr < 0 || device == nil {
         fmt.eprintfln("D3D11 CreateDevice failed: 0x%08x", u32(hr))
         return false
     }
 
     dxgi_device: ^dxgi.IDevice
-    hr = d3d_device->QueryInterface(dxgi.IDevice_UUID, cast(^rawptr)&dxgi_device)
+    hr = device->QueryInterface(dxgi.IDevice_UUID, cast(^rawptr)&dxgi_device)
     assert(hr >= 0)
     defer dxgi_device->Release()
 
@@ -128,7 +126,7 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         SwapEffect  = .FLIP_DISCARD,
         Scaling     = .NONE,
     }
-    hr = dxgi_factory->CreateSwapChainForHwnd(d3d_device, window_handle, &swapchain_desc, nil, nil, &dxgi_swapchain)
+    hr = dxgi_factory->CreateSwapChainForHwnd(device, window_handle, &swapchain_desc, nil, nil, &dxgi_swapchain)
     assert(hr >= 0)
 
     dxgi_factory->MakeWindowAssociation(window_handle, { .NO_ALT_ENTER })
@@ -136,13 +134,13 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
     needs_resize = false
 
     // Create primitive shaders from offline-compiled DXBC bytecode (#load)
-    hr = d3d_device->CreateVertexShader(
+    hr = device->CreateVertexShader(
         raw_data(PRIM_VS_BYTECODE), len(PRIM_VS_BYTECODE),
         nil, &prim_vertex_shader,
     )
     assert(hr >= 0)
 
-    hr = d3d_device->CreatePixelShader(
+    hr = device->CreatePixelShader(
         raw_data(PRIM_PS_BYTECODE), len(PRIM_PS_BYTECODE),
         nil, &prim_pixel_shader,
     )
@@ -156,7 +154,7 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         MiscFlags           = { .BUFFER_STRUCTURED },
         StructureByteStride = size_of(Primitive_Instance),
     }
-    hr = d3d_device->CreateBuffer(&primitives_buffer_desc, nil, &primitives_buffer)
+    hr = device->CreateBuffer(&primitives_buffer_desc, nil, &primitives_buffer)
     assert(hr >= 0)
 
     primitives_shader_view_desc := d3d11.SHADER_RESOURCE_VIEW_DESC{
@@ -167,7 +165,7 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
             NumElements  = prim_capacity,
         },
     }
-    hr = d3d_device->CreateShaderResourceView(primitives_buffer, &primitives_shader_view_desc, &primitives_shader_view)
+    hr = device->CreateShaderResourceView(primitives_buffer, &primitives_shader_view_desc, &primitives_shader_view)
     assert(hr >= 0)
 
     // Buffers
@@ -177,7 +175,7 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         BindFlags      = { .CONSTANT_BUFFER },
         CPUAccessFlags = { .WRITE },
     }
-    hr = d3d_device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
+    hr = device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
     assert(hr >= 0)
 
     // Fixed-function states
@@ -186,7 +184,7 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         CullMode      = .NONE,
         ScissorEnable = true,
     }
-    hr = d3d_device->CreateRasterizerState(&rasterizer_desc, &rasterizer_state)
+    hr = device->CreateRasterizerState(&rasterizer_desc, &rasterizer_state)
     assert(hr >= 0)
 
     blend_desc := d3d11.BLEND_DESC{}
@@ -200,23 +198,8 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         BlendOpAlpha          = .ADD,
         RenderTargetWriteMask = u8(transmute(u32)d3d11.COLOR_WRITE_ENABLE_ALL),
     }
-    hr = d3d_device->CreateBlendState(&blend_desc, &blend_state)
+    hr = device->CreateBlendState(&blend_desc, &blend_state)
     assert(hr >= 0)
-
-    // TODO(garbu): Temporary Atlas, to be removed later
-    GLYPH_ATLAS_SIZE_PX :: 16
-    atlas_pixels: [GLYPH_ATLAS_SIZE_PX * GLYPH_ATLAS_SIZE_PX]u8
-
-    for y in 0..<GLYPH_ATLAS_SIZE_PX {
-        for x in 0..<GLYPH_ATLAS_SIZE_PX {
-            stem_left  := x >= 3  && x <= 5  && y >= 2 && y <= 13
-            stem_right := x >= 10 && x <= 12 && y >= 2 && y <= 13
-            crossbar   := x >= 5  && x <= 10 && y >= 7 && y <= 8
-            if stem_left || stem_right || crossbar {
-                atlas_pixels[y * GLYPH_ATLAS_SIZE_PX + x] = 255
-            }
-        }
-    }
 
     atlas_desc := d3d11.TEXTURE2D_DESC{
         Width      = GLYPH_ATLAS_SIZE_PX,
@@ -228,25 +211,21 @@ rhi_init :: proc(prim_capacity: u32) -> bool {
         Usage      = .DEFAULT,
         BindFlags  = { .SHADER_RESOURCE },
     }
-    atlas_init := d3d11.SUBRESOURCE_DATA{
-        pSysMem     = &atlas_pixels[0],
-        SysMemPitch = GLYPH_ATLAS_SIZE_PX,
-    }
-    hr = d3d_device->CreateTexture2D(&atlas_desc, &atlas_init, &glyph_atlas_texture)
+    hr = device->CreateTexture2D(&atlas_desc, nil, &glyph_atlas_texture)
     assert(hr >= 0)
 
-    hr = d3d_device->CreateShaderResourceView(glyph_atlas_texture, nil, &glyph_atlas_shader_view)
+    hr = device->CreateShaderResourceView(glyph_atlas_texture, nil, &glyph_atlas_shader_view)
     assert(hr >= 0)
 
     sampler_desc := d3d11.SAMPLER_DESC{
-         Filter         = .MIN_MAG_MIP_LINEAR,
+         Filter         = .MIN_MAG_MIP_POINT,
          AddressU       = .CLAMP,
          AddressV       = .CLAMP,
          AddressW       = .CLAMP,
          ComparisonFunc = .NEVER,
          MaxLOD         = max(f32),
      }
-     hr = d3d_device->CreateSamplerState(&sampler_desc, &glyph_sampler)
+     hr = device->CreateSamplerState(&sampler_desc, &glyph_sampler)
      assert(hr >= 0)
 
     return true
@@ -267,12 +246,12 @@ rhi_shutdown :: proc() {
     if dxgi_swapchain != nil do dxgi_swapchain->Release()
     if dxgi_factory != nil do dxgi_factory->Release()
     if dxgi_adapter != nil do dxgi_adapter->Release()
-    if d3d_device_context != nil do d3d_device_context->Release()
-    if d3d_device != nil do d3d_device->Release()
+    if device_context != nil do device_context->Release()
+    if device != nil do device->Release()
 }
 
 rhi_resize :: proc() {
-    d3d_device_context->OMSetRenderTargets(0, nil, nil)
+    device_context->OMSetRenderTargets(0, nil, nil)
     if swapchain_rtv != nil {
         swapchain_rtv->Release()
         swapchain_rtv = nil
@@ -284,6 +263,24 @@ rhi_resize :: proc() {
     rhi_swapchain_create_rtv()
 }
 
+rhi_glyph_atlas_upload_rows :: proc(pixels: []u8, min_y, max_y: u16) {
+    assert(max_y > min_y && max_y <= GLYPH_ATLAS_SIZE_PX)
+
+    box := d3d11.BOX{
+        left   = 0,
+        top    = u32(min_y),
+        front  = 0,
+        right  = GLYPH_ATLAS_SIZE_PX,
+        bottom = u32(max_y),
+        back   = 1,
+    }
+
+    row_offset := int(min_y) * GLYPH_ATLAS_SIZE_PX
+
+    device_context->UpdateSubresource(glyph_atlas_texture, 0, &box, &pixels[row_offset], GLYPH_ATLAS_SIZE_PX, 0)
+}
+
+
 draw_scene :: proc(width_px, height_px: i32) {
     rtv := swapchain_rtv
 
@@ -292,18 +289,19 @@ draw_scene :: proc(width_px, height_px: i32) {
     assert(height_px > 0)
 
     rtv_target := rtv
-    d3d_device_context->OMSetRenderTargets(1, &rtv_target, nil)
-    d3d_device_context->ClearRenderTargetView(rtv, &clear_color)
+    device_context->OMSetRenderTargets(1, &rtv_target, nil)
+    device_context->ClearRenderTargetView(rtv, &clear_color)
 
     // Update per-frame constant buffer
     mapped: d3d11.MAPPED_SUBRESOURCE
     {
-        hr := d3d_device_context->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)
+        hr := device_context->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)
         assert(hr >= 0)
-        defer d3d_device_context->Unmap(frame_cbuffer, 0)
+        defer device_context->Unmap(frame_cbuffer, 0)
 
         frame_constants := Frame_Constants{
             viewport_size_px = { f32(width_px), f32(height_px) },
+            text_gamma       = 1.0,
         }
         mem.copy(mapped.pData, &frame_constants, size_of(frame_constants))
     }
@@ -324,28 +322,31 @@ draw_scene :: proc(width_px, height_px: i32) {
     if frame_primitives_count > 0 {
         assert(int(frame_primitives_count) <= len(frame_primitives))
         {
-            hr := d3d_device_context->Map(primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
+            hr := device_context->Map(primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
             assert(hr >= 0)
-            defer d3d_device_context->Unmap(primitives_buffer, 0)
+            defer device_context->Unmap(primitives_buffer, 0)
 
             mem.copy(mapped.pData, &frame_primitives[0], int(frame_primitives_count) * size_of(Primitive_Instance))
         }
 
-        d3d_device_context->IASetInputLayout(nil)
-        d3d_device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
-        d3d_device_context->VSSetShader(prim_vertex_shader, nil, 0)
-        d3d_device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
-        d3d_device_context->VSSetShaderResources(0, 1, &primitives_shader_view)
-        d3d_device_context->PSSetShader(prim_pixel_shader, nil, 0)
+        device_context->IASetInputLayout(nil)
+        device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
+        device_context->VSSetShader(prim_vertex_shader, nil, 0)
+        device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
+        device_context->VSSetShaderResources(0, 1, &primitives_shader_view)
+        device_context->PSSetShader(prim_pixel_shader, nil, 0)
         ps_srvs := [2]^d3d11.IShaderResourceView{ primitives_shader_view, glyph_atlas_shader_view }
-        d3d_device_context->PSSetShaderResources(0, 2, &ps_srvs[0])
-        d3d_device_context->PSSetSamplers(0, 1, &glyph_sampler)
-        d3d_device_context->RSSetState(rasterizer_state)
-        d3d_device_context->RSSetViewports(1, &viewport)
-        d3d_device_context->RSSetScissorRects(1, &scissor)
-        d3d_device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+        device_context->PSSetShaderResources(0, 2, &ps_srvs[0])
+        device_context->PSSetSamplers(0, 1, &glyph_sampler)
+        device_context->PSSetConstantBuffers(0, 1, &frame_cbuffer)
+        device_context->RSSetState(rasterizer_state)
+        device_context->RSSetViewports(1, &viewport)
+        device_context->RSSetScissorRects(1, &scissor)
+        device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
 
-        d3d_device_context->DrawInstanced(4, frame_primitives_count, 0, 0)
+        text_flush_atlas_if_dirty()
+
+        device_context->DrawInstanced(4, frame_primitives_count, 0, 0)
         frame_draw_count = 1
         frame_instance_count = frame_primitives_count
     }

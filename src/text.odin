@@ -1,0 +1,183 @@
+package main
+
+import "core:c"
+import "core:math"
+
+import stbtt "vendor:stb/truetype"
+
+FONT_SANS_REGULAR_TTF :: #load("../assets/ibm-plex.ttf")
+
+GLYPH_CACHE_CAPACITY :: 8192 // Must be a power of 2 for bitmask probing
+#assert((GLYPH_CACHE_CAPACITY & (GLYPH_CACHE_CAPACITY - 1)) == 0)
+
+Glyph_Key :: struct {
+    font_id:         u8,
+    subpixel_x:      u8,  // 0..3 -> 0.0, 0.25, 0.50, 0.75 px horizontal phase
+    font_size_q4_px: u16, // round(font_size_px * 4) so 11.5 / 12.5 px stay exact
+    glyph_index:     u16,
+}
+
+Glyph_Entry_Flag :: enum {
+    Occupied,
+}
+Glyph_Entry_Flags :: bit_set[Glyph_Entry_Flag; u8]
+
+Glyph_Entry :: struct {
+    key:         Glyph_Key,
+    uv_rect:     [4]f32,
+    offset_x_px: i16,
+    offset_y_px: i16,
+    width_px:    u16,
+    height_px:   u16,
+    flags:       Glyph_Entry_Flags,
+}
+
+text_font_sans:            stbtt.fontinfo
+text_atlas_packer:         Atlas_Packer
+text_atlas_pixels:         []u8
+text_glyph_cache:          [GLYPH_CACHE_CAPACITY]Glyph_Entry
+text_atlas_dirty_min_y_px: u16 = max(u16)
+text_atlas_dirty_max_y_px: u16 = 0
+
+text_init :: proc() {
+    ok := stbtt.InitFont(&text_font_sans, raw_data(FONT_SANS_REGULAR_TTF), 0)
+    assert(ok != false)
+
+    text_atlas_packer = Atlas_Packer{
+        width_px  = GLYPH_ATLAS_SIZE_PX,
+        height_px = GLYPH_ATLAS_SIZE_PX,
+    }
+    text_atlas_pixels = make([]u8, GLYPH_ATLAS_SIZE_PX * GLYPH_ATLAS_SIZE_PX)
+}
+
+text_shutdown :: proc() {
+    delete(text_atlas_pixels)
+}
+
+text_flush_atlas_if_dirty :: proc() {
+    if text_atlas_dirty_min_y_px < text_atlas_dirty_max_y_px {
+        rhi_glyph_atlas_upload_rows(text_atlas_pixels, text_atlas_dirty_min_y_px, text_atlas_dirty_max_y_px)
+        text_atlas_dirty_min_y_px = max(u16)
+        text_atlas_dirty_max_y_px = 0
+    }
+}
+
+glyph_key_hash :: proc(key: Glyph_Key) -> u64 {
+    hash := u64(key.glyph_index)
+    hash |= u64(key.font_size_q4_px) << 16
+    hash |= u64(key.subpixel_x)      << 32
+    hash |= u64(key.font_id)         << 40
+    hash  = (hash ~ (hash >> 30)) * 0xbf58476d1ce4e5b9
+    hash  = (hash ~ (hash >> 27)) * 0x94d049bb133111eb
+    return hash ~ (hash >> 31)
+}
+
+glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scale: f32) -> ^Glyph_Entry {
+    mask := u64(GLYPH_CACHE_CAPACITY - 1)
+    slot := glyph_key_hash(key) & mask
+
+    for _ in 0 ..< GLYPH_CACHE_CAPACITY {
+        entry := &text_glyph_cache[slot]
+
+        if .Occupied not_in entry.flags {
+            shift_x_px := f32(key.subpixel_x) * 0.25
+            box_x0, box_y0, box_x1, box_y1: c.int
+            stbtt.GetGlyphBitmapBoxSubpixel(
+                font, c.int(key.glyph_index),
+                scale, scale, shift_x_px, 0,
+                &box_x0, &box_y0, &box_x1, &box_y1,
+            )
+
+            glyph_width_px  := box_x1 - box_x0
+            glyph_height_px := box_y1 - box_y0
+
+            entry^ = Glyph_Entry{
+                key         = key,
+                offset_x_px = i16(box_x0),
+                offset_y_px = i16(box_y0),
+                width_px    = u16(max(glyph_width_px, 0)),
+                height_px   = u16(max(glyph_height_px, 0)),
+                flags       = { .Occupied },
+            }
+
+            if glyph_width_px > 0 && glyph_height_px > 0 {
+                // +1 px gutter prevents neighboring atlas glyphs from bleeding into each other.
+                atlas_x_px, atlas_y_px, packed_ok := atlas_packer_alloc(
+                    &text_atlas_packer, u16(glyph_width_px + 1), u16(glyph_height_px + 1),
+                )
+                assert(packed_ok, "glyph atlas full")
+
+                dest_offset := int(atlas_y_px) * GLYPH_ATLAS_SIZE_PX + int(atlas_x_px)
+                stbtt.MakeGlyphBitmapSubpixel(
+                    font, &text_atlas_pixels[dest_offset],
+                    glyph_width_px, glyph_height_px, GLYPH_ATLAS_SIZE_PX,
+                    scale, scale, shift_x_px, 0,
+                    c.int(key.glyph_index),
+                )
+
+                inv_atlas_size := 1.0 / f32(GLYPH_ATLAS_SIZE_PX)
+                entry.uv_rect = {
+                    f32(atlas_x_px) * inv_atlas_size,
+                    f32(atlas_y_px) * inv_atlas_size,
+                    f32(atlas_x_px + u16(glyph_width_px)) * inv_atlas_size,
+                    f32(atlas_y_px + u16(glyph_height_px)) * inv_atlas_size,
+                }
+
+                dirty_bottom_px := min(atlas_y_px + u16(glyph_height_px) + 1, GLYPH_ATLAS_SIZE_PX)
+                text_atlas_dirty_min_y_px = min(text_atlas_dirty_min_y_px, atlas_y_px)
+                text_atlas_dirty_max_y_px = max(text_atlas_dirty_max_y_px, dirty_bottom_px)
+            }
+
+            return entry
+        }
+
+        if entry.key == key {
+            return entry
+        }
+
+        slot = (slot + 1) & mask
+    }
+
+    panic("glyph cache table full")
+}
+
+draw_text :: proc(pos_px: [2]f32, font_size_px: f32, color: Color_Rgba8_Packed, text: string) {
+    font  := &text_font_sans
+    scale := stbtt.ScaleForMappingEmToPixels(font, font_size_px) // Matches CSS font-size
+
+    ascent, descent, line_gap: c.int
+    stbtt.GetFontVMetrics(font, &ascent, &descent, &line_gap)
+    baseline_y_px := math.round(pos_px.y + f32(ascent) * scale)
+
+    pen_x_px        := pos_px.x
+    font_size_q4_px := u16(math.round(font_size_px * 4.0))
+
+    for codepoint in text {
+        glyph_index := stbtt.FindGlyphIndex(font, codepoint)
+
+        pen_x_q4   := math.floor(pen_x_px * 4.0 + 0.5)
+        subpixel_x := u8(i32(pen_x_q4) & 3)
+        base_x_px  := math.floor(pen_x_q4 / 4.0)
+
+        key := Glyph_Key{
+            font_id         = 0,
+            subpixel_x      = subpixel_x,
+            font_size_q4_px = font_size_q4_px,
+            glyph_index     = u16(glyph_index),
+        }
+        entry := glyph_cache_get_or_rasterize(font, key, scale)
+        if entry.width_px > 0 && entry.height_px > 0 {
+            push_primitive(Primitive_Instance{
+                pos_px     = { base_x_px + f32(entry.offset_x_px), baseline_y_px + f32(entry.offset_y_px) },
+                size_px    = { f32(entry.width_px), f32(entry.height_px) },
+                uv_rect    = entry.uv_rect,
+                fill_color = color,
+                kind_flags = PRIM_KIND_GLYPH,
+            })
+        }
+
+        advance_width, left_side_bearing: c.int
+        stbtt.GetGlyphHMetrics(font, glyph_index, &advance_width, &left_side_bearing)
+        pen_x_px += f32(advance_width) * scale
+    }
+}

@@ -86,6 +86,13 @@ build_demo_scene :: proc(scale: f32) {
         shadow_color     = hex_rgba(0x000000, 140), // --pop-sh
     })
 
+    // Sample IBM Plex Sans text on dark card and light canvas
+    draw_text({ 56 * scale, 56 * scale },  13.0 * scale, hex_rgba(0xe8e8ea), "IBM Plex Sans 13px")
+    draw_text({ 56 * scale, 80 * scale },  12.0 * scale, hex_rgba(0xb4b4b9), "Stream s1: plc1 -> festo-cell")
+    draw_text({ 56 * scale, 102 * scale }, 11.5 * scale, hex_rgba(0xddde4b), "VLAN 100  PCP 6  2 ms")
+    draw_text({ 56 * scale, 210 * scale }, 13.0 * scale, hex_rgba(0x1b1b1e), "Light surface: IBM Plex Sans 13px")
+    draw_text({ 56 * scale, 232 * scale }, 24.0 * scale, hex_rgba(0x1b1b1e), "Heading 24px - AV Wa To")
+
 //     // 2. Keycap with asymmetric border (1 px sides/top, 2 px bottom)
 //     push_primitive(Primitive_Instance{
 //         pos_px       = { 60 * scale, 64 * scale },

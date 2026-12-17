@@ -82,7 +82,9 @@ main :: proc() {
 
     assert(wm_init(Window_Desc{ 1280, 720 }))
     assert(rhi_init(prim_capacity))
+    text_init()
     defer {
+        text_shutdown()
         rhi_shutdown()
         wm_shutdown()
     }

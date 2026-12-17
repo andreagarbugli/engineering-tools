@@ -9,7 +9,8 @@ SamplerState     glyph_sampler : register(s0);
 
 cbuffer FrameConstants : register(b0) {
     float2 viewport_size_px;
-    float2 _pad;
+    float  text_gamma;
+    float  _pad;
 };
 
 struct Primitive_Instance {
@@ -110,6 +111,21 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
                 quad_min = max(quad_min, primitive.clip_px.xy);
                 quad_max = min(quad_max, primitive.clip_px.zw);
 
+                if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
+                    quad_max = quad_min; // Zero-area quad -> culled by GPU
+                }
+            }
+
+            px = lerp(quad_min, quad_max, corner);
+        } break;
+
+        case PRIM_KIND_GLYPH: {
+            float2 quad_min = primitive.pos_px;
+            float2 quad_max = primitive.pos_px + primitive.size_px;
+
+            if (primitive.clip_px.z > primitive.clip_px.x && primitive.clip_px.w > primitive.clip_px.y) {
+                quad_min = max(quad_min, primitive.clip_px.xy);
+                quad_max = min(quad_max, primitive.clip_px.zw);
                 if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
                     quad_max = quad_min; // Zero-area quad -> culled by GPU
                 }
@@ -262,14 +278,11 @@ float4 ps_main(PS_Input input) : SV_Target {
 
         case PRIM_KIND_GLYPH: {
             float2 local_t = (input.px_pos - p.pos_px) / max(p.size_px, 1e-4);
-            // Reject the 1 px AA quad margin outside [0, 1] so neighbor atlas glyphs never bleed in!
-            if (local_t.x < 0.0 || local_t.y < 0.0 || local_t.x > 1.0 || local_t.y > 1.0) {
-                discard;
-            }
-            float2 uv  = lerp(p.uv_rect.xy, p.uv_rect.zw, local_t);
-            float  cov = glyph_atlas.SampleLevel(glyph_sampler, uv, 0);
-            float4 col = unpack_rgba8(p.fill_color);
-            float  a   = col.a * cov;
+            float2 uv      = lerp(p.uv_rect.xy, p.uv_rect.zw, local_t);
+            float  cov     = glyph_atlas.SampleLevel(glyph_sampler, uv, 0);
+            cov            = pow(abs(cov), text_gamma);
+            float4 col     = unpack_rgba8(p.fill_color);
+            float  a       = col.a * cov;
 
             out_color = float4(col.rgb * a, a);
         } break;
