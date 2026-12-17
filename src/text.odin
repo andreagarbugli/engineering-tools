@@ -2,12 +2,15 @@ package main
 
 import "core:c"
 import "core:math"
+import "core:mem"
 
+import kbts  "vendor:kb_text_shape"
 import stbtt "vendor:stb/truetype"
 
 FONT_SANS_REGULAR_TTF :: #load("../assets/ibm-plex.ttf")
 
-GLYPH_CACHE_CAPACITY :: 8192 // Must be a power of 2 for bitmask probing
+GLYPH_CACHE_CAPACITY    :: 8192        // Must be a power of 2 for bitmask probing
+TEXT_SHAPE_MEMORY_BYTES :: 1024 * 1024 // Fixed buffer for kb_text_shape (0 frame heap allocs)
 #assert((GLYPH_CACHE_CAPACITY & (GLYPH_CACHE_CAPACITY - 1)) == 0)
 
 Glyph_Key :: struct {
@@ -33,6 +36,10 @@ Glyph_Entry :: struct {
 }
 
 text_font_sans:            stbtt.fontinfo
+text_shape_allocator:      mem.Allocator
+text_kb_font_sans:         kbts.font
+text_shape_memory:         []byte
+text_shape_context:        ^kbts.shape_context
 text_atlas_packer:         Atlas_Packer
 text_atlas_pixels:         []u8
 text_glyph_cache:          [GLYPH_CACHE_CAPACITY]Glyph_Entry
@@ -43,6 +50,16 @@ text_init :: proc() {
     ok := stbtt.InitFont(&text_font_sans, raw_data(FONT_SANS_REGULAR_TTF), 0)
     assert(ok != false)
 
+    // Parse OpenType tables (GSUB/GPOS kerning) once at startup.
+    text_shape_allocator = context.allocator
+    text_kb_font_sans = kbts.FontFromMemory(FONT_SANS_REGULAR_TTF, 0, kbts.AllocatorFromOdinAllocator(&text_shape_allocator))
+    assert(kbts.FontIsValid(&text_kb_font_sans) != false)
+
+    text_shape_memory  = make([]byte, TEXT_SHAPE_MEMORY_BYTES)
+    text_shape_context = kbts.PlaceShapeContextFixedMemory(text_shape_memory)
+    assert(text_shape_context != nil)
+    _ = kbts.ShapePushFont(text_shape_context, &text_kb_font_sans)
+
     text_atlas_packer = Atlas_Packer{
         width_px  = GLYPH_ATLAS_SIZE_PX,
         height_px = GLYPH_ATLAS_SIZE_PX,
@@ -51,6 +68,8 @@ text_init :: proc() {
 }
 
 text_shutdown :: proc() {
+    kbts.FreeFont(&text_kb_font_sans)
+    delete(text_shape_memory)
     delete(text_atlas_pixels)
 }
 
@@ -141,7 +160,38 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
     panic("glyph cache table full")
 }
 
-draw_text :: proc(pos_px: [2]f32, font_size_px: f32, color: Color_Rgba8_Packed, text: string) {
+@(require_results)
+text_measure :: proc(font_size_px: f32, text: string) -> [2]f32 {
+    font  := &text_font_sans
+    scale := stbtt.ScaleForMappingEmToPixels(font, font_size_px)
+
+    ascent, descent, line_gap: c.int
+    stbtt.GetFontVMetrics(font, &ascent, &descent, &line_gap)
+    line_height_px := f32(ascent - descent) * scale
+
+    if len(text) == 0 {
+        return { 0, line_height_px }
+    }
+
+    kbts.ShapeBegin(text_shape_context, .KBTS_DIRECTION_LTR, .DONT_KNOW)
+    kbts.ShapeUtf8(text_shape_context, text, .CODEPOINT_INDEX)
+    kbts.ShapeEnd(text_shape_context)
+    assert(kbts.ShapeError(text_shape_context) == .NONE)
+
+    width_px: f32 = 0
+    for run in kbts.ShapeRun(text_shape_context) {
+        run := run
+        for shaped in kbts.GlyphIteratorNext(&run.Glyphs) {
+            width_px += f32(shaped.AdvanceX) * scale
+        }
+    }
+
+    return { width_px, line_height_px }
+}
+
+draw_text :: proc(pos_px: [2]f32, font_size_px: f32, color: Color_Rgba8_Packed, text: string, clip_px: [4]f32 = {}) {
+    if len(text) == 0 do return
+
     font  := &text_font_sans
     scale := stbtt.ScaleForMappingEmToPixels(font, font_size_px) // Matches CSS font-size
 
@@ -149,35 +199,43 @@ draw_text :: proc(pos_px: [2]f32, font_size_px: f32, color: Color_Rgba8_Packed, 
     stbtt.GetFontVMetrics(font, &ascent, &descent, &line_gap)
     baseline_y_px := math.round(pos_px.y + f32(ascent) * scale)
 
+    kbts.ShapeBegin(text_shape_context, .KBTS_DIRECTION_LTR, .DONT_KNOW)
+    kbts.ShapeUtf8(text_shape_context, text, .CODEPOINT_INDEX)
+    kbts.ShapeEnd(text_shape_context)
+    assert(kbts.ShapeError(text_shape_context) == .NONE)
+
     pen_x_px        := pos_px.x
     font_size_q4_px := u16(math.round(font_size_px * 4.0))
 
-    for codepoint in text {
-        glyph_index := stbtt.FindGlyphIndex(font, codepoint)
+    for run in kbts.ShapeRun(text_shape_context) {
+        run := run
+        for shaped in kbts.GlyphIteratorNext(&run.Glyphs) {
+            glyph_x_px := pen_x_px + f32(shaped.OffsetX) * scale
+            glyph_y_px := baseline_y_px - f32(shaped.OffsetY) * scale // TrueType Y-up -> screen Y-down
 
-        pen_x_q4   := math.floor(pen_x_px * 4.0 + 0.5)
-        subpixel_x := u8(i32(pen_x_q4) & 3)
-        base_x_px  := math.floor(pen_x_q4 / 4.0)
+            glyph_x_q4 := math.floor(glyph_x_px * 4.0 + 0.5)
+            subpixel_x := u8(i32(glyph_x_q4) & 3)
+            base_x_px  := math.floor(glyph_x_q4 / 4.0)
 
-        key := Glyph_Key{
-            font_id         = 0,
-            subpixel_x      = subpixel_x,
-            font_size_q4_px = font_size_q4_px,
-            glyph_index     = u16(glyph_index),
+            key := Glyph_Key{
+                font_id         = 0,
+                subpixel_x      = subpixel_x,
+                font_size_q4_px = font_size_q4_px,
+                glyph_index     = shaped.Id,
+            }
+            entry := glyph_cache_get_or_rasterize(font, key, scale)
+            if entry.width_px > 0 && entry.height_px > 0 {
+                push_primitive(Primitive_Instance{
+                    pos_px     = { base_x_px + f32(entry.offset_x_px), math.round(glyph_y_px) + f32(entry.offset_y_px) },
+                    size_px    = { f32(entry.width_px), f32(entry.height_px) },
+                    clip_px    = clip_px,
+                    uv_rect    = entry.uv_rect,
+                    fill_color = color,
+                    kind_flags = PRIM_KIND_GLYPH,
+                })
+            }
+
+            pen_x_px += f32(shaped.AdvanceX) * scale
         }
-        entry := glyph_cache_get_or_rasterize(font, key, scale)
-        if entry.width_px > 0 && entry.height_px > 0 {
-            push_primitive(Primitive_Instance{
-                pos_px     = { base_x_px + f32(entry.offset_x_px), baseline_y_px + f32(entry.offset_y_px) },
-                size_px    = { f32(entry.width_px), f32(entry.height_px) },
-                uv_rect    = entry.uv_rect,
-                fill_color = color,
-                kind_flags = PRIM_KIND_GLYPH,
-            })
-        }
-
-        advance_width, left_side_bearing: c.int
-        stbtt.GetGlyphHMetrics(font, glyph_index, &advance_width, &left_side_bearing)
-        pen_x_px += f32(advance_width) * scale
     }
 }
