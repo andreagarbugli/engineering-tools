@@ -57,7 +57,8 @@ glyph_sampler:           ^d3d11.ISamplerState
 frame_draw_count:       u32
 frame_instance_count:   u32
 
-clear_color := [4]f32{ 0xee / 255.0, 0xee / 255.0, 0xee / 255.0, 1.0 }
+clear_color    := [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
+rhi_text_gamma := f32(0.78)
 
 // =================================================================================================
 // Targets & GPU Timestamp Queries
@@ -302,7 +303,7 @@ draw_scene :: proc(width_px, height_px: i32) {
 
         frame_constants := Frame_Constants{
             viewport_size_px = { f32(width_px), f32(height_px) },
-            text_gamma       = 1.0,
+            text_gamma       = rhi_text_gamma,
         }
         mem.copy(mapped.pData, &frame_constants, size_of(frame_constants))
     }

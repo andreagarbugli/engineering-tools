@@ -31,8 +31,10 @@ Alloc_Counter :: struct {
 App_State :: struct {
     os:                OS_State,
     input:             Input_State,
+    ui:                UI_State,
     main_window:       OS_Window_Handle,
     cpu_last_duration: time.Duration,
+    click_count:       int,
 }
 
 app_context:   runtime.Context
@@ -88,6 +90,7 @@ main :: proc() {
     startup_start_tick := time.tick_now()
 
     app: App_State
+    app.ui.is_dark_theme = true
     assert(os_init(&app.os))
     defer os_shutdown(&app.os)
 
@@ -142,8 +145,8 @@ main :: proc() {
         }
 
         if app.os.needs_redraw {
-            render_frame(&app, 1)
             app.os.needs_redraw = false
+            render_frame(&app, 1)
         }
 
         input_end_frame(&app.os.events)
@@ -160,7 +163,11 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
     if !win.is_minimized {
         frame_start_tick := time.tick_now()
         {
-            build_demo_scene(win.dpi_scale)
+            ui_begin_frame(&app.ui, app.main_window, &app.input, &app.os.events, win.dpi_scale)
+            build_demo_scene(app, win.dpi_scale)
+            if ui_end_frame(&app.ui) {
+                app.os.needs_redraw = true
+            }
             draw_scene(win.client_width_px, win.client_height_px)
         }
         frame_end_tick := time.tick_now()

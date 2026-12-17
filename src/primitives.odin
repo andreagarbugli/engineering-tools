@@ -1,5 +1,7 @@
 package main
 
+import "core:fmt"
+
 // =================================================================================================
 // Primitive Types & Frame Buffer
 // =================================================================================================
@@ -70,47 +72,66 @@ push_primitive :: proc(p: Primitive_Instance) {
 // Test & Bench Scenes
 // =================================================================================================
 
-build_demo_scene :: proc(scale: f32) {
+build_demo_scene :: proc(app: ^App_State, scale: f32) {
     frame_primitives_count = 0
 
-    // 1. Rounded island card with 1 px border and soft drop shadow
+    dark := app.ui.is_dark_theme
+    if dark {
+        clear_color    = { 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 } // --ground (dark)
+        rhi_text_gamma = 0.78
+    } else {
+        clear_color    = { 0xe4 / 255.0, 0xe4 / 255.0, 0xe1 / 255.0, 1.0 } // --ground (light)
+        rhi_text_gamma = 1.0
+    }
+
+    card_fill   := hex_rgba(dark ? 0x19191c : 0xfbfbfa) // --sheet
+    card_edge   := hex_rgba(dark ? 0x2a2a2f : 0xcdcdc8) // --edge2
+    ink_col     := hex_rgba(dark ? 0xe8e8ea : 0x1b1b1e) // --ink
+    ink2_col    := hex_rgba(dark ? 0xb4b4b9 : 0x3f3f45) // --ink2
+    accent_col  := hex_rgba(dark ? 0xddde4b : 0x76770a) // --lime-line
+    shadow_col  := hex_rgba(0x000000, dark ? 140 : 40)
+
+    // 1. Rounded sheet island card
     push_primitive(Primitive_Instance{
         pos_px           = { 40 * scale, 40 * scale },
-        size_px          = { 260 * scale, 150 * scale },
+        size_px          = { 340 * scale, 168 * scale },
         radii_px         = radii_all(8 * scale),
         borders_px       = borders_all(1),
-        shadow_offset_px = { 0, 2 * scale },
-        shadow_blur_px   = 1 * scale,
-        fill_color       = hex_rgba(0x1f1f23),      // --menu
-        border_color     = hex_rgba(0x34343a),      // --menu-edge
-        shadow_color     = hex_rgba(0x000000, 140), // --pop-sh
+        shadow_offset_px = { 0, 8 * scale },
+        shadow_blur_px   = 18 * scale,
+        fill_color       = card_fill,
+        border_color     = card_edge,
+        shadow_color     = shadow_col,
     })
 
-    // Sample IBM Plex Sans text on dark card and light canvas
-    draw_text({ 56 * scale, 56 * scale },  13.0 * scale, hex_rgba(0xe8e8ea), "IBM Plex Sans 13px")
-    draw_text({ 56 * scale, 80 * scale },  12.0 * scale, hex_rgba(0xb4b4b9), "Stream s1: plc1 -> festo-cell")
-    draw_text({ 56 * scale, 102 * scale }, 11.5 * scale, hex_rgba(0xddde4b), "VLAN 100  PCP 6  2 ms")
+    draw_text({ 56 * scale, 56 * scale },  13.0 * scale, ink_col,    "IBM Plex Sans 13px - Interactive UI")
+    draw_text({ 56 * scale, 80 * scale },  12.0 * scale, ink2_col,   "Tab / Shift+Tab moves focus; Space or Enter clicks")
+    draw_text({ 56 * scale, 102 * scale }, 11.5 * scale, accent_col, fmt.tprintf("Clicks: %d   Theme: %s", app.click_count, dark ? "Dark" : "Light"))
 
-    // Auto-sized badge proving text_measure() matches rendered bounds
-    badge_label := "Measured key"
-    badge_size  := text_measure(12.0 * scale, badge_label)
-    badge_pad_x := 10.0 * scale
-    badge_pad_y := 4.0 * scale
-    push_primitive(Primitive_Instance{
-        pos_px           = { 56 * scale, 134 * scale },
-        size_px          = { badge_size.x + badge_pad_x * 2, badge_size.y + badge_pad_y * 2 },
-        radii_px         = radii_all(5 * scale),
-        borders_px       = borders_all(1),
-        grad_stop        = 0.55,
-        fill_color       = hex_rgba(0x36363b),
-        fill_color_mid   = hex_rgba(0x27272b),
-        fill_color_end   = hex_rgba(0x212125),
-        border_color     = hex_rgba(0x111114),
-        inset_color      = rgba8(255, 255, 255, 18),
-        inset_px         = 1.0,
-    })
-    draw_text({ 56 * scale + badge_pad_x, 134 * scale + badge_pad_y }, 12.0 * scale, hex_rgba(0xe8e8ea), badge_label)
+    // 2. Interactive buttons (hover, press, drag-off cancel, keyboard focus)
+    btn_y := 134 * scale
+    btn_x := 56 * scale
 
-    draw_text({ 56 * scale, 210 * scale }, 13.0 * scale, hex_rgba(0x1b1b1e), "Light surface: IBM Plex Sans 13px")
-    draw_text({ 56 * scale, 232 * scale }, 24.0 * scale, hex_rgba(0x1b1b1e), "Heading 24px - AV Wa To")
+    count_sig, count_rect := ui_button(&app.ui, "Count +1##count", { btn_x, btn_y })
+    if count_sig.clicked {
+        app.click_count    += 1
+        app.os.needs_redraw = true
+    }
+
+    btn_x += count_rect.width_px + 8 * scale
+    theme_label := "Light Mode###theme" if dark else "Dark Mode###theme"
+    theme_sig, theme_rect := ui_button(&app.ui, theme_label, { btn_x, btn_y })
+    if theme_sig.clicked {
+        app.ui.is_dark_theme = !app.ui.is_dark_theme
+        app.os.needs_redraw  = true
+    }
+
+    btn_x += theme_rect.width_px + 8 * scale
+    reset_sig, _ := ui_button(&app.ui, "Reset##reset", { btn_x, btn_y }, style = .Primary)
+    if reset_sig.clicked {
+        app.click_count     = 0
+        app.os.needs_redraw = true
+    }
+
+    draw_text({ 56 * scale, 228 * scale }, 24.0 * scale, ink_col, "Heading 24px - AV Wa To")
 }

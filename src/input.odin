@@ -183,6 +183,30 @@ input_consume_mouse_button :: proc(
 }
 
 @(require_results)
+input_consume_mouse_button_in_rect :: proc(
+    queue:     ^OS_Event_Queue,
+    window:    OS_Window_Handle,
+    button:    Mouse_Button,
+    is_down:   bool,
+    min_px:    [2]f32,
+    max_px:    [2]f32,
+) -> (pos_px: [2]f32, modifiers: Key_Modifier_Set, ok: bool) {
+    mask := u32(OS_EVENT_CAPACITY - 1)
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
+        if ev.consumed do continue
+        if ev.kind == .Mouse_Button && ev.window == window && ev.mouse_button == button && ev.is_down == is_down {
+            if ev.pos_px.x >= min_px.x && ev.pos_px.x < max_px.x &&
+               ev.pos_px.y >= min_px.y && ev.pos_px.y < max_px.y {
+                ev.consumed = true
+                return ev.pos_px, ev.modifiers, true
+            }
+        }
+    }
+    return {}, {}, false
+}
+
+@(require_results)
 input_consume_key_press :: proc(
     queue:         ^OS_Event_Queue,
     key:           Key_Code,
