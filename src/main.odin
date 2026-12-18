@@ -65,6 +65,8 @@ App_State :: struct {
     compass_drop:      bool,
     was_minimized:     bool,
     ui_zoom:           f32,
+    font_preset:       Font_Preset,
+    show_hud:          bool,
 }
 
 app_context:   runtime.Context
@@ -191,6 +193,22 @@ main :: proc() {
             break
         }
 
+        if input_consume_key_press(&app.os.events, .F11) {
+            os_window_toggle_fullscreen(&app.os, app.main_window)
+            app.os.needs_redraw = true
+        }
+        if input_consume_key_press(&app.os.events, .F3) {
+            app.show_hud = !app.show_hud
+            app.os.needs_redraw = true
+        }
+        if input_consume_key_press(&app.os.events, .F2) {
+            app.font_preset = .System_Segoe if app.font_preset == .IBM_Plex else .IBM_Plex
+            alloc_counter.in_frame = false
+            text_set_preset(app.font_preset)
+            alloc_counter.in_frame = true
+            app.os.needs_redraw = true
+        }
+
         if app.os.needs_redraw {
             app.os.needs_redraw = false
             render_frame(app, 1)
@@ -220,6 +238,8 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
     dt_s := clamp(f32(time.duration_seconds(time.tick_diff(app.last_frame_tick, frame_start_tick))), 0.001, 1.0 / 30.0)
     app.last_frame_tick = frame_start_tick
     {
+        text_begin_frame()
+
         mod_set := Key_Modifier_Set { .Ctrl }
         if input_consume_key_press(&app.os.events, .Plus, mod_set, true) {
             app.ui_zoom = min(app.ui_zoom + 0.125, 4.0)
@@ -230,6 +250,15 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
         } else if input_consume_key_press(&app.os.events, .Digit_0, mod_set) {
             app.ui_zoom = 1.0
             app.os.needs_redraw = true
+        }
+
+        for i in 0 ..< min(app.dock.template_count, 9) {
+            digit_key := Key_Code(int(Key_Code.Digit_1) + i)
+            if input_consume_key_press(&app.os.events, digit_key, { .Alt }) {
+                dock_select_workspace(&app.dock, i)
+                app.os.needs_redraw = true
+                break
+            }
         }
 
         effective_scale := win.dpi_scale * app.ui_zoom

@@ -19,7 +19,8 @@ _OS_Native_Window :: struct {
 }
 
 _OS_Window :: struct {
-    hwnd: w32.HWND,
+    hwnd:            w32.HWND,
+    saved_placement: w32.WINDOWPLACEMENT,
 }
 
 _OS_State :: struct {
@@ -58,12 +59,15 @@ w32_vk_to_key := [256]Key_Code{
     w32.VK_ADD       = .Plus,
     w32.VK_OEM_MINUS = .Minus,
     w32.VK_SUBTRACT  = .Minus,
+    w32.VK_F1 = .F1, w32.VK_F2 = .F2, w32.VK_F3 = .F3, w32.VK_F4  = .F4,  w32.VK_F5  = .F5,  w32.VK_F6 = .F6,
+    w32.VK_F7 = .F7, w32.VK_F8 = .F8, w32.VK_F9 = .F9, w32.VK_F10 = .F10, w32.VK_F11 = .F11, w32.VK_F12 = .F12,
     'A' = .A, 'B' = .B, 'C' = .C, 'D' = .D, 'E' = .E, 'F' = .F, 'G' = .G,
     'H' = .H, 'I' = .I, 'J' = .J, 'K' = .K, 'L' = .L, 'M' = .M, 'N' = .N,
     'O' = .O, 'P' = .P, 'Q' = .Q, 'R' = .R, 'S' = .S, 'T' = .T, 'U' = .U,
     'V' = .V, 'W' = .W, 'X' = .X, 'Y' = .Y, 'Z' = .Z,
     '0' = .Digit_0, '1' = .Digit_1, '2' = .Digit_2, '3' = .Digit_3, '4' = .Digit_4,
     '5' = .Digit_5, '6' = .Digit_6, '7' = .Digit_7, '8' = .Digit_8, '9' = .Digit_9,
+    w32.VK_NUMPAD0 = .Digit_0,
 }
 
 // =================================================================================================
@@ -242,8 +246,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             })
             os.needs_redraw = true
         }
-        if msg == w32.WM_SYSKEYDOWN || msg == w32.WM_SYSKEYUP {
-            // Preserve system shortcuts like Alt+F4.
+        if (msg == w32.WM_SYSKEYDOWN || msg == w32.WM_SYSKEYUP) && (key == .F4 || key == .Space) {
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
@@ -516,6 +519,35 @@ os_pump_events :: proc(os: ^OS_State) {
         }
     }
 }
+
+os_window_toggle_fullscreen :: proc(os: ^OS_State, handle: OS_Window_Handle) {
+    win   := os_window_get(os, handle)
+    style := w32.GetWindowLongW(win.hwnd, w32.GWL_STYLE)
+    if .FullScreen in win.flags {
+        w32.SetWindowLongW(win.hwnd, w32.GWL_STYLE, style | i32(w32.WS_OVERLAPPEDWINDOW))
+        w32.SetWindowPlacement(win.hwnd, &win.saved_placement)
+        w32.SetWindowPos(
+            win.hwnd, nil, 0, 0, 0, 0,
+            w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOZORDER | w32.SWP_NOOWNERZORDER | w32.SWP_FRAMECHANGED,
+        )
+        win.flags -= { .FullScreen }
+    } else {
+        win.saved_placement.length = size_of(w32.WINDOWPLACEMENT)
+        mi := w32.MONITORINFO{ cbSize = size_of(w32.MONITORINFO) }
+        if w32.GetWindowPlacement(win.hwnd, &win.saved_placement) &&
+           w32.GetMonitorInfoW(w32.MonitorFromWindow(win.hwnd, .MONITOR_DEFAULTTOPRIMARY), &mi) {
+            w32.SetWindowLongW(win.hwnd, w32.GWL_STYLE, style & ~i32(w32.WS_OVERLAPPEDWINDOW))
+            w32.SetWindowPos(
+                win.hwnd, w32.HWND_TOP,
+                mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                w32.SWP_NOOWNERZORDER | w32.SWP_FRAMECHANGED,
+            )
+            win.flags += { .FullScreen }
+        }
+    }
+}
+
 
 @(require_results)
 os_clipboard_get :: proc(

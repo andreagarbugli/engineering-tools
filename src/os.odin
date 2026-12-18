@@ -29,6 +29,11 @@ OS_Window_Desc :: struct {
     title:     string,
 }
 
+OS_Window_Flag :: enum u32 {
+    FullScreen,
+}
+OS_Window_Flags :: bit_set[OS_Window_Flag]
+
 OS_Window :: struct {
     gen:              u16,
     occupied:         bool,
@@ -37,6 +42,7 @@ OS_Window :: struct {
     dpi_scale:        f32,
     is_minimized:     bool,
     needs_resize:     bool,
+    flags:            OS_Window_Flags,
     using impl:       _OS_Window,
 }
 

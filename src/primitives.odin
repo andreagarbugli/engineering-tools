@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:time"
 
 // =================================================================================================
 // Primitive Types & Frame Buffer
@@ -194,5 +195,34 @@ build_demo_scene :: proc(app: ^App_State) {
         kit_mono(k, fmt.tprintf("Splitters: %d", app.dock.active_tree.splitter_count))
         ui_spacer(ui)
         kit_mono(k, fmt.tprintf("Boxes: %d", ui.box_count))
+    }
+
+    if app.show_hud {
+        hud_w := 340.0 * scale
+        hud_h := 28.0 * scale
+        hud_rect := UI_Rect{
+            x_px      = ui.viewport_size_px.x - hud_w - 12.0 * scale,
+            y_px      = ui.viewport_size_px.y - STATUSBAR_H_PX * scale - hud_h - 8.0 * scale,
+            width_px  = hud_w,
+            height_px = hud_h,
+        }
+        hud_style := UI_Box_Style{
+            fill_color       = t.menu,
+            border_color     = t.menu_edge,
+            borders_px       = borders_all(1),
+            radii_px         = radii_all(6),
+            shadow_color     = t.pop_shadow,
+            shadow_offset_px = { 0, 6 },
+            shadow_blur_px   = 16,
+        }
+        if ui_floating_col(ui, { id = "perf_hud", floating_rect = hud_rect, pad_px = { 10, 6 }, style = hud_style }) {
+            hud_text := fmt.tprintf(
+                "cpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",
+                time.duration_milliseconds(app.cpu_last_duration),
+                frame_draw_count, frame_instance_count,
+                app.ui_zoom * 100.0, alloc_counter.alloc_frame_count,
+            )
+            kit_mono(k, hud_text, .Primary, 11.0)
+        }
     }
 }

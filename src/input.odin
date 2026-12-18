@@ -42,12 +42,13 @@ Key_Code :: enum u8 {
     Super,
     Plus,
     Minus,
+    F1, F2, F3, F4, F5, F6, F7, F8,F9, F10, F11, F12,
     A, B, C, D, E, F, G, H, I, J, K, L, M,
     N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
     Digit_0, Digit_1, Digit_2, Digit_3, Digit_4,
     Digit_5, Digit_6, Digit_7, Digit_8, Digit_9,
 }
-Key_Set :: bit_set[Key_Code; u64]
+Key_Set :: bit_set[Key_Code; u128]
 
 OS_Event_Kind :: enum u8 {
     None,

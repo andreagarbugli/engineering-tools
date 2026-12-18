@@ -594,6 +594,12 @@ ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_loca
     return true
 }
 
+ui_scroll_set :: proc(ui: ^UI_State, id: UI_Id, scroll_y_px: f32) {
+    entry := ui_scroll_get_or_create(ui, id)
+    entry.scroll_y_px = clamp(scroll_y_px, 0, max(entry.content_h_px - entry.view_h_px, 0))
+}
+
+
 ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
     _ = ui_push_box(ui, UI_Box{
         id   = ui_id_from_string(ui, "", loc),

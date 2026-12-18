@@ -527,12 +527,23 @@ kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id) {
     thumb_y    := rect.y_px + pad_y + (track_h - thumb_h) * clamp(scroll_y / max_scroll, 0.0, 1.0)
     thumb_w    := max(4.0 * scale, 2.0)
 
+    sb_id  := ui_id_from_string(ui, fmt.tprintf("sb_%d", u64(scroll_id)))
+    sb_sig := ui_interact(ui, sb_id, { .Clickable, .Draggable, .Floating })
+    if sb_sig.dragging && track_h > thumb_h {
+        delta_scroll := sb_sig.drag_delta_px.y * (max_scroll / (track_h - thumb_h))
+        ui_scroll_set(ui, scroll_id, scroll_y + delta_scroll)
+        scroll_y = clamp(scroll_y + delta_scroll, 0, max_scroll)
+        thumb_y  = rect.y_px + pad_y + (track_h - thumb_h) * (scroll_y / max_scroll)
+    }
+
+    fill_color := t.lime_line if sb_sig.dragging else (t.ink2 if sb_sig.hovered else color_with_alpha(t.lit, 180))
+
     _ = ui_push_box(ui, UI_Box{
-        id            = ui_id_from_string(ui, fmt.tprintf("sb_%d", u64(scroll_id))),
+        id            = sb_id,
         flags         = { .Floating, .Draw_Background },
         floating_rect = { rect.x_px + rect.width_px - thumb_w - 3.0 * scale, thumb_y, thumb_w, thumb_h },
         style         = UI_Box_Style{
-            fill_color = color_with_alpha(t.lit, 180),
+            fill_color = fill_color,
             radii_px   = radii_all(2.0),
         },
     })

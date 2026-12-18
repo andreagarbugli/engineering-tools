@@ -3,6 +3,7 @@ package main
 import "core:c"
 import "core:math"
 import "core:mem"
+import "core:os"
 
 import kbts  "vendor:kb_text_shape"
 import stbtt "vendor:stb/truetype"
@@ -34,6 +35,11 @@ Font_Id :: enum u8 {
     Mono_400,
     Mono_500,
     Mono_600,
+}
+
+Font_Preset :: enum u8 {
+    IBM_Plex,
+    System_Segoe,
 }
 
 Text_Font :: struct {
@@ -94,8 +100,9 @@ Shaped_Run_Entry :: struct {
 text_font_table_mem:    []byte
 text_font_table_arena:  mem.Arena
 text_font_table_alloc:  mem.Allocator
-text_shape_memory:      []byte
-text_fonts:             [Font_Id]Text_Font
+text_shape_memory:       []byte
+text_shape_mem_per_font: int
+text_fonts:              [Font_Id]Text_Font
 text_atlas_packer:      Atlas_Packer
 text_glyph_cache:       [GLYPH_CACHE_CAPACITY]Glyph_Entry
 text_glyph_scratch:     [GLYPH_SCRATCH_MAX_PX * GLYPH_SCRATCH_MAX_PX]u8
@@ -103,30 +110,116 @@ text_run_cache:         [TEXT_RUN_CACHE_CAPACITY]Shaped_Run_Entry
 text_run_cache_count:   int
 text_run_glyph_pool:    [TEXT_RUN_GLYPH_POOL_CAPACITY]Shaped_Glyph
 text_run_glyph_used:    int
+text_font_blobs:        [Font_Id][]byte
+text_loaded_sys_mem:    [Font_Id][]byte
 
 text_init :: proc() {
     text_font_table_mem = make([]byte, TEXT_FONT_TABLE_ARENA_BYTES)
     mem.arena_init(&text_font_table_arena, text_font_table_mem)
     text_font_table_alloc = mem.arena_allocator(&text_font_table_arena)
 
-    text_shape_memory = make([]byte, len(Font_Id) * TEXT_SHAPE_MEM_PER_FONT_BYTE)
-    text_fonts        = {}
+    text_shape_mem_per_font = TEXT_SHAPE_MEM_PER_FONT_BYTE
+    text_shape_memory       = make([]byte, len(Font_Id) * text_shape_mem_per_font)
+    text_fonts              = {}
 
-    text_atlas_packer = Atlas_Packer{
-        width_px  = GLYPH_ATLAS_SIZE_PX,
-        height_px = GLYPH_ATLAS_SIZE_PX,
-    }
-    text_glyph_cache     = {}
+    text_reset_glyph_atlas()
     text_run_cache       = {}
     text_run_cache_count = 0
     text_run_glyph_used  = 0
+
+    text_set_preset(.IBM_Plex)
 }
 
 text_shutdown :: proc() {
+    for id in Font_Id {
+        if len(text_loaded_sys_mem[id]) > 0 {
+            delete(text_loaded_sys_mem[id])
+            text_loaded_sys_mem[id] = nil
+        }
+    }
     delete(text_shape_memory)
     delete(text_font_table_mem)
     text_shape_memory   = nil
     text_font_table_mem = nil
+}
+
+text_reset_glyph_atlas :: proc() {
+    text_atlas_packer = Atlas_Packer{
+        width_px  = GLYPH_ATLAS_SIZE_PX,
+        height_px = GLYPH_ATLAS_SIZE_PX,
+    }
+    text_glyph_cache = {}
+}
+
+text_begin_frame :: proc() {
+    if text_atlas_packer.next_y_px > (GLYPH_ATLAS_SIZE_PX * 7) / 8 {
+        text_reset_glyph_atlas()
+    }
+}
+
+text_set_preset :: proc(preset: Font_Preset) {
+    // Free any previously loaded system TTF buffers
+    for id in Font_Id {
+        if len(text_loaded_sys_mem[id]) > 0 {
+            delete(text_loaded_sys_mem[id])
+            text_loaded_sys_mem[id] = nil
+        }
+    }
+
+    // Default fallback to embedded IBM Plex
+    text_font_blobs = {
+        .Sans_400 = FONT_SANS_400_TTF,
+        .Sans_500 = FONT_SANS_500_TTF,
+        .Sans_600 = FONT_SANS_600_TTF,
+        .Mono_400 = FONT_MONO_400_TTF,
+        .Mono_500 = FONT_MONO_500_TTF,
+        .Mono_600 = FONT_MONO_600_TTF,
+    }
+
+    if preset == .System_Segoe {
+        sys_paths := [Font_Id]string{
+            .Sans_400 = `C:\Windows\Fonts\segoeui.ttf`,
+            .Sans_500 = `C:\Windows\Fonts\seguisb.ttf`, // Semibold
+            .Sans_600 = `C:\Windows\Fonts\segoeuib.ttf`,
+            .Mono_400 = `C:\Windows\Fonts\consola.ttf`,
+            .Mono_500 = `C:\Windows\Fonts\consola.ttf`,
+            .Mono_600 = `C:\Windows\Fonts\consolab.ttf`,
+        }
+        for id in Font_Id {
+            if bytes, err := os.read_entire_file_from_path(sys_paths[id], context.allocator); err == nil {
+                text_loaded_sys_mem[id] = bytes
+                text_font_blobs[id]     = bytes
+            }
+        }
+    }
+
+    // Resize font-table & shape-context arenas on preset switch:
+    // IBM Plex (Latin subset): 192 KB tables + 96 KB/font shape_ctx
+    // Segoe UI / Consolas (full Unicode OpenType): 4 MB tables + 512 KB/font shape_ctx
+    needed_table_bytes := 4 * 1024 * 1024 if preset == .System_Segoe else TEXT_FONT_TABLE_ARENA_BYTES
+    if len(text_font_table_mem) != needed_table_bytes {
+        delete(text_font_table_mem)
+        text_font_table_mem = make([]byte, needed_table_bytes)
+        mem.arena_init(&text_font_table_arena, text_font_table_mem)
+        text_font_table_alloc = mem.arena_allocator(&text_font_table_arena)
+    } else {
+        mem.arena_free_all(&text_font_table_arena)
+    }
+
+    needed_shape_per_font := 512 * 1024 if preset == .System_Segoe else TEXT_SHAPE_MEM_PER_FONT_BYTE
+    if text_shape_mem_per_font != needed_shape_per_font || len(text_shape_memory) != len(Font_Id) * needed_shape_per_font {
+        delete(text_shape_memory)
+        text_shape_mem_per_font = needed_shape_per_font
+        text_shape_memory       = make([]byte, len(Font_Id) * text_shape_mem_per_font)
+    } else {
+        mem.zero_slice(text_shape_memory)
+    }
+
+    text_fonts           = {}
+    text_run_cache       = {}
+    text_run_cache_count = 0
+    text_run_glyph_used  = 0
+    text_reset_glyph_atlas()
 }
 
 // Lazily initializes a font out of pre-allocated startup arenas (0 frame heap allocs, fast startup).
@@ -135,15 +228,7 @@ text_ensure_font :: proc(font_id: Font_Id) -> ^Text_Font {
     font := &text_fonts[font_id]
     if font.loaded do return font
 
-    blob: []byte
-    switch font_id {
-    case .Sans_400: blob = FONT_SANS_400_TTF
-    case .Sans_500: blob = FONT_SANS_500_TTF
-    case .Sans_600: blob = FONT_SANS_600_TTF
-    case .Mono_400: blob = FONT_MONO_400_TTF
-    case .Mono_500: blob = FONT_MONO_500_TTF
-    case .Mono_600: blob = FONT_MONO_600_TTF
-    }
+    blob := text_font_blobs[font_id]
 
     stb_ok := stbtt.InitFont(&font.stb, raw_data(blob), 0)
     assert(stb_ok != false)
@@ -160,8 +245,8 @@ text_ensure_font :: proc(font_id: Font_Id) -> ^Text_Font {
     )
     assert(kbts.FontIsValid(&font.kb) != false)
 
-    offset    := int(font_id) * TEXT_SHAPE_MEM_PER_FONT_BYTE
-    mem_slice := text_shape_memory[offset : offset + TEXT_SHAPE_MEM_PER_FONT_BYTE]
+    offset    := int(font_id) * text_shape_mem_per_font
+    mem_slice := text_shape_memory[offset : offset + text_shape_mem_per_font]
     font.shape_ctx = kbts.PlaceShapeContextFixedMemory(mem_slice)
     assert(font.shape_ctx != nil)
     _ = kbts.ShapePushFont(font.shape_ctx, &font.kb)
@@ -298,10 +383,12 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
                 upload_h_px := u16(glyph_height_px + 1)
                 assert(int(upload_w_px) <= GLYPH_SCRATCH_MAX_PX && int(upload_h_px) <= GLYPH_SCRATCH_MAX_PX)
 
-                atlas_x_px, atlas_y_px, packed_ok := atlas_packer_alloc(
-                    &text_atlas_packer, upload_w_px, upload_h_px,
-                )
-                assert(packed_ok, "glyph atlas full")
+                atlas_x_px, atlas_y_px, packed_ok := atlas_packer_alloc(&text_atlas_packer, upload_w_px, upload_h_px)
+                if !packed_ok {
+                    text_reset_glyph_atlas()
+                    atlas_x_px, atlas_y_px, packed_ok = atlas_packer_alloc(&text_atlas_packer, upload_w_px, upload_h_px)
+                    assert(packed_ok, "single glyph larger than entire atlas")
+                }
 
                 pitch := int(upload_w_px)
                 mem.zero(&text_glyph_scratch[0], pitch * int(upload_h_px))
