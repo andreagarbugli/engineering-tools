@@ -59,6 +59,10 @@ hex_rgba :: proc(rgb: u32, a: u8 = 255) -> Color_Rgba8_Packed {
     return color
 }
 
+color_with_alpha :: proc(c: Color_Rgba8_Packed, a: u8) -> Color_Rgba8_Packed {
+    return Color_Rgba8_Packed((u32(c) & 0x00FF_FFFF) | (u32(a) << 24))
+}
+
 radii_all   :: proc(r: f32) -> [4]f32 { return { r, r, r, r } }
 borders_all :: proc(b: f32) -> [4]f32 { return { b, b, b, b } }
 
@@ -116,6 +120,9 @@ build_demo_scene :: proc(app: ^App_State) {
             dock_select_workspace(&app.dock, app.dock.active_workspace)
             app.os.needs_redraw = true
         }
+        if kit_switch(k, "Compass###drop_mode", &app.compass_drop).clicked {
+            app.os.needs_redraw = true
+        }
         if kit_switch(k, "Flat###flat_sw", &app.flat_style).clicked {
             app.os.needs_redraw = true
         }
@@ -138,7 +145,8 @@ build_demo_scene :: proc(app: ^App_State) {
     // Reserve flow space for the dock area so the bottom status bar sits at the bottom edge.
     ui_spacer(ui)
 
-    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px) {
+    drop_mode := Dock_Drop_Mode.Compass if app.compass_drop else Dock_Drop_Mode.Hybrid
+    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, drop_mode) {
         app.os.needs_redraw = true
     }
 

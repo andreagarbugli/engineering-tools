@@ -340,16 +340,22 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
                     tab_frame_style.border_color = t.lime_line if is_focused else t.dim
                 }
 
+                // Cache last-frame physical rect of this tab slot for tab-strip reorder hit-testing.
+                tab_row_id_str := fmt.tprintf("tab_row_%d_%d_%s", group_idx, ti, view_id)
+                if tr, ok := ui_last_rect(k.ui, ui_id_from_string(k.ui, tab_row_id_str)); ok {
+                    group.tab_rects[ti] = tr
+                }
+
                 // Outer tab frame holds sibling label + close button so click rects never overlap.
                 if ui_row(k.ui, {
-                    id          = fmt.tprintf("tab_row_%d_%d_%s", group_idx, ti, view_id),
+                    id          = tab_row_id_str,
                     height      = ui_px(30),
                     pad_px      = { 2, 0 },
                     gap_px      = 2,
                     cross_align = .Center,
                     style       = tab_frame_style,
                 }) {
-                    tab_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
+                    tab_flags := UI_Box_Flags{ .Clickable, .Draggable, .Draw_Text }
                     tab_id    := ui_id_from_string(k.ui, fmt.tprintf("%s###tab_%d_%d_%s", title, group_idx, ti, view_id))
                     tab_sig   := ui_interact(k.ui, tab_id, tab_flags)
                     if tab_sig.pressed {
@@ -357,6 +363,23 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
                         tree.focused_group = group_idx
                         changed            = true
                     }
+                    if tab_sig.dragging && !dock.drag.active {
+                        threshold_px := 6.0 * k.ui.dpi_scale
+                        dx           := tab_sig.drag_total_px.x
+                        dy           := tab_sig.drag_total_px.y
+                        if dx * dx + dy * dy >= threshold_px * threshold_px {
+                            dock.drag = Dock_Drag_State{
+                                active    = true,
+                                src_group = group_idx,
+                                src_tab   = ti,
+                                view_id   = view_id,
+                            }
+                            changed = true
+                        }
+                    }
+
+                    is_being_dragged := dock.drag.active && dock.drag.src_group == group_idx && dock.drag.src_tab == ti
+                    tab_text_color   := t.faint if is_being_dragged else (t.ink if (is_active || tab_sig.hovered) else t.dim)
 
                     _ = ui_push_box(k.ui, UI_Box{
                         id     = tab_id,
@@ -367,7 +390,7 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
                             font_id       = .Sans_500 if is_active else .Sans_400,
                             font_size_px  = 12.5,
                             text_centered = true,
-                            text_color    = t.ink if (is_active || tab_sig.hovered) else t.dim,
+                            text_color    = tab_text_color,
                         },
                         text   = title,
                     })
@@ -470,9 +493,79 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
     return changed
 }
 
+// Draws one raised outer-edge pill or compass button with a crisp mini-layout vector glyph inside.
+@(private = "file")
+kit_draw_drop_button :: proc(
+    ui:     ^UI_State,
+    t:      ^UI_Theme,
+    rect:   UI_Rect,
+    zone:   Dock_Drop_Zone,
+    active: bool,
+    scale:  f32,
+) {
+    bg     := t.sel2 if active else t.raised
+    border := t.lime_line if active else t.raised_lit
+    accent := t.lime_line if active else t.dim
+
+    _ = ui_push_box(ui, UI_Box{
+        id            = ui_id_from_string(ui, fmt.tprintf("dock_drop_btn_%d", int(zone))),
+        flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow },
+        floating_rect = rect,
+        style         = UI_Box_Style{
+            fill_color       = bg,
+            border_color     = border,
+            borders_px       = borders_all(max(1.5 * scale, 1.0) if active else 1.0),
+            radii_px         = radii_all(5),
+            shadow_color     = t.pop_shadow,
+            shadow_offset_px = { 0, 4 },
+            shadow_blur_px   = 12,
+        },
+    })
+
+    // Crisp inner indicator bar showing which half/edge/center this target docks into.
+    pad := 6.0 * scale
+    in_r := UI_Rect{
+        rect.x_px + pad,
+        rect.y_px + pad,
+        max(rect.width_px - pad * 2, 2),
+        max(rect.height_px - pad * 2, 2),
+    }
+    glyph := in_r
+    #partial switch zone {
+    case .Left, .Outer_Left:
+        glyph = { in_r.x_px, in_r.y_px, max(in_r.width_px * 0.45, 3 * scale), in_r.height_px }
+    case .Right, .Outer_Right:
+        w := max(in_r.width_px * 0.45, 3 * scale)
+        glyph = { in_r.x_px + in_r.width_px - w, in_r.y_px, w, in_r.height_px }
+    case .Top, .Outer_Top:
+        glyph = { in_r.x_px, in_r.y_px, in_r.width_px, max(in_r.height_px * 0.45, 3 * scale) }
+    case .Bottom, .Outer_Bottom:
+        h := max(in_r.height_px * 0.45, 3 * scale)
+        glyph = { in_r.x_px, in_r.y_px + in_r.height_px - h, in_r.width_px, h }
+    case .Center:
+        glyph = in_r
+    }
+
+    _ = ui_push_box(ui, UI_Box{
+        id            = ui_id_from_string(ui, fmt.tprintf("dock_drop_ico_%d", int(zone))),
+        flags         = { .Floating, .Draw_Background },
+        floating_rect = glyph,
+        style         = UI_Box_Style{
+            fill_color = accent,
+            radii_px   = radii_all(1.5),
+        },
+    })
+}
+
 // Solves the headless Dock_Tree into `bounds`, handles 0-lag splitter dragging, renders all visible
-// groups, and draws hovered/active splitter highlight bars on top.
-kit_dock_workspace :: proc(k: UI_Kit, dock: ^Dock_State, bounds: UI_Rect, gap_phys_px: f32) -> (changed: bool) {
+// groups, and handles animated tab drag-and-drop (`.Hybrid` or `.Compass` drop-target UI).
+kit_dock_workspace :: proc(
+    k:           UI_Kit,
+    dock:        ^Dock_State,
+    bounds:      UI_Rect,
+    gap_phys_px: f32,
+    drop_mode:   Dock_Drop_Mode = .Hybrid,
+) -> (changed: bool) {
     t     := k.theme
     ui    := k.ui
     tree  := &dock.active_tree
@@ -485,17 +578,19 @@ kit_dock_workspace :: proc(k: UI_Kit, dock: ^Dock_State, bounds: UI_Rect, gap_ph
     splitter_moved := false
     min_pane_px    := 120.0 * scale
 
-    for si in 0 ..< tree.splitter_count {
-        sp    := tree.splitters[si]
-        sp_id := ui_id_from_string(ui, fmt.tprintf("dock_sp_%d_%d", sp.split_node, sp.left_child_pos))
-        sig   := ui_interact(ui, sp_id, { .Clickable, .Draggable, .Floating })
-        splitter_sigs[si] = sig
+    if !dock.drag.active {
+        for si in 0 ..< tree.splitter_count {
+            sp    := tree.splitters[si]
+            sp_id := ui_id_from_string(ui, fmt.tprintf("dock_sp_%d_%d", sp.split_node, sp.left_child_pos))
+            sig   := ui_interact(ui, sp_id, { .Clickable, .Draggable, .Floating })
+            splitter_sigs[si] = sig
 
-        if sig.dragging {
-            cursor_axis := ui.input.mouse_pos_px.x if sp.axis == .Row else ui.input.mouse_pos_px.y
-            if dock_resize_splitter_to_cursor(tree, si, cursor_axis, gap_phys_px, min_pane_px) {
-                splitter_moved = true
-                changed        = true
+            if sig.dragging {
+                cursor_axis := ui.input.mouse_pos_px.x if sp.axis == .Row else ui.input.mouse_pos_px.y
+                if dock_resize_splitter_to_cursor(tree, si, cursor_axis, gap_phys_px, min_pane_px) {
+                    splitter_moved = true
+                    changed        = true
+                }
             }
         }
     }
@@ -542,7 +637,7 @@ kit_dock_workspace :: proc(k: UI_Kit, dock: ^Dock_State, bounds: UI_Rect, gap_ph
             floating_rect = hit_rect,
         })
 
-        if sig.hovered || sig.dragging {
+        if !dock.drag.active && (sig.hovered || sig.dragging) {
             bar_rect := sp.rect
             if sp.axis == .Row {
                 bar_rect.x_px     += (bar_rect.width_px - bar_px) * 0.5
@@ -561,6 +656,143 @@ kit_dock_workspace :: proc(k: UI_Kit, dock: ^Dock_State, bounds: UI_Rect, gap_ph
                     radii_px   = radii_all(1.0),
                 },
             })
+        }
+    }
+
+    // 4. Active tab drag-and-drop: animated preview + outer pills / compass + ghost + release commit.
+    if dock.drag.active {
+        src_valid := dock.drag.src_group >= 0 && int(dock.drag.src_group) < DOCK_NODE_CAPACITY &&
+            tree.nodes[dock.drag.src_group].kind == .Group &&
+            dock.drag.src_tab >= 0 && dock.drag.src_tab < tree.nodes[dock.drag.src_group].tab_count
+
+        if !src_valid {
+            dock.drag = {}
+        } else {
+            src_tab_count := tree.nodes[dock.drag.src_group].tab_count
+            target        := dock_hit_test_drop(
+                tree, bounds, ui.input.mouse_pos_px,
+                dock.drag.src_group, dock.drag.src_tab, src_tab_count,
+                drop_mode, gap_phys_px, scale,
+            )
+
+            if input_consume_key_press(ui.events, .Escape) {
+                dock.drag = {}
+                changed   = true
+            } else if .Left not_in ui.input.mouse_down {
+                if target.zone != .None {
+                    _ = dock_place(
+                        tree, dock.drag.src_group, dock.drag.src_tab,
+                        target.target_group, target.zone, target.insert_index,
+                    )
+                }
+                dock.drag = {}
+                changed   = true
+            } else {
+                // Smoothly animate area drop preview rect & opacity (idle-safe via ui_anim_*).
+                is_area_zone := target.zone != .None && target.zone != .Tab_Insert
+                if is_area_zone {
+                    if !dock.drag.preview_inited {
+                        dock.drag.preview_rect   = target.preview_rect
+                        dock.drag.preview_inited = true
+                    } else {
+                        _ = ui_anim_rect(ui, &dock.drag.preview_rect, target.preview_rect, 26.0)
+                    }
+                    _ = ui_anim_f32(ui, &dock.drag.preview_alpha, 1.0, 24.0, 0.01)
+                } else {
+                    _ = ui_anim_f32(ui, &dock.drag.preview_alpha, 0.0, 28.0, 0.01)
+                    if dock.drag.preview_alpha <= 0.02 {
+                        dock.drag.preview_inited = false
+                    }
+                }
+                dock.drag.last_zone = target.zone
+
+                // A. Translucent animated area preview rect
+                if dock.drag.preview_alpha > 0.02 && dock.drag.preview_rect.width_px > 0 && dock.drag.preview_rect.height_px > 0 {
+                    a := clamp(dock.drag.preview_alpha, 0.0, 1.0)
+                    _ = ui_push_box(ui, UI_Box{
+                        id            = ui_id_from_string(ui, "dock_drop_preview"),
+                        flags         = { .Floating, .Draw_Background, .Draw_Border },
+                        floating_rect = dock.drag.preview_rect,
+                        style         = UI_Box_Style{
+                            fill_color   = color_with_alpha(t.lime_line, u8(48.0 * a)),
+                            border_color = color_with_alpha(t.lime_line, u8(255.0 * a)),
+                            borders_px   = borders_all(max(2.0 * scale, 1.0)),
+                            radii_px     = radii_all(t.radius_panel_px),
+                        },
+                    })
+                }
+
+                // B. Crisp vertical insertion bar when hovering any tab strip (`.Tab_Insert`)
+                if target.zone == .Tab_Insert {
+                    _ = ui_push_box(ui, UI_Box{
+                        id            = ui_id_from_string(ui, "dock_tab_insert_bar"),
+                        flags         = { .Floating, .Draw_Background },
+                        floating_rect = target.preview_rect,
+                        style         = UI_Box_Style{
+                            fill_color = t.lime_line,
+                            radii_px   = radii_all(1.5),
+                        },
+                    })
+                }
+
+                // C. 4 centered outer-workspace edge pills (shown in BOTH `.Hybrid` & `.Compass` modes)
+                can_outer := tree.maximized_group < 0 && (dock_group_count(tree) > 1 || src_tab_count > 1)
+                if can_outer {
+                    outer_zones := [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
+                    for oz in outer_zones {
+                        pill := dock_outer_pill_rect(bounds, oz, scale)
+                        kit_draw_drop_button(ui, t, pill, oz, target.zone == oz, scale)
+                    }
+                }
+
+                // D. 5-button Docking Compass inside the hovered pane (`.Compass` mode only)
+                if drop_mode == .Compass && target.hovered_group >= 0 {
+                    hg := target.hovered_group
+                    if !(hg == dock.drag.src_group && src_tab_count <= 1) {
+                        hr            := tree.nodes[hg].rect
+                        compass_zones := [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
+                        for cz in compass_zones {
+                            if cz == .Center && hg == dock.drag.src_group do continue
+                            btn := dock_compass_button_rect(hr, cz, scale)
+                            kit_draw_drop_button(ui, t, btn, cz, target.zone == cz && target.target_group == hg, scale)
+                        }
+                    }
+                }
+
+                // E. Floating raised tab ghost pill tracking the cursor
+                info          := dock_find_view(dock, dock.drag.view_id)
+                ghost_title   := info.title if info != nil else dock.drag.view_id
+                ghost_font_px := f32(12.5)
+                text_sz_px    := text_measure(ghost_font_px * scale, ghost_title, .Sans_500)
+                ghost_w_px    := text_sz_px.x + 24.0 * scale
+                ghost_h_px    := 28.0 * scale
+                ghost_rect    := UI_Rect{
+                    x_px      = ui.input.mouse_pos_px.x + 12.0 * scale,
+                    y_px      = ui.input.mouse_pos_px.y - ghost_h_px * 0.5,
+                    width_px  = ghost_w_px,
+                    height_px = ghost_h_px,
+                }
+
+                _ = ui_push_box(ui, UI_Box{
+                    id            = ui_id_from_string(ui, "dock_drag_ghost"),
+                    flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text },
+                    floating_rect = ghost_rect,
+                    style         = UI_Box_Style{
+                        fill_color       = t.raised,
+                        border_color     = t.lime_line if target.zone != .None else t.raised_lit,
+                        borders_px       = borders_all(1),
+                        radii_px         = radii_all(6),
+                        shadow_color     = t.pop_shadow,
+                        shadow_offset_px = { 0, 6 },
+                        shadow_blur_px   = 18,
+                        font_id          = .Sans_500,
+                        font_size_px     = ghost_font_px,
+                        text_centered    = true,
+                        text_color       = t.ink,
+                    },
+                    text          = ghost_title,
+                })
+            }
         }
     }
 

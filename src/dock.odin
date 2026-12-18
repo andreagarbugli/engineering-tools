@@ -44,6 +44,7 @@ Dock_Node :: struct {
 
     // Group fields (kind == .Group)
     tabs:        [DOCK_TABS_PER_GROUP_MAX]string,
+    tab_rects:   [DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Physical px, filled during UI draw for tab reorder
     tab_count:   int,
     active_tab:  int,
 
@@ -79,6 +80,46 @@ Dock_Workspace :: struct {
     tree: Dock_Tree,
 }
 
+Dock_Drop_Mode :: enum u8 {
+    Hybrid,  // Clamped body-edge bands + centered outer-edge pills + tab-strip reorder
+    Compass, // 5-button center compass per pane + centered outer-edge pills + tab-strip reorder
+}
+
+Dock_Drop_Zone :: enum u8 {
+    None,
+    Tab_Insert,
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Outer_Left,
+    Outer_Right,
+    Outer_Top,
+    Outer_Bottom,
+}
+
+Dock_Drop_Target :: struct {
+    zone:          Dock_Drop_Zone,
+    target_group:  i32,     // -1 for .None or .Outer_*
+    hovered_group: i32,     // Group currently under cursor (used to anchor .Compass overlay)
+    insert_index:  int,     // Slot index for .Tab_Insert
+    preview_rect:  UI_Rect, // Physical px overlay rect (or 3 px bar for .Tab_Insert)
+}
+
+Dock_Drag_State :: struct {
+    active:          bool,
+    src_group:       i32,
+    src_tab:         int,
+    view_id:         string,
+
+    // Smooth idle-safe animation state for the drop preview rect & fade
+    preview_rect:    UI_Rect,
+    preview_alpha:   f32,
+    preview_inited:  bool,
+    last_zone:       Dock_Drop_Zone,
+}
+
 Dock_State :: struct {
     views:            [DOCK_VIEW_CATALOG_MAX]Dock_View_Info,
     view_count:       int,
@@ -88,6 +129,7 @@ Dock_State :: struct {
 
     active_workspace: int,
     active_tree:      Dock_Tree,
+    drag:             Dock_Drag_State,
 
     // Startup arena for strings cloned out of parsed JSON (freed once on shutdown)
     string_mem:       []byte,
@@ -135,6 +177,7 @@ dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     assert(workspace_index >= 0 && workspace_index < dock.template_count)
     dock.active_workspace = workspace_index
     dock.active_tree      = dock.templates[workspace_index].tree
+    dock.drag             = {}
 }
 
 @(require_results)
@@ -715,4 +758,539 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
     if tree.focused_group < 0 || tree.nodes[tree.focused_group].kind != .Group do return false
     if tree.maximized_group >= 0 && tree.nodes[tree.maximized_group].kind != .Group do return false
     return true
+}
+
+// =================================================================================================
+// Tab Drag-and-Drop: Hit-Testing (`dock_hit_test_drop`) & Placement (`dock_place`)
+// =================================================================================================
+
+@(private = "file")
+dock_free_slot_count :: proc(tree: ^Dock_Tree) -> int {
+    free_count := 0
+    for n in tree.nodes {
+        if n.kind == .None do free_count += 1
+    }
+    return free_count
+}
+
+@(private = "file")
+dock_node_depth :: proc(tree: ^Dock_Tree, idx: i32) -> int {
+    depth := 0
+    cur   := idx
+    for _ in 0 ..< DOCK_NODE_CAPACITY {
+        if cur < 0 || int(cur) >= DOCK_NODE_CAPACITY do break
+        parent := tree.nodes[cur].parent
+        if parent < 0 do break
+        depth += 1
+        cur = parent
+    }
+    return depth
+}
+
+@(private = "file")
+dock_tree_max_depth :: proc(tree: ^Dock_Tree) -> int {
+    if tree.root < 0 do return 0
+    Visit :: struct {
+        idx:   i32,
+        depth: int,
+    }
+    stack: [DOCK_NODE_CAPACITY]Visit
+    stack_count := 1
+    stack[0] = Visit{ idx = tree.root, depth = 0 }
+    max_depth := 0
+
+    for stack_count > 0 {
+        stack_count -= 1
+        v := stack[stack_count]
+        if v.depth > max_depth do max_depth = v.depth
+        n := &tree.nodes[v.idx]
+        if n.kind == .Split {
+            for ci in 0 ..< n.child_count {
+                assert(stack_count < DOCK_NODE_CAPACITY)
+                stack[stack_count] = Visit{ idx = n.children[ci], depth = v.depth + 1 }
+                stack_count += 1
+            }
+        }
+    }
+    return max_depth
+}
+
+@(private = "file")
+dock_detach_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> string {
+    group   := &tree.nodes[group_idx]
+    view_id := group.tabs[tab_idx]
+    for ti := tab_idx; ti < group.tab_count - 1; ti += 1 {
+        group.tabs[ti] = group.tabs[ti + 1]
+    }
+    group.tab_count -= 1
+    group.tabs[group.tab_count] = ""
+    if group.tab_count > 0 {
+        if tab_idx < group.active_tab {
+            group.active_tab -= 1
+        }
+        group.active_tab = clamp(group.active_tab, 0, group.tab_count - 1)
+    } else {
+        group.active_tab = 0
+    }
+    return view_id
+}
+
+// Single source of truth for the 4 centered outer-workspace dock pills.
+@(require_results)
+dock_outer_pill_rect :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
+    long_px  := 60.0 * scale
+    short_px := 22.0 * scale
+    inset_px := 4.0 * scale
+    #partial switch zone {
+    case .Outer_Left:
+        return { bounds.x_px + inset_px, bounds.y_px + (bounds.height_px - long_px) * 0.5, short_px, long_px }
+    case .Outer_Right:
+        return { bounds.x_px + bounds.width_px - short_px - inset_px, bounds.y_px + (bounds.height_px - long_px) * 0.5, short_px, long_px }
+    case .Outer_Top:
+        return { bounds.x_px + (bounds.width_px - long_px) * 0.5, bounds.y_px + inset_px, long_px, short_px }
+    case .Outer_Bottom:
+        return { bounds.x_px + (bounds.width_px - long_px) * 0.5, bounds.y_px + bounds.height_px - short_px - inset_px, long_px, short_px }
+    }
+    return {}
+}
+
+// Single source of truth for the 5-button Docking Compass centered inside a pane's body.
+@(require_results)
+dock_compass_button_rect :: proc(group_rect: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
+    strip_h := 30.0 * scale
+    body_h  := max(group_rect.height_px - strip_h, 0)
+    cx      := group_rect.x_px + group_rect.width_px * 0.5
+    cy      := group_rect.y_px + strip_h + body_h * 0.5
+    btn     := 28.0 * scale
+    step    := 32.0 * scale
+
+    #partial switch zone {
+    case .Center: return { cx - btn * 0.5,        cy - btn * 0.5,        btn, btn }
+    case .Left:   return { cx - btn * 0.5 - step, cy - btn * 0.5,        btn, btn }
+    case .Right:  return { cx - btn * 0.5 + step, cy - btn * 0.5,        btn, btn }
+    case .Top:    return { cx - btn * 0.5,        cy - btn * 0.5 - step, btn, btn }
+    case .Bottom: return { cx - btn * 0.5,        cy - btn * 0.5 + step, btn, btn }
+    }
+    return {}
+}
+
+@(private = "file")
+dock_zone_preview_rect :: proc(bounds: UI_Rect, r: UI_Rect, zone: Dock_Drop_Zone) -> UI_Rect {
+    #partial switch zone {
+    case .Center:       return r
+    case .Left:         return { r.x_px, r.y_px, r.width_px * 0.5, r.height_px }
+    case .Right:        return { r.x_px + r.width_px * 0.5, r.y_px, r.width_px * 0.5, r.height_px }
+    case .Top:          return { r.x_px, r.y_px, r.width_px, r.height_px * 0.5 }
+    case .Bottom:       return { r.x_px, r.y_px + r.height_px * 0.5, r.width_px, r.height_px * 0.5 }
+    case .Outer_Left:   return { bounds.x_px, bounds.y_px, bounds.width_px * 0.25, bounds.height_px }
+    case .Outer_Right:  return { bounds.x_px + bounds.width_px * 0.75, bounds.y_px, bounds.width_px * 0.25, bounds.height_px }
+    case .Outer_Top:    return { bounds.x_px, bounds.y_px, bounds.width_px, bounds.height_px * 0.25 }
+    case .Outer_Bottom: return { bounds.x_px, bounds.y_px + bounds.height_px * 0.75, bounds.width_px, bounds.height_px * 0.25 }
+    }
+    return {}
+}
+
+// Finds the group under `cursor_px`, snapping cleanly across `gap_tol_px` splitter gaps so the
+// drop preview never flickers when crossing between adjacent panes.
+@(require_results)
+dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32) -> i32 {
+    for i in 0 ..< DOCK_NODE_CAPACITY {
+        g := &tree.nodes[i]
+        if g.kind != .Group || g.rect.width_px <= 0 || g.rect.height_px <= 0 do continue
+        if ui_rect_contains(g.rect, cursor_px) do return i32(i)
+    }
+
+    best_idx: i32 = -1
+    best_dist_sq: f32 = 1e30
+    for i in 0 ..< DOCK_NODE_CAPACITY {
+        g := &tree.nodes[i]
+        if g.kind != .Group || g.rect.width_px <= 0 || g.rect.height_px <= 0 do continue
+        expanded := UI_Rect{
+            g.rect.x_px - gap_tol_px,
+            g.rect.y_px - gap_tol_px,
+            g.rect.width_px + gap_tol_px * 2,
+            g.rect.height_px + gap_tol_px * 2,
+        }
+        if !ui_rect_contains(expanded, cursor_px) do continue
+
+        cx := clamp(cursor_px.x, g.rect.x_px, g.rect.x_px + g.rect.width_px)
+        cy := clamp(cursor_px.y, g.rect.y_px, g.rect.y_px + g.rect.height_px)
+        dx := cursor_px.x - cx
+        dy := cursor_px.y - cy
+        d2 := dx * dx + dy * dy
+        if d2 < best_dist_sq {
+            best_dist_sq = d2
+            best_idx     = i32(i)
+        }
+    }
+    return best_idx
+}
+
+// Determines which drop zone `cursor_px` is over in either `.Hybrid` or `.Compass` mode, plus the
+// hovered group, exact tab-strip `insert_index`, and physical-pixel preview rect.
+@(require_results)
+dock_hit_test_drop :: proc(
+    tree:          ^Dock_Tree,
+    bounds:        UI_Rect,
+    cursor_px:     [2]f32,
+    src_group:     i32,
+    src_tab:       int,
+    src_tab_count: int,
+    mode:          Dock_Drop_Mode,
+    gap_phys_px:   f32,
+    scale:         f32,
+) -> Dock_Drop_Target {
+    assert(tree != nil)
+    if !ui_rect_contains(bounds, cursor_px) do return { target_group = -1, hovered_group = -1 }
+
+    hovered_group := dock_find_group_at(tree, cursor_px, gap_phys_px * 0.75)
+
+    // 1. Explicit centered outer-workspace edge pills (never hijack left-aligned top-row tabs!).
+    can_outer := tree.maximized_group < 0 && (dock_group_count(tree) > 1 || src_tab_count > 1)
+    if can_outer && bounds.width_px > 0 && bounds.height_px > 0 {
+        outer_zones := [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
+        for oz in outer_zones {
+            pill := dock_outer_pill_rect(bounds, oz, scale)
+            if ui_rect_contains(pill, cursor_px) {
+                return Dock_Drop_Target{
+                    zone          = oz,
+                    target_group  = -1,
+                    hovered_group = hovered_group,
+                    preview_rect  = dock_zone_preview_rect(bounds, {}, oz),
+                }
+            }
+        }
+    }
+
+    if hovered_group < 0 do return { target_group = -1, hovered_group = -1 }
+    g := &tree.nodes[hovered_group]
+    r := g.rect
+
+    // 2. Tab strip hit-test (same-pane reorder AND cross-pane exact-slot insert, in BOTH modes).
+    strip_h := 30.0 * scale
+    if cursor_px.y < r.y_px + strip_h {
+        insert_idx := g.tab_count
+        for ti in 0 ..< g.tab_count {
+            tr := g.tab_rects[ti]
+            if tr.width_px <= 0 do continue
+            mid_x := tr.x_px + tr.width_px * 0.5
+            if cursor_px.x < mid_x {
+                insert_idx = ti
+                break
+            }
+        }
+
+        // Dropping a tab right back into its own current slot is a no-op.
+        if hovered_group == src_group && (insert_idx == src_tab || insert_idx == src_tab + 1) {
+            return { target_group = -1, hovered_group = hovered_group }
+        }
+
+        bar_x := r.x_px + 6.0 * scale
+        if insert_idx < g.tab_count && g.tab_rects[insert_idx].width_px > 0 {
+            bar_x = g.tab_rects[insert_idx].x_px
+        } else if g.tab_count > 0 && g.tab_rects[g.tab_count - 1].width_px > 0 {
+            last := g.tab_rects[g.tab_count - 1]
+            bar_x = last.x_px + last.width_px
+        }
+
+        bar_w := max(3.0 * scale, 2.0)
+        return Dock_Drop_Target{
+            zone          = .Tab_Insert,
+            target_group  = hovered_group,
+            hovered_group = hovered_group,
+            insert_index  = insert_idx,
+            preview_rect  = { bar_x - bar_w * 0.5, r.y_px + 4.0 * scale, bar_w, strip_h - 8.0 * scale },
+        }
+    }
+
+    // Cannot split or join a single-tab group onto itself.
+    if hovered_group == src_group && src_tab_count <= 1 {
+        return { target_group = -1, hovered_group = hovered_group }
+    }
+
+    // 3. Pane body drop zones: `.Compass` explicit buttons vs `.Hybrid` clamped bands.
+    if mode == .Compass {
+        compass_zones := [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
+        for cz in compass_zones {
+            if cz == .Center && hovered_group == src_group do continue
+            btn := dock_compass_button_rect(r, cz, scale)
+            if ui_rect_contains(btn, cursor_px) {
+                return Dock_Drop_Target{
+                    zone          = cz,
+                    target_group  = hovered_group,
+                    hovered_group = hovered_group,
+                    preview_rect  = dock_zone_preview_rect(bounds, r, cz),
+                }
+            }
+        }
+        return { target_group = -1, hovered_group = hovered_group }
+    }
+
+    // `.Hybrid` mode: measure strictly inside the body rect (below tab strip) with clamped pixel bands
+    // so wide/short or tall/narrow panes never distort the 4 edge strips.
+    body_y := r.y_px + strip_h
+    body_h := max(r.height_px - strip_h, 1.0)
+    body_w := max(r.width_px, 1.0)
+
+    band_x := clamp(body_w * 0.28, 28.0 * scale, 110.0 * scale)
+    band_y := clamp(body_h * 0.28, 28.0 * scale, 110.0 * scale)
+
+    dl   := (cursor_px.x - r.x_px) / band_x
+    dr   := (r.x_px + body_w - cursor_px.x) / band_x
+    dt   := (cursor_px.y - body_y) / band_y
+    db   := (body_y + body_h - cursor_px.y) / band_y
+    best := min(min(dl, dr), min(dt, db))
+
+    if best < 1.0 {
+        zone: Dock_Drop_Zone
+        if best == dl      do zone = .Left
+        else if best == dr do zone = .Right
+        else if best == dt do zone = .Top
+        else               do zone = .Bottom
+
+        return Dock_Drop_Target{
+            zone          = zone,
+            target_group  = hovered_group,
+            hovered_group = hovered_group,
+            preview_rect  = dock_zone_preview_rect(bounds, r, zone),
+        }
+    }
+
+    if hovered_group == src_group {
+        return { target_group = -1, hovered_group = hovered_group }
+    }
+    return Dock_Drop_Target{
+        zone          = .Center,
+        target_group  = hovered_group,
+        hovered_group = hovered_group,
+        preview_rect  = r,
+    }
+}
+
+// Moves tab `(src_group, src_tab)` into `dst_group` (including exact-slot `.Tab_Insert` reorder)
+// or splits/wraps according to `zone`, then prunes/tidies and asserts all tree invariants.
+@(require_results)
+dock_place :: proc(
+    tree:         ^Dock_Tree,
+    src_group:    i32,
+    src_tab:      int,
+    dst_group:    i32,
+    zone:         Dock_Drop_Zone,
+    insert_index: int = -1,
+) -> bool {
+    assert(tree != nil)
+    if zone == .None do return false
+    if src_group < 0 || int(src_group) >= DOCK_NODE_CAPACITY do return false
+    src := &tree.nodes[src_group]
+    if src.kind != .Group || src_tab < 0 || src_tab >= src.tab_count do return false
+
+    switch zone {
+    case .None:
+        return false
+
+    case .Tab_Insert:
+        if dst_group < 0 || int(dst_group) >= DOCK_NODE_CAPACITY do return false
+        dst := &tree.nodes[dst_group]
+        if dst.kind != .Group do return false
+
+        if src_group == dst_group {
+            // Same-pane tab reorder
+            target_idx := insert_index if insert_index >= 0 else src.tab_count
+            if target_idx > src_tab do target_idx -= 1
+            target_idx = clamp(target_idx, 0, src.tab_count - 1)
+            if target_idx == src_tab do return false
+
+            view_id := dock_detach_tab(tree, src_group, src_tab)
+            for ti := src.tab_count; ti > target_idx; ti -= 1 {
+                src.tabs[ti] = src.tabs[ti - 1]
+            }
+            src.tabs[target_idx] = view_id
+            src.tab_count       += 1
+            src.active_tab       = target_idx
+            tree.focused_group   = src_group
+            assert(dock_validate(tree), "dock invariant violated after tab reorder")
+            return true
+        }
+
+        // Cross-pane exact-slot insert
+        if dst.tab_count >= DOCK_TABS_PER_GROUP_MAX do return false
+        target_idx := clamp(insert_index if insert_index >= 0 else dst.tab_count, 0, dst.tab_count)
+        view_id    := dock_detach_tab(tree, src_group, src_tab)
+        for ti := dst.tab_count; ti > target_idx; ti -= 1 {
+            dst.tabs[ti] = dst.tabs[ti - 1]
+        }
+        dst.tabs[target_idx] = view_id
+        dst.tab_count       += 1
+        dst.active_tab       = target_idx
+        tree.focused_group   = dst_group
+
+        dock_prune_and_tidy(tree)
+        assert(dock_validate(tree), "dock invariant violated after .Tab_Insert dock_place")
+        return true
+
+    case .Center:
+        if dst_group < 0 || int(dst_group) >= DOCK_NODE_CAPACITY || dst_group == src_group do return false
+        dst := &tree.nodes[dst_group]
+        if dst.kind != .Group || dst.tab_count >= DOCK_TABS_PER_GROUP_MAX do return false
+
+        view_id := dock_detach_tab(tree, src_group, src_tab)
+        dst.tabs[dst.tab_count] = view_id
+        dst.active_tab          = dst.tab_count
+        dst.tab_count          += 1
+        tree.focused_group      = dst_group
+
+        dock_prune_and_tidy(tree)
+        assert(dock_validate(tree), "dock invariant violated after .Center dock_place")
+        return true
+
+    case .Left, .Right, .Top, .Bottom:
+        if dst_group < 0 || int(dst_group) >= DOCK_NODE_CAPACITY do return false
+        dst := &tree.nodes[dst_group]
+        if dst.kind != .Group do return false
+        if src_group == dst_group && src.tab_count <= 1 do return false
+
+        axis       := Dock_Axis.Row if (zone == .Left || zone == .Right) else Dock_Axis.Col
+        before     := zone == .Left || zone == .Top
+        dst_parent := dst.parent
+
+        // Fast path: if dst's parent already splits along `axis`, splice sibling directly (no depth increase).
+        can_splice_parent := dst_parent >= 0 &&
+            tree.nodes[dst_parent].kind == .Split &&
+            tree.nodes[dst_parent].axis == axis &&
+            tree.nodes[dst_parent].child_count < DOCK_CHILDREN_MAX
+
+        if can_splice_parent {
+            if dock_free_slot_count(tree) < 1 do return false
+            view_id   := dock_detach_tab(tree, src_group, src_tab)
+            half_w    := max(dst.weight * 0.5, 0.01)
+            dst.weight = half_w
+
+            new_group := dock_alloc_node(tree, Dock_Node{
+                kind      = .Group,
+                parent    = dst_parent,
+                weight    = half_w,
+                tab_count = 1,
+                tabs      = { 0 = view_id },
+            })
+
+            parent := &tree.nodes[dst_parent]
+            pos    := -1
+            for ci in 0 ..< parent.child_count {
+                if parent.children[ci] == dst_group {
+                    pos = ci
+                    break
+                }
+            }
+            assert(pos >= 0)
+            insert_pos := pos if before else pos + 1
+            for ci := parent.child_count; ci > insert_pos; ci -= 1 {
+                parent.children[ci] = parent.children[ci - 1]
+            }
+            parent.children[insert_pos] = new_group
+            parent.child_count         += 1
+
+            tree.focused_group   = new_group
+            tree.maximized_group = -1
+            dock_prune_and_tidy(tree)
+            assert(dock_validate(tree), "dock invariant violated after same-axis split dock_place")
+            return true
+        }
+
+        // General path: wrap `dst_group` in a new `.Split` node.
+        if dock_free_slot_count(tree) < 2 do return false
+        if dock_node_depth(tree, dst_group) >= DOCK_DEPTH_MAX do return false
+
+        view_id    := dock_detach_tab(tree, src_group, src_tab)
+        dst_weight := dst.weight
+
+        new_group := dock_alloc_node(tree, Dock_Node{
+            kind      = .Group,
+            weight    = 0.5,
+            tab_count = 1,
+            tabs      = { 0 = view_id },
+        })
+        new_split := dock_alloc_node(tree, Dock_Node{
+            kind        = .Split,
+            parent      = dst_parent,
+            weight      = dst_weight,
+            axis        = axis,
+            child_count = 2,
+            children    = {
+                0 = new_group if before else dst_group,
+                1 = dst_group if before else new_group,
+            },
+        })
+
+        tree.nodes[dst_group].parent = new_split
+        tree.nodes[dst_group].weight = 0.5
+        tree.nodes[new_group].parent = new_split
+
+        if dst_parent < 0 {
+            tree.root = new_split
+        } else {
+            parent := &tree.nodes[dst_parent]
+            for ci in 0 ..< parent.child_count {
+                if parent.children[ci] == dst_group {
+                    parent.children[ci] = new_split
+                    break
+                }
+            }
+        }
+
+        tree.focused_group   = new_group
+        tree.maximized_group = -1
+        dock_prune_and_tidy(tree)
+        assert(dock_validate(tree), "dock invariant violated after split dock_place")
+        return true
+
+    case .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom:
+        if dock_total_tab_count(tree) <= 1 do return false
+        if dock_free_slot_count(tree) < 2 do return false
+
+        axis   := Dock_Axis.Row if (zone == .Outer_Left || zone == .Outer_Right) else Dock_Axis.Col
+        before := zone == .Outer_Left || zone == .Outer_Top
+
+        // Wrapping root with a different axis increases depth by 1; verify against DOCK_DEPTH_MAX.
+        root_same_axis := tree.root >= 0 && tree.nodes[tree.root].kind == .Split &&
+            tree.nodes[tree.root].axis == axis &&
+            tree.nodes[tree.root].child_count < DOCK_CHILDREN_MAX
+        if !root_same_axis && dock_tree_max_depth(tree) >= DOCK_DEPTH_MAX do return false
+
+        view_id := dock_detach_tab(tree, src_group, src_tab)
+        dock_prune_and_tidy(tree)
+
+        old_root := tree.root
+        assert(old_root >= 0)
+
+        new_group := dock_alloc_node(tree, Dock_Node{
+            kind      = .Group,
+            weight    = 0.25,
+            tab_count = 1,
+            tabs      = { 0 = view_id },
+        })
+        new_root := dock_alloc_node(tree, Dock_Node{
+            kind        = .Split,
+            parent      = -1,
+            weight      = 1.0,
+            axis        = axis,
+            child_count = 2,
+            children    = {
+                0 = new_group if before else old_root,
+                1 = old_root if before else new_group,
+            },
+        })
+
+        tree.nodes[old_root].parent  = new_root
+        tree.nodes[old_root].weight  = 0.75
+        tree.nodes[new_group].parent = new_root
+        tree.root                    = new_root
+        tree.focused_group           = new_group
+        tree.maximized_group         = -1
+
+        dock_prune_and_tidy(tree)
+        assert(dock_validate(tree), "dock invariant violated after .Outer dock_place")
+        return true
+    }
+
+    return false
 }

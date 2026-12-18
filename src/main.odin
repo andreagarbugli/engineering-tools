@@ -35,9 +35,11 @@ App_State :: struct {
     theme:             UI_Theme,
     dock:              Dock_State,
     main_window:       OS_Window_Handle,
+    last_frame_tick:   time.Tick,
     cpu_last_duration: time.Duration,
     theme_kind:        Theme_Kind,
     flat_style:        bool,
+    compass_drop:      bool,
 }
 
 app_context:   runtime.Context
@@ -129,6 +131,7 @@ main :: proc() {
     defer app.os.on_live_resize = nil
 
     os_window_show(&app.os, app.main_window)
+    app.last_frame_tick = time.tick_now()
     render_frame(app, 1)
 
     app.os.needs_redraw = false
@@ -147,7 +150,7 @@ main :: proc() {
 
         os_pump_events(&app.os)
         input_begin_frame(&app.input, &app.os.events)
-        if os_should_quit(&app.os) || input_consume_key_press(&app.os.events, .Escape) {
+        if os_should_quit(&app.os) || (!app.dock.drag.active && input_consume_key_press(&app.os.events, .Escape)) {
             app.os.should_quit = true
             break
         }
@@ -170,10 +173,12 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
 
     if !win.is_minimized {
         frame_start_tick := time.tick_now()
+        dt_s := clamp(f32(time.duration_seconds(time.tick_diff(app.last_frame_tick, frame_start_tick))), 0.001, 1.0 / 30.0)
+        app.last_frame_tick = frame_start_tick
         {
             ui_begin_frame(
                 &app.ui, app.main_window, &app.input, &app.os.events,
-                win.client_width_px, win.client_height_px, win.dpi_scale,
+                win.client_width_px, win.client_height_px, win.dpi_scale, dt_s,
             )
             build_demo_scene(app)
             if ui_end_frame(&app.ui) {

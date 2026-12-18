@@ -151,6 +151,8 @@ UI_State :: struct {
     events:               ^OS_Event_Queue,
     viewport_size_px:     [2]f32,
     dpi_scale:            f32,
+    dt_s:                 f32,
+    animating:            bool,
 
     hot_id:               UI_Id,
     active_id:            UI_Id,
@@ -286,6 +288,33 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
     panic("UI rect cache full")
 }
 
+@(require_results)
+ui_last_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
+    return ui_cache_get(ui, id)
+}
+
+// Frame-rate-independent exponential ease (`1 - exp(-speed * dt_s)`).
+// Marks `ui.animating = true` while moving; snaps to `target` within `epsilon` so idle CPU returns to ~0%.
+ui_anim_f32 :: proc(ui: ^UI_State, current: ^f32, target: f32, speed: f32 = 22.0, epsilon: f32 = 0.5) -> bool {
+    diff := target - current^
+    if math.abs(diff) <= epsilon {
+        current^ = target
+        return false
+    }
+    factor := 1.0 - math.exp(-speed * ui.dt_s)
+    current^ += diff * factor
+    ui.animating = true
+    return true
+}
+
+ui_anim_rect :: proc(ui: ^UI_State, current: ^UI_Rect, target: UI_Rect, speed: f32 = 24.0) -> bool {
+    a := ui_anim_f32(ui, &current.x_px, target.x_px, speed, 0.5)
+    b := ui_anim_f32(ui, &current.y_px, target.y_px, speed, 0.5)
+    c := ui_anim_f32(ui, &current.width_px, target.width_px, speed, 0.5)
+    d := ui_anim_f32(ui, &current.height_px, target.height_px, speed, 0.5)
+    return a || b || c || d
+}
+
 // =================================================================================================
 // Frame Lifecycle
 // =================================================================================================
@@ -298,6 +327,7 @@ ui_begin_frame :: proc(
     viewport_width:  i32,
     viewport_height: i32,
     dpi_scale:       f32,
+    dt_s:            f32 = 1.0 / 60.0,
 ) {
     assert(ui != nil)
     assert(input != nil)
@@ -308,6 +338,8 @@ ui_begin_frame :: proc(
     ui.events            = events
     ui.viewport_size_px  = { f32(viewport_width), f32(viewport_height) }
     ui.dpi_scale         = dpi_scale
+    ui.dt_s              = clamp(dt_s, 0.001, 0.05)
+    ui.animating         = false
     ui.hot_id            = UI_ID_NONE
     ui.frame_start_focus = ui.focus_id
 
@@ -359,7 +391,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
     ui_layout_solve(ui)
     ui_draw_boxes(ui)
 
-    return ui.focus_id != ui.frame_start_focus
+    return (ui.focus_id != ui.frame_start_focus) || ui.animating
 }
 
 // =================================================================================================

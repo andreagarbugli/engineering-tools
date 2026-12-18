@@ -27,6 +27,8 @@ if /i "%MODE%"=="debug" (
     set "FXC_FLAGS=/nologo /O3"
 ) else if /i "%MODE%"=="gui" (
     set "FXC_FLAGS=/nologo /O3"
+) else if /i "%MODE%"=="dgui" (
+    set "FXC_FLAGS=/nologo /Zi"
 ) else (
     echo Usage: build.bat [debug^|release^|gui]
     exit /b 1
@@ -43,6 +45,8 @@ if /i "%MODE%"=="debug" (
     odin build src %COMMON% -o:speed -subsystem:console
 ) else if /i "%MODE%"=="gui" (
     odin build src %COMMON% -o:speed -subsystem:windows
+) else if /i "%MODE%"=="dgui" (
+    odin build src %COMMON% -debug -subsystem:windows
 )
 
 exit /b %ERRORLEVEL%
