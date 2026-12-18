@@ -1,4 +1,4 @@
-package main
+package framework
 
 // =================================================================================================
 // UI Theme Tokens (from odin-app-kit/spec/theme.json) + Scalar Surface Knobs

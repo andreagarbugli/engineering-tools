@@ -1,4 +1,4 @@
-package main
+package framework
 
 // =================================================================================================
 // Platform-Independent Input & OS Event Ring

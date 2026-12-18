@@ -1,4 +1,4 @@
-package main
+package framework
 
 // =================================================================================================
 // Platform-Independent OS & Window State (nbio-style `using impl` for platform fields)

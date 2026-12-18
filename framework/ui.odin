@@ -1,4 +1,4 @@
-package main
+package framework
 
 import "base:runtime"
 import "core:math"

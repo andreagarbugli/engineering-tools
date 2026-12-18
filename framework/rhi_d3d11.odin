@@ -1,4 +1,4 @@
-package main
+package framework
 
 import "core:fmt"
 import "core:mem"
@@ -20,20 +20,6 @@ Frame_Constants :: struct {
     _pad:             f32,
 }
 #assert(size_of(Frame_Constants) % 16 == 0)
-
-GPU_Timer_Slot :: struct {
-    disjoint: ^d3d11.IQuery,
-    ts_start: ^d3d11.IQuery,
-    ts_end:   ^d3d11.IQuery,
-    written:  bool,
-}
-
-Offscreen_Target :: struct {
-    texture:   ^d3d11.ITexture2D,
-    rtv:       ^d3d11.IRenderTargetView,
-    width_px:  u32,
-    height_px: u32,
-}
 
 dxgi_factory:           ^dxgi.IFactory2
 dxgi_adapter:           ^dxgi.IAdapter
@@ -365,4 +351,22 @@ draw_scene :: proc(width_px, height_px: i32) {
         frame_draw_count = 1
         frame_instance_count = frame_primitives_count
     }
+}
+
+rhi_present :: proc(sync_interval: u32) {
+    assert(dxgi_swapchain != nil)
+    dxgi_swapchain->Present(sync_interval, {})
+}
+
+rhi_set_clear_color :: proc(rgba: [4]f32) {
+    clear_color = rgba
+}
+
+rhi_set_text_gamma :: proc(gamma: f32) {
+    rhi_text_gamma = gamma
+}
+
+@(require_results)
+rhi_frame_stats :: proc() -> (draw_count, instance_count: u32) {
+    return frame_draw_count, frame_instance_count
 }

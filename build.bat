@@ -6,6 +6,20 @@ if not exist build mkdir build
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=debug"
 
+set "APP=%~2"
+if "%APP%"=="" set "APP=studio"
+
+if /i "%APP%"=="studio" (
+    set "APP_DIR=apps\studio"
+    set "OUT_EXE=build\haze-studio.exe"
+) else if /i "%APP%"=="minimal" (
+    set "APP_DIR=apps\minimal"
+    set "OUT_EXE=build\minimal.exe"
+) else (
+    echo Usage: build.bat [debug^|release^|gui^|dgui] [studio^|minimal]
+    exit /b 1
+)
+
 rem Locate fxc.exe (PATH first, then latest installed Windows 10/11 SDK)
 set "FXC="
 where fxc >nul 2>&1
@@ -30,23 +44,23 @@ if /i "%MODE%"=="debug" (
 ) else if /i "%MODE%"=="dgui" (
     set "FXC_FLAGS=/nologo /Zi"
 ) else (
-    echo Usage: build.bat [debug^|release^|gui]
+    echo Usage: build.bat [debug^|release^|gui^|dgui] [studio^|minimal]
     exit /b 1
 )
 
-"%FXC%" %FXC_FLAGS% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso src\prim.hlsl || exit /b 1
-"%FXC%" %FXC_FLAGS% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso src\prim.hlsl || exit /b 1
+"%FXC%" %FXC_FLAGS% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso framework\prim.hlsl || exit /b 1
+"%FXC%" %FXC_FLAGS% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso framework\prim.hlsl || exit /b 1
 
-set "COMMON=-out:build\haze-studio.exe -vet"
+set "COMMON=-out:%OUT_EXE% -vet"
 
 if /i "%MODE%"=="debug" (
-    odin build src %COMMON% -debug -subsystem:console
+    odin build %APP_DIR% %COMMON% -debug -subsystem:console
 ) else if /i "%MODE%"=="release" (
-    odin build src %COMMON% -o:speed -subsystem:console
+    odin build %APP_DIR% %COMMON% -o:speed -subsystem:console
 ) else if /i "%MODE%"=="gui" (
-    odin build src %COMMON% -o:speed -subsystem:windows
+    odin build %APP_DIR% %COMMON% -o:speed -subsystem:windows
 ) else if /i "%MODE%"=="dgui" (
-    odin build src %COMMON% -debug -subsystem:windows
+    odin build %APP_DIR% %COMMON% -debug -subsystem:windows
 )
 
 exit /b %ERRORLEVEL%

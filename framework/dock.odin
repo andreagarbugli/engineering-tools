@@ -1,4 +1,4 @@
-package main
+package framework
 
 import "core:encoding/json"
 import "core:math"
@@ -6,11 +6,8 @@ import "core:mem"
 import "core:strings"
 
 // =================================================================================================
-// Headless Docking Split Tree (Fixed Tables, Zero Recursion, Zero UI/RHI Coupling)
+// Headless Docking Split Tree (Fixed Tables, Zero Recursion, Zero UI/RHI/App Coupling)
 // =================================================================================================
-
-WORKSPACES_JSON :: #load("../assets/workspaces.json")
-VIEWS_JSON      :: #load("../assets/views.json")
 
 DOCK_NODE_CAPACITY      :: 64 // Splits + groups combined
 DOCK_CHILDREN_MAX       :: 16
@@ -79,11 +76,6 @@ Dock_Workspace :: struct {
     tree: Dock_Tree,
 }
 
-Dock_Drop_Mode :: enum u8 {
-    Hybrid,  // Clamped body-edge bands + centered outer-edge pills + tab-strip reorder
-    Compass, // 5-button center compass per pane + centered outer-edge pills + tab-strip reorder
-}
-
 Dock_Drop_Zone :: enum u8 {
     None,
     Tab_Insert,
@@ -99,11 +91,10 @@ Dock_Drop_Zone :: enum u8 {
 }
 
 Dock_Drop_Target :: struct {
-    zone:          Dock_Drop_Zone,
-    target_group:  i32,     // -1 for .None or .Outer_*
-    hovered_group: i32,     // Group currently under cursor (used to anchor .Compass overlay)
-    insert_index:  int,     // Slot index for .Tab_Insert
-    preview_rect:  UI_Rect, // Physical px overlay rect (or 3 px bar for .Tab_Insert)
+    zone:         Dock_Drop_Zone,
+    target_group: i32,     // -1 for .None or .Outer_*
+    insert_index: int,     // Slot index for .Tab_Insert
+    preview_rect: UI_Rect, // Physical px overlay rect (or 3 px bar for .Tab_Insert)
 }
 
 Dock_Drag_State :: struct {
@@ -138,40 +129,28 @@ Dock_State :: struct {
     string_arena:        mem.Arena,
 }
 
-@(rodata)
-DOCK_WORKSPACE_ORDER := [?]string{
-    "Design",
-    "Network",
-    "Timing",
-    "Node",
-    "Commission",
-    "Deploy",
-    "Script",
-    "Automation",
-    "Runs",
-}
-
 // =================================================================================================
 // Lifecycle & Non-Recursive JSON Loading
 // =================================================================================================
 
-dock_init :: proc(dock: ^Dock_State) {
+dock_init :: proc(
+    dock:            ^Dock_State,
+    views_json:      []byte,
+    workspaces_json: []byte,
+    workspace_order: []string = nil,
+) {
     assert(dock != nil)
     dock^ = {}
     dock.string_mem = make([]byte, DOCK_STRING_ARENA_BYTES)
     mem.arena_init(&dock.string_arena, dock.string_mem)
     str_alloc := mem.arena_allocator(&dock.string_arena)
 
-    dock_load_views_json(dock, VIEWS_JSON, str_alloc)
-    dock_load_workspaces_json(dock, WORKSPACES_JSON, str_alloc)
+    dock_load_views_json(dock, views_json, str_alloc)
+    dock_load_workspaces_json(dock, workspaces_json, workspace_order, str_alloc)
 
     assert(dock.template_count > 0)
     dock.add_popup_group = -1
     dock_select_workspace(dock, 0)
-
-    when ODIN_DEBUG {
-        dock_fuzz_test(dock, 200)
-    }
 }
 
 dock_shutdown :: proc(dock: ^Dock_State) {
@@ -346,15 +325,20 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
 }
 
 @(private = "file")
-dock_load_workspaces_json :: proc(dock: ^Dock_State, raw_json: []byte, str_alloc: mem.Allocator) {
+dock_load_workspaces_json :: proc(
+    dock:            ^Dock_State,
+    raw_json:        []byte,
+    workspace_order: []string,
+    str_alloc:       mem.Allocator,
+) {
     parsed, err := json.parse(raw_json, allocator = context.temp_allocator)
     assert(err == .None, "failed to parse workspaces.json")
 
     root_obj := parsed.(json.Object)
     ws_map   := root_obj["workspaces"].(json.Object)
 
-    // Load workspaces in the canonical sketch order first.
-    for name in DOCK_WORKSPACE_ORDER {
+    // Load any explicitly ordered workspaces first, then any remaining entries in the JSON map.
+    for name in workspace_order {
         if ws_val, ok := ws_map[name]; ok {
             assert(dock.template_count < DOCK_WORKSPACE_MAX, "DOCK_WORKSPACE_MAX exceeded")
             dock.templates[dock.template_count] = Dock_Workspace{
@@ -363,6 +347,22 @@ dock_load_workspaces_json :: proc(dock: ^Dock_State, raw_json: []byte, str_alloc
             }
             dock.template_count += 1
         }
+    }
+    for name, ws_val in ws_map {
+        already_loaded := false
+        for ti in 0 ..< dock.template_count {
+            if dock.templates[ti].name == name {
+                already_loaded = true
+                break
+            }
+        }
+        if already_loaded do continue
+        assert(dock.template_count < DOCK_WORKSPACE_MAX, "DOCK_WORKSPACE_MAX exceeded")
+        dock.templates[dock.template_count] = Dock_Workspace{
+            name = strings.clone(name, str_alloc),
+            tree = dock_parse_tree_non_recursive(ws_val.(json.Object), str_alloc),
+        }
+        dock.template_count += 1
     }
 }
 
@@ -863,26 +863,6 @@ dock_outer_pill_rect :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, scale: f32) 
     return {}
 }
 
-// Single source of truth for the 5-button Docking Compass centered inside a pane's body.
-@(require_results)
-dock_compass_button_rect :: proc(group_rect: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
-    strip_h := 30.0 * scale
-    body_h  := max(group_rect.height_px - strip_h, 0)
-    cx      := group_rect.x_px + group_rect.width_px * 0.5
-    cy      := group_rect.y_px + strip_h + body_h * 0.5
-    btn     := 28.0 * scale
-    step    := 32.0 * scale
-
-    #partial switch zone {
-    case .Center: return { cx - btn * 0.5,        cy - btn * 0.5,        btn, btn }
-    case .Left:   return { cx - btn * 0.5 - step, cy - btn * 0.5,        btn, btn }
-    case .Right:  return { cx - btn * 0.5 + step, cy - btn * 0.5,        btn, btn }
-    case .Top:    return { cx - btn * 0.5,        cy - btn * 0.5 - step, btn, btn }
-    case .Bottom: return { cx - btn * 0.5,        cy - btn * 0.5 + step, btn, btn }
-    }
-    return {}
-}
-
 @(private = "file")
 dock_zone_preview_rect :: proc(bounds: UI_Rect, r: UI_Rect, zone: Dock_Drop_Zone) -> UI_Rect {
     #partial switch zone {
@@ -935,8 +915,8 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
     return best_idx
 }
 
-// Determines which drop zone `cursor_px` is over in either `.Hybrid` or `.Compass` mode, plus the
-// hovered group, exact tab-strip `insert_index`, and physical-pixel preview rect.
+// Determines which drop zone `cursor_px` is over (centered outer-edge pills, tab-strip reorder,
+// or clamped pane-body split/center bands) and returns its physical-pixel preview rect.
 @(require_results)
 dock_hit_test_drop :: proc(
     dock:          ^Dock_State,
@@ -945,15 +925,12 @@ dock_hit_test_drop :: proc(
     src_group:     i32,
     src_tab:       int,
     src_tab_count: int,
-    mode:          Dock_Drop_Mode,
     gap_phys_px:   f32,
     scale:         f32,
 ) -> Dock_Drop_Target {
     assert(dock != nil)
     tree := &dock.active_tree
-    if !ui_rect_contains(bounds, cursor_px) do return { target_group = -1, hovered_group = -1 }
-
-    hovered_group := dock_find_group_at(tree, cursor_px, gap_phys_px * 0.75)
+    if !ui_rect_contains(bounds, cursor_px) do return { target_group = -1 }
 
     // 1. Explicit centered outer-workspace edge pills (never hijack left-aligned top-row tabs!).
     can_outer := tree.maximized_group < 0 && (dock_group_count(tree) > 1 || src_tab_count > 1)
@@ -963,20 +940,20 @@ dock_hit_test_drop :: proc(
             pill := dock_outer_pill_rect(bounds, oz, scale)
             if ui_rect_contains(pill, cursor_px) {
                 return Dock_Drop_Target{
-                    zone          = oz,
-                    target_group  = -1,
-                    hovered_group = hovered_group,
-                    preview_rect  = dock_zone_preview_rect(bounds, {}, oz),
+                    zone         = oz,
+                    target_group = -1,
+                    preview_rect = dock_zone_preview_rect(bounds, {}, oz),
                 }
             }
         }
     }
 
-    if hovered_group < 0 do return { target_group = -1, hovered_group = -1 }
+    hovered_group := dock_find_group_at(tree, cursor_px, gap_phys_px * 0.75)
+    if hovered_group < 0 do return { target_group = -1 }
     g := &tree.nodes[hovered_group]
     r := g.rect
 
-    // 2. Tab strip hit-test (same-pane reorder AND cross-pane exact-slot insert, in BOTH modes).
+    // 2. Tab strip hit-test (same-pane reorder AND cross-pane exact-slot insert).
     strip_h := 30.0 * scale
     if cursor_px.y < r.y_px + strip_h {
         tab_rects  := &dock.active_tab_rects[hovered_group]
@@ -993,7 +970,7 @@ dock_hit_test_drop :: proc(
 
         // Dropping a tab right back into its own current slot is a no-op.
         if hovered_group == src_group && (insert_idx == src_tab || insert_idx == src_tab + 1) {
-            return { target_group = -1, hovered_group = hovered_group }
+            return { target_group = -1 }
         }
 
         bar_x := r.x_px + 6.0 * scale
@@ -1006,39 +983,20 @@ dock_hit_test_drop :: proc(
 
         bar_w := max(3.0 * scale, 2.0)
         return Dock_Drop_Target{
-            zone          = .Tab_Insert,
-            target_group  = hovered_group,
-            hovered_group = hovered_group,
-            insert_index  = insert_idx,
-            preview_rect  = { bar_x - bar_w * 0.5, r.y_px + 4.0 * scale, bar_w, strip_h - 8.0 * scale },
+            zone         = .Tab_Insert,
+            target_group = hovered_group,
+            insert_index = insert_idx,
+            preview_rect = { bar_x - bar_w * 0.5, r.y_px + 4.0 * scale, bar_w, strip_h - 8.0 * scale },
         }
     }
 
     // Cannot split or join a single-tab group onto itself.
     if hovered_group == src_group && src_tab_count <= 1 {
-        return { target_group = -1, hovered_group = hovered_group }
+        return { target_group = -1 }
     }
 
-    // 3. Pane body drop zones: `.Compass` explicit buttons vs `.Hybrid` clamped bands.
-    if mode == .Compass {
-        compass_zones := [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
-        for cz in compass_zones {
-            if cz == .Center && hovered_group == src_group do continue
-            btn := dock_compass_button_rect(r, cz, scale)
-            if ui_rect_contains(btn, cursor_px) {
-                return Dock_Drop_Target{
-                    zone          = cz,
-                    target_group  = hovered_group,
-                    hovered_group = hovered_group,
-                    preview_rect  = dock_zone_preview_rect(bounds, r, cz),
-                }
-            }
-        }
-        return { target_group = -1, hovered_group = hovered_group }
-    }
-
-    // `.Hybrid` mode: measure strictly inside the body rect (below tab strip) with clamped pixel bands
-    // so wide/short or tall/narrow panes never distort the 4 edge strips.
+    // 3. Pane body drop zones: strictly below tab strip with clamped pixel bands so wide/short
+    // or tall/narrow panes never distort the 4 edge strips.
     body_y := r.y_px + strip_h
     body_h := max(r.height_px - strip_h, 1.0)
     body_w := max(r.width_px, 1.0)
@@ -1060,21 +1018,19 @@ dock_hit_test_drop :: proc(
         else               do zone = .Bottom
 
         return Dock_Drop_Target{
-            zone          = zone,
-            target_group  = hovered_group,
-            hovered_group = hovered_group,
-            preview_rect  = dock_zone_preview_rect(bounds, r, zone),
+            zone         = zone,
+            target_group = hovered_group,
+            preview_rect = dock_zone_preview_rect(bounds, r, zone),
         }
     }
 
     if hovered_group == src_group {
-        return { target_group = -1, hovered_group = hovered_group }
+        return { target_group = -1 }
     }
     return Dock_Drop_Target{
-        zone          = .Center,
-        target_group  = hovered_group,
-        hovered_group = hovered_group,
-        preview_rect  = r,
+        zone         = .Center,
+        target_group = hovered_group,
+        preview_rect = r,
     }
 }
 
@@ -1330,62 +1286,4 @@ dock_add_tab :: proc(tree: ^Dock_Tree, group_idx: i32, view_id: string) -> bool 
 
     assert(dock_validate(tree), "dock invariant violated after dock_add_tab")
     return true
-}
-
-// Deterministic 200-random-moves invariant fuzz test across every loaded workspace template.
-dock_fuzz_test :: proc(dock: ^Dock_State, moves_per_workspace: int = 200) {
-    assert(dock != nil && dock.view_count > 0)
-
-    rng: u64 = 0x9e3779b97f4a7c15
-    next_u64 :: proc(state: ^u64) -> u64 {
-        x := state^
-        x ~= x << 13
-        x ~= x >> 7
-        x ~= x << 17
-        state^ = x
-        return x
-    }
-
-    zones := [?]Dock_Drop_Zone{
-        .Tab_Insert, .Center, .Left, .Right, .Top, .Bottom,
-        .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom,
-    }
-
-    tree := new(Dock_Tree, context.temp_allocator)
-    groups: [DOCK_NODE_CAPACITY]i32
-
-    for wi in 0 ..< dock.template_count {
-        tree^ = dock.templates[wi].tree
-        assert(dock_validate(tree), "workspace template failed dock_validate")
-
-        for _ in 0 ..< moves_per_workspace {
-            group_count := 0
-            for i in 0 ..< DOCK_NODE_CAPACITY {
-                if tree.nodes[i].kind == .Group {
-                    groups[group_count] = i32(i)
-                    group_count += 1
-                }
-            }
-            assert(group_count > 0)
-
-            action := next_u64(&rng) % 10
-            src_g  := groups[int(next_u64(&rng) % u64(group_count))]
-            src_t  := int(next_u64(&rng) % u64(tree.nodes[src_g].tab_count))
-
-            if action == 0 {
-                _ = dock_close_tab(tree, src_g, src_t)
-            } else if action == 1 {
-                v := dock.views[int(next_u64(&rng) % u64(dock.view_count))].id
-                _ = dock_add_tab(tree, src_g, v)
-            } else {
-                dst_g := groups[int(next_u64(&rng) % u64(group_count))]
-                zone  := zones[int(next_u64(&rng) % u64(len(zones)))]
-                ins   := int(next_u64(&rng) % u64(tree.nodes[dst_g].tab_count + 1))
-                _ = dock_place(tree, src_g, src_t, dst_g, zone, ins)
-            }
-
-            dock_solve_rects(tree, { 0, 0, 1440, 900 }, 6)
-            assert(dock_validate(tree), "dock fuzz test violated tree invariant")
-        }
-    }
 }

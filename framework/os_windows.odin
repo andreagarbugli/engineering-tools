@@ -1,5 +1,6 @@
-package main
+package framework
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import w32 "core:sys/windows"
@@ -8,7 +9,7 @@ import w32 "core:sys/windows"
 // Constants & Win32 Platform Implementation Types
 // =================================================================================================
 
-WINDOW_CLASS_NAME       :: "EngineeringToolsWindowClass"
+WINDOW_CLASS_NAME       :: "FrameworkNativeWindowClass"
 DPI_BASE                :: 96.0
 WM_EVENTS_PER_FRAME_MAX :: 256
 MWMO_INPUTAVAILABLE     :: 0x0004
@@ -24,6 +25,7 @@ _OS_Window :: struct {
 }
 
 _OS_State :: struct {
+    saved_context:    runtime.Context,
     prog_instance:    w32.HINSTANCE,
     cursors:          [OS_Cursor]w32.HCURSOR,
     capture_buttons:  Mouse_Button_Set,
@@ -116,13 +118,12 @@ w32_current_modifiers :: proc() -> Key_Modifier_Set {
 
 @(private = "file")
 w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w32.WPARAM, lparam: w32.LPARAM) -> w32.LRESULT {
-    // Restore the app context so counting_allocation_proc tracks allocations during WM_SIZE too.
-    context = app_context
-
     os := w32_active_os
     if os == nil {
         return w32.DefWindowProcW(hwnd, msg, wparam, lparam)
     }
+    // Restore the caller's Odin context so custom allocators/loggers work inside WM_SIZE callbacks too.
+    context = os.saved_context
 
     // Bind hwnd on WM_NCCREATE so every subsequent message (including initial WM_SIZE) finds the slot.
     if msg == w32.WM_NCCREATE {
@@ -352,6 +353,7 @@ os_init :: proc(os: ^OS_State) -> bool {
     assert(os != nil)
     os^ = OS_State{
         needs_redraw  = true,
+        saved_context = context,
         prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil),
     }
 
