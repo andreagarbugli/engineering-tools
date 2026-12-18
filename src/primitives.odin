@@ -72,28 +72,37 @@ push_primitive :: proc(p: Primitive_Instance) {
 // Test & Bench Scenes
 // =================================================================================================
 
+app_sync_theme :: proc(app: ^App_State) {
+    theme := theme_make_dark() if app.theme_kind == .Dark else theme_make_light()
+    if app.flat_style {
+        theme_apply_flat(&theme)
+    }
+    app.ui.theme   = theme
+    clear_color    = theme.ground_f32
+    rhi_text_gamma = theme.text_gamma
+}
+
 build_demo_scene :: proc(app: ^App_State) {
     frame_primitives_count = 0
+    app_sync_theme(app)
 
-    ui   := &app.ui
-    dark := ui.is_dark_theme
-    if dark {
-        clear_color    = { 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 } // --ground (dark)
-        rhi_text_gamma = 0.78
-    } else {
-        clear_color    = { 0xe4 / 255.0, 0xe4 / 255.0, 0xe1 / 255.0, 1.0 } // --ground (light)
-        rhi_text_gamma = 1.0
-    }
+    ui := &app.ui
 
-    // Top bar (fixed height, full width, spacer pushes buttons right)
+    // Top bar (fixed height, full width, spacer pushes controls right)
     {
         ui_row(ui, "topbar", width = ui_grow(), height = ui_px(36), pad = { 10, 0 }, gap = 8, cross_align = .Center)
-        ui_label(ui, "haze-studio", font_size_px = 13.0, tone = .Primary)
-        ui_label(ui, "pilot-festo-sew  r5", font_size_px = 12.0, tone = .Dim)
+        ui_label(ui, "haze-studio", font_size_px = 13.0, tone = .Primary, font = .Sans_600)
+        ui_label(ui, "pilot-festo-sew  r5", font_size_px = 11.5, tone = .Dim, font = .Mono_400)
         ui_spacer(ui)
-        theme_label := "Light Mode###theme" if dark else "Dark Mode###theme"
+
+        style_label := "Tactile###style" if app.flat_style else "Flat###style"
+        if ui_button(ui, style_label).clicked {
+            app.flat_style      = !app.flat_style
+            app.os.needs_redraw = true
+        }
+        theme_label := "Light###theme" if app.theme_kind == .Dark else "Dark###theme"
         if ui_button(ui, theme_label).clicked {
-            ui.is_dark_theme    = !ui.is_dark_theme
+            app.theme_kind      = .Light if app.theme_kind == .Dark else .Dark
             app.os.needs_redraw = true
         }
         if ui_button(ui, "Reset###reset_top", style = .Primary).clicked {
@@ -104,33 +113,33 @@ build_demo_scene :: proc(app: ^App_State) {
 
     // Main workspace row: fixed 240 px sidebar island + growing document sheet
     {
-        ui_row(ui, "workspace", width = ui_grow(), height = ui_grow(), pad = { 6, 0 }, gap = 6)
+        ui_row(ui, "workspace", width = ui_grow(), height = ui_grow(), pad = { ui.theme.gap_px, 0 }, gap = ui.theme.gap_px)
 
         // Left tool island (stub project & stream list)
         {
             ui_col(ui, "sidebar", width = ui_px(240), height = ui_grow(), pad = { 12, 10 }, gap = 6, surface = .Island, clip = true)
-            ui_label(ui, "Project", font_size_px = 12.5, tone = .Primary)
-            ui_label(ui, "Devices (5)", font_size_px = 11.5, tone = .Dim)
+            ui_label(ui, "Project", font_size_px = 12.5, tone = .Primary, font = .Sans_600)
+            ui_label(ui, "Devices", font_size_px = 11.5, tone = .Dim, font = .Sans_500)
             ui_label(ui, "  edge-automazione", font_size_px = 12.0, tone = .Secondary)
             ui_label(ui, "  relyTsnBridge", font_size_px = 12.0, tone = .Secondary)
             ui_label(ui, "  festo-cell", font_size_px = 12.0, tone = .Secondary)
-            ui_label(ui, "Streams (2)", font_size_px = 11.5, tone = .Dim)
-            ui_label(ui, "  s1   VLAN 100  PCP 6", font_size_px = 12.0, tone = .Accent)
-            ui_label(ui, "  s2   VLAN 300  PCP 0", font_size_px = 12.0, tone = .Secondary)
+            ui_label(ui, "Streams", font_size_px = 11.5, tone = .Dim, font = .Sans_500)
+            ui_label(ui, "  s1   100 · 6   2 ms", font_size_px = 11.5, tone = .Accent, font = .Mono_500)
+            ui_label(ui, "  s2   300 · 0   -", font_size_px = 11.5, tone = .Secondary, font = .Mono_400)
         }
 
         // Right main document sheet
         {
             ui_col(ui, "document", width = ui_grow(), height = ui_grow(), pad = { 16, 14 }, gap = 10, surface = .Sheet, clip = true)
-            ui_label(ui, "Box-Tree Layout + Immediate Signals", font_size_px = 15.0, tone = .Primary)
-            ui_label(ui, "Resize the window to watch Grow + Fit reflow live. Tab / Shift+Tab moves focus.", font_size_px = 12.0, tone = .Secondary)
+            ui_label(ui, "Theme Tokens + IBM Plex Sans & Mono", font_size_px = 15.0, tone = .Primary, font = .Sans_600)
+            ui_label(ui, "Try Flat / Tactile and Dark / Light above — driven purely by UI_Theme data.", font_size_px = 12.5, tone = .Secondary)
 
-            // Sunken value well
+            // Sunken value well (numbers in IBM Plex Mono)
             {
-                ui_row(ui, "status_well", width = ui_grow(), pad = { 10, 6 }, gap = 12, cross_align = .Center, surface = .Well)
-                ui_label(ui, fmt.tprintf("Clicks: %d", app.click_count), font_size_px = 12.0, tone = .Accent)
-                ui_label(ui, fmt.tprintf("Theme: %s", dark ? "Dark" : "Light"), font_size_px = 12.0, tone = .Secondary)
-                ui_label(ui, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 12.0, tone = .Dim)
+                ui_row(ui, "status_well", width = ui_grow(), pad = { 10, 6 }, gap = 16, cross_align = .Center, surface = .Well)
+                ui_label(ui, fmt.tprintf("Clicks: %d", app.click_count), font_size_px = 12.0, tone = .Accent, font = .Mono_500)
+                ui_label(ui, fmt.tprintf("Theme: %s (%s)", app.theme_kind == .Dark ? "Dark" : "Light", app.flat_style ? "Flat" : "Tactile"), font_size_px = 11.5, tone = .Secondary, font = .Mono_400)
+                ui_label(ui, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
             }
 
             // Button bar using ui_spacer to push primary action right
@@ -158,5 +167,7 @@ build_demo_scene :: proc(app: ^App_State) {
         ui_row(ui, "statusbar", width = ui_grow(), height = ui_px(24), pad = { 10, 0 }, gap = 16, cross_align = .Center)
         ui_label(ui, "ops-1 watching", font_size_px = 11.5, tone = .Dim)
         ui_label(ui, "Selected: s1 stream", font_size_px = 11.5, tone = .Secondary)
+        ui_spacer(ui)
+        ui_label(ui, "Sans 400/500/600 + Mono 400/500/600", font_size_px = 11.0, tone = .Dim, font = .Mono_400)
     }
 }

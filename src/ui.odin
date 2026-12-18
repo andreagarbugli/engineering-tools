@@ -99,6 +99,7 @@ UI_Box :: struct {
 
     surface:          UI_Surface_Kind,
     text:             string,
+    font_id:          Font_Id,
     font_size_px:     f32, // Logical px
     text_tone:        UI_Text_Tone,
     text_centered:    bool,
@@ -122,7 +123,7 @@ UI_State :: struct {
     events:            ^OS_Event_Queue,
     viewport_size_px:  [2]f32,
     dpi_scale:         f32,
-    is_dark_theme:     bool,
+    theme:             UI_Theme,
 
     hot_id:            UI_Id,
     active_id:         UI_Id,
@@ -444,12 +445,14 @@ ui_label :: proc(
     text:         string,
     font_size_px: f32          = 12.5,
     tone:         UI_Text_Tone = .Primary,
+    font:         Font_Id      = .Sans_400,
     loc           := #caller_location,
 ) {
     _ = ui_push_box(ui, UI_Box{
         id           = ui_id_from_string(ui, "", loc),
         size         = { ui_fit(), ui_fit() },
         text         = text,
+        font_id      = font,
         font_size_px = font_size_px,
         text_tone    = tone,
     })
@@ -542,6 +545,7 @@ ui_button :: proc(
         pad_px        = { 10, 4 },
         surface       = .Button_Primary if style == .Primary else .Button_Default,
         text          = display_text,
+        font_id       = .Sans_500,
         font_size_px  = 12.0,
         text_tone     = .On_Lime if style == .Primary else .Primary,
         text_centered = true,
@@ -565,7 +569,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 
         text_size_px: [2]f32
         if len(b.text) > 0 && b.font_size_px > 0 {
-            text_size_px = text_measure(b.font_size_px * scale, b.text)
+            text_size_px = text_measure(b.font_size_px * scale, b.text, b.font_id)
         }
 
         main_axis  := int(b.axis)
@@ -698,21 +702,21 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 }
 
 @(private = "file")
-ui_tone_color :: proc(dark: bool, tone: UI_Text_Tone) -> Color_Rgba8_Packed {
+ui_tone_color :: proc(t: ^UI_Theme, tone: UI_Text_Tone) -> Color_Rgba8_Packed {
     switch tone {
-    case .Primary:   return hex_rgba(dark ? 0xe8e8ea : 0x1b1b1e) // --ink
-    case .Secondary: return hex_rgba(dark ? 0xb4b4b9 : 0x3f3f45) // --ink2
-    case .Dim:       return hex_rgba(dark ? 0x9d9da3 : 0x5d5d64) // --dim
-    case .Accent:    return hex_rgba(dark ? 0xddde4b : 0x76770a) // --lime-line
-    case .On_Lime:   return hex_rgba(0x1a1a06)                   // --on-lime
+    case .Primary:   return t.ink
+    case .Secondary: return t.ink2
+    case .Dim:       return t.dim
+    case .Accent:    return t.lime_line
+    case .On_Lime:   return t.on_lime
     }
-    return hex_rgba(0xe8e8ea)
+    return t.ink
 }
 
 @(private = "file")
 ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
-    dark  := ui.is_dark_theme
+    t     := &ui.theme
 
     for i := 1; i < ui.box_count; i += 1 {
         b := &ui.boxes[i]
@@ -724,112 +728,94 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
             push_primitive(Primitive_Instance{
                 pos_px       = { r.x_px, r.y_px },
                 size_px      = { r.width_px, r.height_px },
-                radii_px     = radii_all(8 * scale),
+                radii_px     = radii_all(t.radius_panel_px * scale),
                 borders_px   = borders_all(1),
                 clip_px      = b.clip_px,
-                fill_color   = hex_rgba(dark ? 0x141416 : 0xf1f1ef), // --isle
-                border_color = hex_rgba(dark ? 0x222226 : 0xd6d6d2), // --edge
+                fill_color   = t.isle,
+                border_color = t.edge,
             })
 
         case .Sheet:
             push_primitive(Primitive_Instance{
                 pos_px       = { r.x_px, r.y_px },
                 size_px      = { r.width_px, r.height_px },
-                radii_px     = radii_all(8 * scale),
+                radii_px     = radii_all(t.radius_panel_px * scale),
                 borders_px   = borders_all(1),
                 clip_px      = b.clip_px,
-                fill_color   = hex_rgba(dark ? 0x19191c : 0xfbfbfa), // --sheet
-                border_color = hex_rgba(dark ? 0x2a2a2f : 0xcdcdc8), // --edge2
+                fill_color   = t.sheet,
+                border_color = t.edge2,
             })
 
         case .Well:
             push_primitive(Primitive_Instance{
                 pos_px         = { r.x_px, r.y_px },
                 size_px        = { r.width_px, r.height_px },
-                radii_px       = radii_all(5 * scale),
+                radii_px       = radii_all(t.radius_well_px * scale),
                 borders_px     = borders_all(1),
                 clip_px        = b.clip_px,
                 grad_stop      = 1.0,
-                fill_color     = hex_rgba(dark ? 0x0c0c0e : 0xe6e6e2), // --well
-                fill_color_end = hex_rgba(dark ? 0x121215 : 0xececea), // --well2
-                border_color   = hex_rgba(dark ? 0x1d1d21 : 0xcfcfca), // --well-edge
-                inset_color    = hex_rgba(0x000000, dark ? 180 : 32),  // --well-sh
-                inset_px       = 2.0 * scale,
+                fill_color     = t.well,
+                fill_color_end = t.well2,
+                border_color   = t.well_edge,
+                inset_color    = t.well_shadow,
+                inset_px       = t.well_inset_px * scale,
             })
 
         case .Button_Default, .Button_Primary:
             sig := b.sig
             fill_top, fill_mid, fill_bot, border_col, shadow_col, inset_col: Color_Rgba8_Packed
+
             if b.surface == .Button_Primary {
-                fill_top   = hex_rgba(0xe7e85c)
-                fill_mid   = hex_rgba(0xd6d743)
-                fill_bot   = hex_rgba(0xc9ca36)
-                border_col = hex_rgba(0x7f8014)
-                shadow_col = hex_rgba(0x000000, dark ? 220 : 40)
-                inset_col  = rgba8(255, 255, 255, 45)
+                fill_top   = t.key_primary1
+                fill_mid   = t.key_primary2
+                fill_bot   = t.key_primary3
+                border_col = t.key_primary_edge
+                shadow_col = t.key_primary_shadow
+                inset_col  = t.key_primary_hi
                 if sig.hovered {
-                    fill_top = hex_rgba(0xefef6f)
-                    fill_mid = hex_rgba(0xe0e14f)
-                    fill_bot = hex_rgba(0xd2d340)
+                    fill_top = t.key_primary_hover1
+                    fill_mid = t.key_primary_hover2
+                    fill_bot = t.key_primary_hover3
                 }
                 if sig.active {
-                    fill_top  = hex_rgba(0xc2c330)
-                    fill_mid  = hex_rgba(0xcccd39)
-                    fill_bot  = hex_rgba(0xd6d743)
-                    inset_col = hex_rgba(0x000000, 60)
-                }
-            } else if dark {
-                fill_top   = hex_rgba(0x36363b)
-                fill_mid   = hex_rgba(0x27272b)
-                fill_bot   = hex_rgba(0x212125)
-                border_col = hex_rgba(0x111114)
-                shadow_col = hex_rgba(0x000000, 220)
-                inset_col  = rgba8(255, 255, 255, 18)
-                if sig.hovered {
-                    fill_top   = hex_rgba(0x414148)
-                    fill_mid   = hex_rgba(0x2f2f35)
-                    fill_bot   = hex_rgba(0x27272c)
-                    border_col = hex_rgba(0x4a4a52)
-                }
-                if sig.active {
-                    fill_top  = hex_rgba(0x1e1e22)
-                    fill_mid  = hex_rgba(0x242428)
-                    fill_bot  = hex_rgba(0x2a2a30)
-                    inset_col = hex_rgba(0x000000, 140)
+                    fill_top  = t.key_primary_active1
+                    fill_mid  = t.key_primary_active2
+                    fill_bot  = t.key_primary_active3
+                    inset_col = t.key_active_inset
                 }
             } else {
-                fill_top   = hex_rgba(0xffffff)
-                fill_mid   = hex_rgba(0xf7f7f5)
-                fill_bot   = hex_rgba(0xefefec)
-                border_col = hex_rgba(0xc4c4bf)
-                shadow_col = hex_rgba(0x000000, 32)
-                inset_col  = rgba8(255, 255, 255, 230)
+                fill_top   = t.key1
+                fill_mid   = t.key2
+                fill_bot   = t.key3
+                border_col = t.key_edge
+                shadow_col = t.key_shadow
+                inset_col  = t.hi
                 if sig.hovered {
-                    fill_top   = hex_rgba(0xffffff)
-                    fill_mid   = hex_rgba(0xf0f0ec)
-                    fill_bot   = hex_rgba(0xe6e6e2)
-                    border_col = hex_rgba(0x8e8e96)
+                    fill_top   = t.key_hover1
+                    fill_mid   = t.key_hover2
+                    fill_bot   = t.key_hover3
+                    border_col = t.lit
                 }
                 if sig.active {
-                    fill_top  = hex_rgba(0xe2e2de)
-                    fill_mid  = hex_rgba(0xe9e9e5)
-                    fill_bot  = hex_rgba(0xf1f1ef)
-                    inset_col = hex_rgba(0x000000, 36)
+                    fill_top  = t.key_active1
+                    fill_mid  = t.key_active2
+                    fill_bot  = t.key_active3
+                    inset_col = t.key_active_inset
                 }
             }
 
             if sig.focused {
-                border_col = hex_rgba(dark ? 0xddde4b : 0x76770a) // --lime-line
+                border_col = t.lime_line
             }
 
             push_primitive(Primitive_Instance{
                 pos_px           = { r.x_px, r.y_px },
                 size_px          = { r.width_px, r.height_px },
-                radii_px         = radii_all(5 * scale),
+                radii_px         = radii_all(t.radius_key_px * scale),
                 borders_px       = borders_all(1),
                 clip_px          = b.clip_px,
-                shadow_offset_px = { 0, 0 if sig.active else 1.0 * scale },
-                shadow_blur_px   = 0 if sig.active else 2.0 * scale,
+                shadow_offset_px = { 0, 0 if sig.active else t.key_shadow_offset_y * scale },
+                shadow_blur_px   = 0 if sig.active else t.key_shadow_blur_px * scale,
                 grad_stop        = 0.55,
                 fill_color       = fill_top,
                 fill_color_mid   = fill_mid,
@@ -837,20 +823,20 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 border_color     = border_col,
                 shadow_color     = shadow_col,
                 inset_color      = inset_col,
-                inset_px         = 1.0,
+                inset_px         = t.key_inset_px,
             })
         }
 
         if len(b.text) > 0 && b.font_size_px > 0 {
             font_px := b.font_size_px * scale
-            color   := ui_tone_color(dark, b.text_tone)
+            color   := ui_tone_color(t, b.text_tone)
             pos     := [2]f32{ r.x_px + b.pad_px.x * scale, r.y_px + b.pad_px.y * scale }
             if b.text_centered {
-                text_sz := text_measure(font_px, b.text)
+                text_sz := text_measure(font_px, b.text, b.font_id)
                 pos.x = r.x_px + (r.width_px  - text_sz.x) * 0.5
                 pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5 + (1.0 * scale if b.sig.active else 0)
             }
-            draw_text(pos, font_px, color, b.text, b.clip_px)
+            draw_text(pos, font_px, color, b.text, b.clip_px, b.font_id)
         }
     }
 }

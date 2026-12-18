@@ -35,6 +35,8 @@ App_State :: struct {
     main_window:       OS_Window_Handle,
     cpu_last_duration: time.Duration,
     click_count:       int,
+    theme_kind:        Theme_Kind,
+    flat_style:        bool,
 }
 
 app_context:   runtime.Context
@@ -91,7 +93,8 @@ main :: proc() {
 
     app := new(App_State)
     defer free(app)
-    app.ui.is_dark_theme = true
+    app.theme_kind = .Dark
+    app.ui.theme   = theme_make_dark()
     assert(os_init(&app.os))
     defer os_shutdown(&app.os)
 
