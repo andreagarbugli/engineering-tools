@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:mem"
 import w32 "core:sys/windows"
 
 // =================================================================================================
@@ -510,4 +511,64 @@ os_pump_events :: proc(os: ^OS_State) {
             w32.DispatchMessageW(&msg)
         }
     }
+}
+
+@(require_results)
+os_clipboard_get :: proc(
+    os:        ^OS_State,
+    window:    OS_Window_Handle,
+    allocator := context.temp_allocator,
+) -> (text: string, ok: bool) {
+    win := os_window_get(os, window)
+    if !w32.OpenClipboard(win.hwnd) do return "", false
+    defer w32.CloseClipboard()
+
+    handle := w32.GetClipboardData(w32.CF_UNICODETEXT)
+    if handle == nil do return "", false
+
+    ptr := cast([^]u16)w32.GlobalLock(w32.HGLOBAL(handle))
+    if ptr == nil do return "", false
+    defer w32.GlobalUnlock(w32.HGLOBAL(handle))
+
+    // Bounded UTF-16 length scan (cap at 64 KB to keep clipboard reads safe).
+    CLIPBOARD_UNITS_MAX :: 32 * 1024
+    unit_count := 0
+    for unit_count < CLIPBOARD_UNITS_MAX && ptr[unit_count] != 0 {
+        unit_count += 1
+    }
+    if unit_count == 0 do return "", true
+
+    str, err := w32.utf16_to_utf8_alloc(ptr[:unit_count], allocator)
+    if err != nil do return "", false
+    return str, true
+}
+
+os_clipboard_set :: proc(os: ^OS_State, window: OS_Window_Handle, text: string) -> bool {
+    win := os_window_get(os, window)
+    if !w32.OpenClipboard(win.hwnd) do return false
+    defer w32.CloseClipboard()
+
+    if !w32.EmptyClipboard() do return false
+
+    wunits := w32.utf8_to_utf16(text, context.temp_allocator)
+    byte_count := (len(wunits) + 1) * size_of(u16)
+    hmem := w32.GlobalAlloc(w32.GMEM_MOVEABLE, uint(byte_count))
+    if hmem == nil do return false
+
+    dst := w32.GlobalLock(w32.HGLOBAL(hmem))
+    if dst == nil {
+        w32.GlobalFree(hmem)
+        return false
+    }
+    if len(wunits) > 0 {
+        mem.copy(dst, raw_data(wunits), len(wunits) * size_of(u16))
+    }
+    (cast([^]u16)dst)[len(wunits)] = 0
+    w32.GlobalUnlock(w32.HGLOBAL(hmem))
+
+    if w32.SetClipboardData(w32.CF_UNICODETEXT, w32.HANDLE(hmem)) == nil {
+        w32.GlobalFree(hmem)
+        return false
+    }
+    return true
 }

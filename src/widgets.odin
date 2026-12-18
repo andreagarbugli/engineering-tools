@@ -1,6 +1,9 @@
 package main
 
 import "core:fmt"
+import "core:mem"
+import "core:strconv"
+import "core:strings"
 
 // =================================================================================================
 // Swappable Widget Kit (1-arg value UI_Kit + RAD-style UI_Box_Flags combinators)
@@ -298,8 +301,210 @@ kit_workspace_tab :: proc(k: UI_Kit, label: string, selected: bool, loc := #call
     return sig
 }
 
+// =================================================================================================
+// Text & Numeric Input Fields (Sunken --well, Selection, Caret, Clipboard, Validation)
+// =================================================================================================
+
+@(private = "file")
+kit_text_field_raw :: proc(
+    k:           UI_Kit,
+    id_str:      string,
+    display_val: string,
+    placeholder: string,
+    font_id:     Font_Id,
+    width:       UI_Size,
+    invalid:     bool,
+    loc          := #caller_location,
+) -> (res: UI_Text_Edit_Result, sig: UI_Signal) {
+    t       := k.theme
+    ui      := k.ui
+    scale   := ui.dpi_scale
+    pad_x   := f32(7)
+    font_px := f32(12.0)
+
+    flags := UI_Box_Flags{
+        .Clickable, .Focusable, .Draggable, .Editable,
+        .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children,
+    }
+    id  := ui_id_from_string(ui, id_str, loc)
+    sig  = ui_interact(ui, id, flags)
+    res  = ui_text_edit_step(ui, id, sig, display_val, pad_x, font_px, font_id)
+
+    ed := &ui.text_edit
+    is_editing := res.editing && ed.id == id
+
+    shown_text := ui_text_edit_string(ed) if is_editing else display_val
+    is_empty   := len(shown_text) == 0
+
+    style := style_well(t)
+    style.font_id        = font_id
+    style.font_size_px   = font_px
+    style.text_vcentered = true
+    style.text_color     = t.faint if is_empty else t.ink
+    if is_editing {
+        style.text_offset_x_px = -ed.scroll_x_px / scale
+        style.border_color     = t.over if (invalid || ed.invalid) else t.lime_line
+    } else if invalid {
+        style.border_color = t.over
+    } else if sig.hovered {
+        style.border_color = t.lit
+    }
+
+    _ = ui_push_box(ui, UI_Box{
+        id     = id,
+        flags  = flags,
+        size   = { width, ui_px(24) },
+        pad_px = { pad_x, 0 },
+        style  = style,
+        text   = placeholder if is_empty else shown_text,
+    })
+
+    // Draw translucent selection highlight + crisp 1.5 px caret while actively editing.
+    if is_editing && sig.rect.width_px > 0 {
+        inner_left  := sig.rect.x_px + pad_x * scale
+        inner_right := max(sig.rect.x_px + sig.rect.width_px - pad_x * scale, inner_left)
+        inner_top   := sig.rect.y_px + 4.0 * scale
+        inner_h     := max(sig.rect.height_px - 8.0 * scale, 2.0)
+        font_phys   := font_px * scale
+
+        if ed.cursor != ed.mark {
+            a  := min(ed.cursor, ed.mark)
+            b  := max(ed.cursor, ed.mark)
+            x0 := inner_left + text_measure(font_phys, string(ed.buf[:a]), font_id).x - ed.scroll_x_px
+            x1 := inner_left + text_measure(font_phys, string(ed.buf[:b]), font_id).x - ed.scroll_x_px
+            cx0 := clamp(x0, inner_left, inner_right)
+            cx1 := clamp(x1, inner_left, inner_right)
+            if cx1 > cx0 {
+                _ = ui_push_box(ui, UI_Box{
+                    id            = ui_id_from_string(ui, fmt.tprintf("%s_sel", id_str), loc),
+                    flags         = { .Floating, .Draw_Background },
+                    floating_rect = { cx0, inner_top, cx1 - cx0, inner_h },
+                    style         = UI_Box_Style{
+                        fill_color = color_with_alpha(t.lime_line, 72),
+                        radii_px   = radii_all(2),
+                    },
+                })
+            }
+        }
+
+        caret_x := inner_left + text_measure(font_phys, string(ed.buf[:ed.cursor]), font_id).x - ed.scroll_x_px
+        if caret_x >= inner_left - 1.0 && caret_x <= inner_right + 1.0 {
+            _ = ui_push_box(ui, UI_Box{
+                id            = ui_id_from_string(ui, fmt.tprintf("%s_caret", id_str), loc),
+                flags         = { .Floating, .Draw_Background },
+                floating_rect = { caret_x, inner_top, max(1.5 * scale, 1.0), inner_h },
+                style         = UI_Box_Style{
+                    fill_color = t.over if (invalid || ed.invalid) else t.lime_line,
+                },
+            })
+        }
+    }
+
+    return res, sig
+}
+
+// Single-line text field editing a fixed byte buffer in place (0 heap allocs).
+kit_text_field :: proc(
+    k:           UI_Kit,
+    id_str:      string,
+    buf:         []u8,
+    length:      ^int,
+    placeholder: string  = "",
+    width:       UI_Size = { .Grow, 1.0 },
+    loc          := #caller_location,
+) -> (changed: bool) {
+    assert(length != nil)
+    cur_len := clamp(length^, 0, len(buf))
+    res, _  := kit_text_field_raw(k, id_str, string(buf[:cur_len]), placeholder, .Sans_400, width, false, loc)
+
+    if res.changed || res.committed {
+        edited := ui_text_edit_string(&k.ui.text_edit)
+        n      := min(len(edited), len(buf))
+        if n > 0 do mem.copy(raw_data(buf), raw_data(edited), n)
+        length^ = n
+        changed = true
+    }
+    return changed
+}
+
+// Validated unsigned integer field (Mono font + live range check + optional unit suffix).
+kit_u32_field :: proc(
+    k:       UI_Kit,
+    id_str:  string,
+    value:   ^u32,
+    min_val: u32     = 0,
+    max_val: u32     = max(u32),
+    unit:    string  = "",
+    width:   UI_Size = { .Grow, 1.0 },
+    loc      := #caller_location,
+) -> (changed: bool) {
+    assert(value != nil)
+    display := fmt.tprintf("%d", value^)
+
+    if ui_row(k.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_px = 6, cross_align = .Center }, loc) {
+        res, _ := kit_text_field_raw(k, id_str, display, "0", .Mono_400, ui_grow(), false, loc)
+        if res.editing {
+            raw := strings.trim_space(ui_text_edit_string(&k.ui.text_edit))
+            parsed, ok := strconv.parse_u64(raw)
+            k.ui.text_edit.invalid = !ok || parsed < u64(min_val) || parsed > u64(max_val)
+        }
+        if res.committed {
+            raw := strings.trim_space(ui_text_edit_string(&k.ui.text_edit))
+            if parsed, ok := strconv.parse_u64(raw); ok {
+                clamped := u32(clamp(parsed, u64(min_val), u64(max_val)))
+                if clamped != value^ {
+                    value^  = clamped
+                    changed = true
+                }
+            }
+        }
+        if len(unit) > 0 {
+            kit_mono(k, unit, .Dim, 11.5)
+        }
+    }
+    return changed
+}
+
+// Validated f32 field (Mono font + live range check + optional unit suffix).
+kit_f32_field :: proc(
+    k:       UI_Kit,
+    id_str:  string,
+    value:   ^f32,
+    min_val: f32     = -1e9,
+    max_val: f32     = 1e9,
+    unit:    string  = "",
+    width:   UI_Size = { .Grow, 1.0 },
+    loc      := #caller_location,
+) -> (changed: bool) {
+    assert(value != nil)
+    display := fmt.tprintf("%g", value^)
+
+    if ui_row(k.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_px = 6, cross_align = .Center }, loc) {
+        res, _ := kit_text_field_raw(k, id_str, display, "0.0", .Mono_400, ui_grow(), false, loc)
+        if res.editing {
+            raw := strings.trim_space(ui_text_edit_string(&k.ui.text_edit))
+            parsed, ok := strconv.parse_f64(raw)
+            k.ui.text_edit.invalid = !ok || f32(parsed) < min_val || f32(parsed) > max_val
+        }
+        if res.committed {
+            raw := strings.trim_space(ui_text_edit_string(&k.ui.text_edit))
+            if parsed, ok := strconv.parse_f64(raw); ok {
+                clamped := clamp(f32(parsed), min_val, max_val)
+                if clamped != value^ {
+                    value^  = clamped
+                    changed = true
+                }
+            }
+        }
+        if len(unit) > 0 {
+            kit_mono(k, unit, .Dim, 11.5)
+        }
+    }
+    return changed
+}
+
 // Renders one docked tab group (surface + 30 px tab strip + close × + maximize + body).
-kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed: bool) {
+kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32, sample: ^TSN_Stream_Demo = nil) -> (changed: bool) {
     t     := k.theme
     tree  := &dock.active_tree
     group := &tree.nodes[group_idx]
@@ -500,9 +705,34 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
             }
         }
 
-        // Pane body (placeholder showing view metadata until M4 views plug in)
-        if ui_col(k.ui, { id = "body", width = ui_grow(), height = ui_grow(), pad_px = { 12, 10 }, gap_px = 6, flags = { .Clip_Children } }) {
-            if active_info != nil {
+        // Pane body (live text-field demo in "props" Inspector; metadata placeholder elsewhere)
+        if ui_col(k.ui, { id = "body", width = ui_grow(), height = ui_grow(), pad_px = { 12, 10 }, gap_px = 8, flags = { .Clip_Children } }) {
+            if active_info != nil && active_info.id == "props" && sample != nil {
+                kit_heading(k, "Stream Properties", 13.0)
+                kit_mono(k, "TSN_Stream_Demo  ·  Enter to commit, Esc to cancel", .Dim, 11.0)
+
+                if ui_col(k.ui, { id = "prop_name_c", width = ui_grow(), gap_px = 3 }) {
+                    kit_label(k, "Stream Name", .Secondary)
+                    if kit_text_field(k, "tf_name", sample.name.data[:], &sample.name.len, "Enter stream name...") {
+                        changed = true
+                    }
+                }
+                if ui_col(k.ui, { id = "prop_per_c", width = ui_grow(), gap_px = 3 }) {
+                    kit_label(k, "Cycle Period (10 .. 1000000)", .Secondary)
+                    if kit_u32_field(k, "tf_period", &sample.period_us, 10, 1_000_000, "us") {
+                        changed = true
+                    }
+                }
+                if ui_col(k.ui, { id = "prop_jit_c", width = ui_grow(), gap_px = 3 }) {
+                    kit_label(k, "Max Jitter (0.001 .. 10.0)", .Secondary)
+                    if kit_f32_field(k, "tf_jitter", &sample.jitter_ms, 0.001, 10.0, "ms") {
+                        changed = true
+                    }
+                }
+                if kit_switch(k, "Schedule Enabled###sw_en", &sample.enabled).clicked {
+                    changed = true
+                }
+            } else if active_info != nil {
                 kit_heading(k, active_info.title, 13.0)
                 kit_mono(
                     k,
@@ -599,7 +829,8 @@ kit_dock_workspace :: proc(
     dock:        ^Dock_State,
     bounds:      UI_Rect,
     gap_phys_px: f32,
-    drop_mode:   Dock_Drop_Mode = .Hybrid,
+    drop_mode:   Dock_Drop_Mode   = .Hybrid,
+    sample:      ^TSN_Stream_Demo = nil,
 ) -> (changed: bool) {
     t     := k.theme
     ui    := k.ui
@@ -641,7 +872,7 @@ kit_dock_workspace :: proc(
     // 2. Render every live visible dock group.
     for i in 0 ..< DOCK_NODE_CAPACITY {
         if tree.nodes[i].kind == .Group {
-            if kit_dock_group(k, dock, i32(i)) {
+            if kit_dock_group(k, dock, i32(i), sample) {
                 changed = true
             }
         }

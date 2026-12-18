@@ -2,7 +2,9 @@ package main
 
 import "base:runtime"
 import "core:math"
+import "core:mem"
 import "core:strings"
+import "core:unicode/utf8"
 
 // =================================================================================================
 // Generic Immediate-Mode UI Core: Box Tree, UI_Box_Flags Combinators, Flexbox-Lite Layout, Signals
@@ -12,6 +14,7 @@ import "core:strings"
 UI_BOX_CAPACITY          :: 2048
 UI_CACHE_CAPACITY        :: 4096 // Power of 2 for bitmask probing
 UI_PARENT_STACK_CAPACITY :: 32
+UI_TEXT_EDIT_CAPACITY    :: 256  // Single active text-field scratch buffer (0 heap allocs)
 
 #assert((UI_CACHE_CAPACITY & (UI_CACHE_CAPACITY - 1)) == 0)
 
@@ -53,11 +56,12 @@ UI_Box_Flag :: enum u32 {
     Clickable,       // Left press/release -> hovered, pressed, active, clicked
     Focusable,       // Tab / Shift+Tab focus ring + Space / Enter activation
     Draggable,       // While active, fills sig.dragging, drag_start_px, drag_delta_px, drag_total_px
+    Editable,        // Single-line text input: IBeam cursor, preserves Space/Enter for text editing
     Draw_Background, // Emits fill / vertical gradient / top inset
     Draw_Border,     // Emits borders_px
     Draw_Shadow,     // Emits soft drop shadow
     Draw_Text,       // Measures and draws box.text
-    Clip_Children,   // Clips descendants to this box's solved rect
+    Clip_Children,   // Clips descendants (and own text) to this box's solved rect
     Floating,        // Positioned directly at floating_rect (skips parent flow)
 }
 UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
@@ -93,9 +97,11 @@ UI_Box_Style :: struct {
 
     text_color:       Color_Rgba8_Packed,
     font_id:          Font_Id,
-    font_size_px:     f32, // Logical px
+    font_size_px:     f32,  // Logical px
     text_centered:    bool,
-    text_offset_y_px: f32, // Logical px (e.g. +1 px while pressed)
+    text_vcentered:   bool, // Vertically centered, horizontally left-aligned (inputs)
+    text_offset_x_px: f32,  // Logical px (e.g. horizontal scroll offset)
+    text_offset_y_px: f32,  // Logical px (e.g. +1 px while pressed)
 }
 
 // POD descriptor for scoped UI containers (zero-value = valid defaults: .Row, .Fit, .Start).
@@ -145,7 +151,25 @@ UI_Rect_Cache_Entry :: struct {
     occupied: bool,
 }
 
+UI_Text_Edit_State :: struct {
+    id:          UI_Id, // UI_ID_NONE when no text field is actively being edited
+    buf:         [UI_TEXT_EDIT_CAPACITY]u8,
+    len:         int,
+    cursor:      int,   // Byte offset into buf[0..<len]
+    mark:        int,   // Selection anchor byte offset (equal to cursor when no selection)
+    scroll_x_px: f32,   // Physical px horizontal scroll inside the input box
+    invalid:     bool,  // Optional validation highlight (e.g. out-of-range / non-numeric)
+}
+
+UI_Text_Edit_Result :: struct {
+    editing:   bool,
+    changed:   bool,
+    committed: bool,
+    cancelled: bool,
+}
+
 UI_State :: struct {
+    os:                   ^OS_State,
     window:               OS_Window_Handle,
     input:                ^Input_State,
     events:               ^OS_Event_Queue,
@@ -160,6 +184,7 @@ UI_State :: struct {
     active_drag_start_px: [2]f32,
     focus_id:             UI_Id,
     frame_start_focus:    UI_Id,
+    text_edit:            UI_Text_Edit_State,
 
     // Single-pass Tab / Shift+Tab focus traversal
     focus_step:           i8, // +1 = Tab, -1 = Shift+Tab
@@ -322,6 +347,7 @@ ui_anim_rect :: proc(ui: ^UI_State, current: ^UI_Rect, target: UI_Rect, speed: f
 
 ui_begin_frame :: proc(
     ui:              ^UI_State,
+    os:              ^OS_State,
     window:          OS_Window_Handle,
     input:           ^Input_State,
     events:          ^OS_Event_Queue,
@@ -331,9 +357,11 @@ ui_begin_frame :: proc(
     dt_s:            f32 = 1.0 / 60.0,
 ) {
     assert(ui != nil)
+    assert(os != nil)
     assert(input != nil)
     assert(events != nil)
 
+    ui.os                = os
     ui.window            = window
     ui.input             = input
     ui.events            = events
@@ -388,6 +416,13 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
 
     if .Left not_in ui.input.mouse_down {
         ui.active_id = UI_ID_NONE
+    }
+
+    // Clicking empty non-focusable space unfocuses an active text field cleanly.
+    if ui.text_edit.id != UI_ID_NONE && ui.focus_id == ui.text_edit.id {
+        if _, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
+            ui.focus_id = UI_ID_NONE
+        }
     }
 
     ui_layout_solve(ui)
@@ -555,13 +590,282 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
     }
 
     sig.focused = focusable && ui.focus_id == id
-    if sig.focused && .Clickable in flags {
+    if .Editable in flags && (sig.hovered || sig.active) {
+        ui.desired_cursor = .IBeam
+    }
+    if sig.focused && .Clickable in flags && .Editable not_in flags {
         if input_consume_key_press(ui.events, .Space) || input_consume_key_press(ui.events, .Enter) {
             sig.clicked = true
         }
     }
 
     return sig
+}
+
+// =================================================================================================
+// Single-Line UTF-8 Text Editing Engine (Zero Heap Allocs, Clipboard, Mouse Select, Scroll)
+// =================================================================================================
+
+@(private = "file")
+ui_utf8_prev_boundary :: proc(s: string, pos: int) -> int {
+    i := clamp(pos, 0, len(s))
+    if i == 0 do return 0
+    i -= 1
+    for i > 0 && (s[i] & 0xC0) == 0x80 {
+        i -= 1
+    }
+    return i
+}
+
+@(private = "file")
+ui_utf8_next_boundary :: proc(s: string, pos: int) -> int {
+    i := clamp(pos, 0, len(s))
+    if i >= len(s) do return len(s)
+    i += 1
+    for i < len(s) && (s[i] & 0xC0) == 0x80 {
+        i += 1
+    }
+    return i
+}
+
+@(private = "file")
+ui_text_edit_delete_selection :: proc(ed: ^UI_Text_Edit_State) -> bool {
+    if ed.cursor == ed.mark do return false
+    a := min(ed.cursor, ed.mark)
+    b := max(ed.cursor, ed.mark)
+    tail := ed.len - b
+    if tail > 0 {
+        mem.copy(&ed.buf[a], &ed.buf[b], tail)
+    }
+    ed.len    = a + tail
+    ed.cursor = a
+    ed.mark   = a
+    return true
+}
+
+@(private = "file")
+ui_text_edit_insert_bytes :: proc(ed: ^UI_Text_Edit_State, bytes: []u8) -> bool {
+    if len(bytes) == 0 do return false
+    _ = ui_text_edit_delete_selection(ed)
+    if ed.len + len(bytes) > UI_TEXT_EDIT_CAPACITY do return false
+
+    tail := ed.len - ed.cursor
+    if tail > 0 {
+        mem.copy(&ed.buf[ed.cursor + len(bytes)], &ed.buf[ed.cursor], tail)
+    }
+    mem.copy(&ed.buf[ed.cursor], raw_data(bytes), len(bytes))
+    ed.len    += len(bytes)
+    ed.cursor += len(bytes)
+    ed.mark    = ed.cursor
+    return true
+}
+
+@(private = "file")
+ui_text_byte_for_x :: proc(font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
+    if len(text) == 0 || target_x_px <= 0 do return 0
+    prev_x: f32 = 0
+    pos := 0
+    for pos < len(text) {
+        next_pos := ui_utf8_next_boundary(text, pos)
+        next_x   := text_measure(font_px, text[:next_pos], font_id).x
+        mid_x    := (prev_x + next_x) * 0.5
+        if target_x_px < mid_x do return pos
+        prev_x = next_x
+        pos    = next_pos
+    }
+    return len(text)
+}
+
+ui_text_edit_string :: proc(ed: ^UI_Text_Edit_State) -> string {
+    return string(ed.buf[:ed.len])
+}
+
+// Drives single-line editing for widget `id` using `UI_State.text_edit` while focused.
+// Caller supplies `initial_text` (loaded when focus enters) and handles `committed` / `changed`.
+ui_text_edit_step :: proc(
+    ui:           ^UI_State,
+    id:           UI_Id,
+    sig:          UI_Signal,
+    initial_text: string,
+    pad_x_px:     f32,
+    font_size_px: f32,
+    font_id:      Font_Id,
+) -> (res: UI_Text_Edit_Result) {
+    ed      := &ui.text_edit
+    scale   := ui.dpi_scale
+    font_px := font_size_px * scale
+
+    // Lost focus while this widget owned `text_edit` -> commit & release.
+    if ed.id == id && !sig.focused {
+        res.committed = true
+        ed.id         = UI_ID_NONE
+        ed.invalid    = false
+        return res
+    }
+
+    if !sig.focused do return res
+
+    // Newly focused -> load initial text into active scratch buffer.
+    if ed.id != id {
+        n := min(len(initial_text), UI_TEXT_EDIT_CAPACITY)
+        ed^ = UI_Text_Edit_State{
+            id     = id,
+            len    = n,
+            cursor = n,
+            mark   = 0 if !sig.pressed else n, // Tab-focus selects all; click places caret below
+        }
+        if n > 0 do mem.copy(&ed.buf[0], raw_data(initial_text), n)
+    }
+
+    res.editing = true
+    text_x0_px := sig.rect.x_px + pad_x_px * scale
+
+    // Mouse press / drag selection
+    if sig.pressed && sig.rect.width_px > 0 {
+        rel_x := ui.input.mouse_pos_px.x - text_x0_px + ed.scroll_x_px
+        pos   := ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
+        ed.cursor = pos
+        if .Shift not_in ui.input.modifiers {
+            ed.mark = pos
+        }
+    } else if sig.dragging && sig.rect.width_px > 0 {
+        rel_x := ui.input.mouse_pos_px.x - text_x0_px + ed.scroll_x_px
+        ed.cursor = ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
+    }
+
+    // Navigation & selection keys
+    shift := Key_Modifier_Set{ .Shift }
+    ctrl  := Key_Modifier_Set{ .Ctrl }
+
+    if input_consume_key_press(ui.events, .Left, {}, true) {
+        if ed.cursor != ed.mark {
+            ed.cursor = min(ed.cursor, ed.mark)
+        } else {
+            ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
+        }
+        ed.mark = ed.cursor
+    } else if input_consume_key_press(ui.events, .Left, shift, true) {
+        ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
+    }
+
+    if input_consume_key_press(ui.events, .Right, {}, true) {
+        if ed.cursor != ed.mark {
+            ed.cursor = max(ed.cursor, ed.mark)
+        } else {
+            ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
+        }
+        ed.mark = ed.cursor
+    } else if input_consume_key_press(ui.events, .Right, shift, true) {
+        ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
+    }
+
+    if input_consume_key_press(ui.events, .Home) {
+        ed.cursor = 0
+        ed.mark   = 0
+    } else if input_consume_key_press(ui.events, .Home, shift) {
+        ed.cursor = 0
+    }
+
+    if input_consume_key_press(ui.events, .End) {
+        ed.cursor = ed.len
+        ed.mark   = ed.len
+    } else if input_consume_key_press(ui.events, .End, shift) {
+        ed.cursor = ed.len
+    }
+
+    // Select All / Copy / Cut / Paste
+    if input_consume_key_press(ui.events, .A, ctrl) {
+        ed.mark   = 0
+        ed.cursor = ed.len
+    }
+    if input_consume_key_press(ui.events, .C, ctrl) {
+        if ed.cursor != ed.mark {
+            a := min(ed.cursor, ed.mark)
+            b := max(ed.cursor, ed.mark)
+            _ = os_clipboard_set(ui.os, ui.window, string(ed.buf[a:b]))
+        }
+    }
+    if input_consume_key_press(ui.events, .X, ctrl) {
+        if ed.cursor != ed.mark {
+            a := min(ed.cursor, ed.mark)
+            b := max(ed.cursor, ed.mark)
+            _ = os_clipboard_set(ui.os, ui.window, string(ed.buf[a:b]))
+            if ui_text_edit_delete_selection(ed) do res.changed = true
+        }
+    }
+    if input_consume_key_press(ui.events, .V, ctrl) {
+        if clip, ok := os_clipboard_get(ui.os, ui.window, context.temp_allocator); ok && len(clip) > 0 {
+            // Strip CR/LF so single-line inputs stay single-line.
+            for r in clip {
+                if r == '\r' || r == '\n' do continue
+                enc_buf, enc_len := utf8.encode_rune(r)
+                if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
+                    res.changed = true
+                }
+            }
+        }
+    }
+
+    // Deletion keys
+    if input_consume_key_press(ui.events, .Backspace, {}, true) ||
+       input_consume_key_press(ui.events, .Backspace, shift, true) {
+        if ui_text_edit_delete_selection(ed) {
+            res.changed = true
+        } else if ed.cursor > 0 {
+            prev := ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
+            ed.mark = prev
+            if ui_text_edit_delete_selection(ed) do res.changed = true
+        }
+    }
+    if input_consume_key_press(ui.events, .Delete, {}, true) {
+        if ui_text_edit_delete_selection(ed) {
+            res.changed = true
+        } else if ed.cursor < ed.len {
+            next := ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
+            ed.mark = next
+            if ui_text_edit_delete_selection(ed) do res.changed = true
+        }
+    }
+
+    // Typed characters (`WM_CHAR`)
+    for _ in 0 ..< OS_EVENT_CAPACITY {
+        r, ok := input_consume_text_char(ui.events, ui.window)
+        if !ok do break
+        enc_buf, enc_len := utf8.encode_rune(r)
+        if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
+            res.changed = true
+        }
+    }
+
+    // Commit (`Enter`) or Cancel (`Escape`)
+    if input_consume_key_press(ui.events, .Enter) {
+        res.committed = true
+        res.editing   = false
+        ui.focus_id   = UI_ID_NONE
+        ed.id         = UI_ID_NONE
+        ed.invalid    = false
+        return res
+    }
+    if input_consume_key_press(ui.events, .Escape) {
+        res.cancelled = true
+        res.editing   = false
+        ui.focus_id   = UI_ID_NONE
+        ed.id         = UI_ID_NONE
+        ed.invalid    = false
+        return res
+    }
+
+    // Keep caret scrolled inside the visible padded box width
+    inner_w_px := max(sig.rect.width_px - pad_x_px * 2 * scale, 1.0)
+    caret_x_px := text_measure(font_px, string(ed.buf[:ed.cursor]), font_id).x
+    if caret_x_px - ed.scroll_x_px > inner_w_px - 2 * scale {
+        ed.scroll_x_px = caret_x_px - (inner_w_px - 2 * scale)
+    } else if caret_x_px - ed.scroll_x_px < 0 {
+        ed.scroll_x_px = caret_x_px
+    }
+    ed.scroll_x_px = max(ed.scroll_x_px, 0)
+
+    return res
 }
 
 // =================================================================================================
@@ -763,9 +1067,35 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 text_sz := text_measure(font_px, b.text, s.font_id)
                 pos.x = r.x_px + (r.width_px  - text_sz.x) * 0.5
                 pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5
+            } else if s.text_vcentered {
+                text_sz := text_measure(font_px, b.text, s.font_id)
+                pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5
             }
+            pos.x += s.text_offset_x_px * scale
             pos.y += s.text_offset_y_px * scale
-            draw_text(pos, font_px, s.text_color, b.text, b.clip_px, s.font_id)
+
+            text_clip := b.clip_px
+            if .Clip_Children in b.flags {
+                pad_x := b.pad_px.x * scale
+                self_clip := [4]f32{
+                    r.x_px + pad_x,
+                    r.y_px,
+                    max(r.x_px + r.width_px - pad_x, r.x_px + pad_x),
+                    r.y_px + r.height_px,
+                }
+                if text_clip.z > text_clip.x && text_clip.w > text_clip.y {
+                    text_clip = {
+                        max(text_clip.x, self_clip.x),
+                        max(text_clip.y, self_clip.y),
+                        min(text_clip.z, self_clip.z),
+                        min(text_clip.w, self_clip.w),
+                    }
+                } else {
+                    text_clip = self_clip
+                }
+            }
+
+            draw_text(pos, font_px, s.text_color, b.text, text_clip, s.font_id)
         }
     }
 }

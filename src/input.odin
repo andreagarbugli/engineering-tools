@@ -224,3 +224,20 @@ input_consume_key_press :: proc(
     }
     return false
 }
+
+@(require_results)
+input_consume_text_char :: proc(
+    queue:  ^OS_Event_Queue,
+    window: OS_Window_Handle,
+) -> (codepoint: rune, ok: bool) {
+    mask := u32(OS_EVENT_CAPACITY - 1)
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
+        if ev.consumed do continue
+        if ev.kind == .Text_Char && ev.window == window {
+            ev.consumed = true
+            return ev.codepoint, true
+        }
+    }
+    return 0, false
+}

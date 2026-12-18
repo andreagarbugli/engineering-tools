@@ -28,12 +28,35 @@ Alloc_Counter :: struct {
     in_frame:          bool,
 }
 
+TSN_Shaper_Kind :: enum u8 {
+    Strict_Priority,
+    TAS_802_1Qbv,
+    CBS_802_1Qav,
+    ATS_802_1Qcr,
+}
+
+TSN_Stream_Name_Buf :: struct {
+    data: [64]u8,
+    len:  int,
+}
+
+TSN_Stream_Demo :: struct {
+    name:            TSN_Stream_Name_Buf `ui:"Stream Name"`,
+    period_us:       u32                 `ui:"Cycle Period,us,min=10,max=1000000"`,
+    max_frame_bytes: u32                 `ui:"Max Frame,B,min=64,max=1522"`,
+    pcp:             u32                 `ui:"Priority (PCP),min=0,max=7"`,
+    jitter_ms:       f32                 `ui:"Max Jitter,ms,min=0.001,max=10.0"`,
+    shaper:          TSN_Shaper_Kind     `ui:"Traffic Shaper"`,
+    enabled:         bool                `ui:"Schedule Enabled"`,
+}
+
 App_State :: struct {
     os:                OS_State,
     input:             Input_State,
     ui:                UI_State,
     theme:             UI_Theme,
     dock:              Dock_State,
+    sample_stream:     TSN_Stream_Demo,
     main_window:       OS_Window_Handle,
     last_frame_tick:   time.Tick,
     cpu_last_duration: time.Duration,
@@ -99,6 +122,15 @@ main :: proc() {
     defer free(app)
     app.theme_kind = .Dark
     app.theme      = theme_make_dark()
+    default_name  := "PLC_Axis_01_Cyclic"
+    copy(app.sample_stream.name.data[:], default_name)
+    app.sample_stream.name.len        = len(default_name)
+    app.sample_stream.period_us       = 1000
+    app.sample_stream.max_frame_bytes = 256
+    app.sample_stream.pcp             = 6
+    app.sample_stream.jitter_ms       = 0.025
+    app.sample_stream.shaper          = .TAS_802_1Qbv
+    app.sample_stream.enabled         = true
     assert(os_init(&app.os))
     defer os_shutdown(&app.os)
 
@@ -151,7 +183,7 @@ main :: proc() {
 
         os_pump_events(&app.os)
         input_begin_frame(&app.input, &app.os.events)
-        has_modal := app.dock.drag.active || app.dock.add_popup_group >= 0
+        has_modal := app.dock.drag.active || app.dock.add_popup_group >= 0 || app.ui.text_edit.id != UI_ID_NONE
         if os_should_quit(&app.os) || (!has_modal && input_consume_key_press(&app.os.events, .Escape)) {
             app.os.should_quit = true
             break
@@ -187,7 +219,7 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
     app.last_frame_tick = frame_start_tick
     {
         ui_begin_frame(
-            &app.ui, app.main_window, &app.input, &app.os.events,
+            &app.ui, &app.os, app.main_window, &app.input, &app.os.events,
             win.client_width_px, win.client_height_px, win.dpi_scale, dt_s,
         )
         build_demo_scene(app)

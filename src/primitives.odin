@@ -146,7 +146,7 @@ build_demo_scene :: proc(app: ^App_State) {
     ui_spacer(ui)
 
     drop_mode := Dock_Drop_Mode.Compass if app.compass_drop else Dock_Drop_Mode.Hybrid
-    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, drop_mode) {
+    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, drop_mode, &app.sample_stream) {
         app.os.needs_redraw = true
     }
 
