@@ -64,6 +64,7 @@ App_State :: struct {
     flat_style:        bool,
     compass_drop:      bool,
     was_minimized:     bool,
+    ui_zoom:           f32,
 }
 
 app_context:   runtime.Context
@@ -131,6 +132,7 @@ main :: proc() {
     app.sample_stream.jitter_ms       = 0.025
     app.sample_stream.shaper          = .TAS_802_1Qbv
     app.sample_stream.enabled         = true
+    app.ui_zoom                       = 1.0
     assert(os_init(&app.os))
     defer os_shutdown(&app.os)
 
@@ -218,9 +220,23 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
     dt_s := clamp(f32(time.duration_seconds(time.tick_diff(app.last_frame_tick, frame_start_tick))), 0.001, 1.0 / 30.0)
     app.last_frame_tick = frame_start_tick
     {
+        mod_set := Key_Modifier_Set { .Ctrl }
+        if input_consume_key_press(&app.os.events, .Plus, mod_set, true) {
+            app.ui_zoom = min(app.ui_zoom + 0.125, 4.0)
+            app.os.needs_redraw = true
+        } else if input_consume_key_press(&app.os.events, .Minus, mod_set, true) {
+            app.ui_zoom = max(app.ui_zoom - 0.125, 0.75)
+            app.os.needs_redraw = true
+        } else if input_consume_key_press(&app.os.events, .Digit_0, mod_set) {
+            app.ui_zoom = 1.0
+            app.os.needs_redraw = true
+        }
+
+        effective_scale := win.dpi_scale * app.ui_zoom
+
         ui_begin_frame(
             &app.ui, &app.os, app.main_window, &app.input, &app.os.events,
-            win.client_width_px, win.client_height_px, win.dpi_scale, dt_s,
+            win.client_width_px, win.client_height_px, effective_scale, dt_s,
         )
         build_demo_scene(app)
         if ui_end_frame(&app.ui) {

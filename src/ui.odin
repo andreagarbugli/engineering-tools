@@ -13,10 +13,12 @@ import "core:unicode/utf8"
 
 UI_BOX_CAPACITY          :: 2048
 UI_CACHE_CAPACITY        :: 4096 // Power of 2 for bitmask probing
+UI_SCROLL_CACHE_CAPACITY :: 128  // Power of 2 for persistent per-container scroll offsets
 UI_PARENT_STACK_CAPACITY :: 32
 UI_TEXT_EDIT_CAPACITY    :: 256  // Single active text-field scratch buffer (0 heap allocs)
 
 #assert((UI_CACHE_CAPACITY & (UI_CACHE_CAPACITY - 1)) == 0)
+#assert((UI_SCROLL_CACHE_CAPACITY & (UI_SCROLL_CACHE_CAPACITY - 1)) == 0)
 
 UI_Id :: distinct u64
 UI_ID_NONE :: UI_Id(0)
@@ -62,6 +64,7 @@ UI_Box_Flag :: enum u32 {
     Draw_Shadow,     // Emits soft drop shadow
     Draw_Text,       // Measures and draws box.text
     Clip_Children,   // Clips descendants (and own text) to this box's solved rect
+    Scroll_Y,        // Offsets vertical children by scroll_y_px and tracks content height
     Floating,        // Positioned directly at floating_rect (skips parent flow)
 }
 UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
@@ -134,6 +137,7 @@ UI_Box :: struct {
     min_size_px:      [2]f32, // Logical px
     pad_px:           [2]f32, // Logical { horiz, vert }
     gap_px:           f32,    // Logical gap between children
+    scroll_y_px:      f32,    // Physical vertical scroll offset (used when .Scroll_Y in flags)
     floating_rect:    UI_Rect, // Physical px (used when .Floating in flags)
 
     style:            UI_Box_Style,
@@ -149,6 +153,14 @@ UI_Rect_Cache_Entry :: struct {
     id:       UI_Id,
     rect:     UI_Rect,
     occupied: bool,
+}
+
+UI_Scroll_Entry :: struct {
+    id:           UI_Id,
+    scroll_y_px:  f32,
+    content_h_px: f32,
+    view_h_px:    f32,
+    occupied:     bool,
 }
 
 UI_Text_Edit_State :: struct {
@@ -201,6 +213,7 @@ UI_State :: struct {
 
     // Last-frame solved rects keyed by UI_Id for inline immediate-mode hit testing
     rect_cache:           [UI_CACHE_CAPACITY]UI_Rect_Cache_Entry,
+    scroll_cache:         [UI_SCROLL_CACHE_CAPACITY]UI_Scroll_Entry,
 }
 
 // =================================================================================================
@@ -317,6 +330,39 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
 @(require_results)
 ui_last_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
     return ui_cache_get(ui, id)
+}
+
+@(private = "file")
+ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
+    mask := u64(UI_SCROLL_CACHE_CAPACITY - 1)
+    slot := ui_cache_slot_hash(id) & mask
+    for _ in 0 ..< UI_SCROLL_CACHE_CAPACITY {
+        e := &ui.scroll_cache[slot]
+        if !e.occupied {
+            e^ = UI_Scroll_Entry{ id = id, occupied = true }
+            return e
+        }
+        if e.id == id do return e
+        slot = (slot + 1) & mask
+    }
+    // Reset on overflow (never panics on long-running sessions with dynamic scroll IDs).
+    ui.scroll_cache = {}
+    e := &ui.scroll_cache[ui_cache_slot_hash(id) & mask]
+    e^ = UI_Scroll_Entry{ id = id, occupied = true }
+    return e
+}
+
+@(require_results)
+ui_scroll_info :: proc(ui: ^UI_State, id: UI_Id) -> (scroll_y_px, content_h_px, view_h_px: f32, ok: bool) {
+    mask := u64(UI_SCROLL_CACHE_CAPACITY - 1)
+    slot := ui_cache_slot_hash(id) & mask
+    for _ in 0 ..< UI_SCROLL_CACHE_CAPACITY {
+        e := &ui.scroll_cache[slot]
+        if !e.occupied do return 0, 0, 0, false
+        if e.id == id  do return e.scroll_y_px, e.content_h_px, e.view_h_px, true
+        slot = (slot + 1) & mask
+    }
+    return 0, 0, 0, false
 }
 
 // Frame-rate-independent exponential ease (`1 - exp(-speed * dt_s)`).
@@ -515,6 +561,37 @@ ui_floating_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_lo
     d := desc
     d.flags += { .Floating }
     return ui_push_container(ui, .Col, d, loc)
+}
+
+// Vertically scrollable column container (mouse wheel + clamped scroll_y_px + Clip_Children).
+@(deferred_in_out = ui_pop_container)
+ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    id    := ui_id_from_string(ui, desc.id, loc)
+    entry := ui_scroll_get_or_create(ui, id)
+
+    if last_rect, ok := ui_cache_get(ui, id); ok {
+        if ui.input.mouse_window == ui.window && ui_rect_contains(last_rect, ui.input.mouse_pos_px) && ui.input.wheel_delta != 0 {
+            entry.scroll_y_px -= ui.input.wheel_delta * 36.0 * ui.dpi_scale
+        }
+    }
+    max_scroll := max(entry.content_h_px - entry.view_h_px, 0)
+    entry.scroll_y_px = clamp(entry.scroll_y_px, 0, max_scroll)
+
+    box_idx := ui_push_box(ui, UI_Box{
+        id            = id,
+        flags         = desc.flags | { .Clip_Children, .Scroll_Y } | ui_draw_flags_from_style(desc.style),
+        axis          = .Col,
+        cross_align   = desc.cross_align,
+        size          = { desc.width, desc.height },
+        min_size_px   = desc.min_size_px,
+        pad_px        = desc.pad_px,
+        gap_px        = desc.gap_px,
+        scroll_y_px   = entry.scroll_y_px,
+        floating_rect = desc.floating_rect,
+        style         = desc.style,
+    })
+    ui_push_parent(ui, box_idx)
+    return true
 }
 
 ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
@@ -996,6 +1073,10 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         remaining_px  := max(inner_size[main_axis] - used_non_grow_px - total_gaps_px, 0)
 
         cursor_main_px := inner_pos[main_axis]
+        if .Scroll_Y in b.flags && b.axis == .Col {
+            cursor_main_px -= b.scroll_y_px
+        }
+        start_main_px := cursor_main_px
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
             if .Floating in child.flags do continue
@@ -1023,6 +1104,14 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
             child.clip_px = child_clip
             cursor_main_px += child.computed_size_px[main_axis] + gap_px
+        }
+
+        if .Scroll_Y in b.flags && b.axis == .Col {
+            content_h := max(cursor_main_px - start_main_px - gap_px, 0) if flow_child_count > 0 else 0
+            entry     := ui_scroll_get_or_create(ui, b.id)
+            entry.content_h_px = content_h
+            entry.view_h_px    = inner_size.y
+            entry.scroll_y_px  = clamp(entry.scroll_y_px, 0, max(content_h - inner_size.y, 0))
         }
     }
 }

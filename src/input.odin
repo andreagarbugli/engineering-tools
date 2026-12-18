@@ -40,6 +40,8 @@ Key_Code :: enum u8 {
     Ctrl,
     Alt,
     Super,
+    Plus,
+    Minus,
     A, B, C, D, E, F, G, H, I, J, K, L, M,
     N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
     Digit_0, Digit_1, Digit_2, Digit_3, Digit_4,

@@ -86,6 +86,43 @@ app_sync_theme :: proc(app: ^App_State) {
     rhi_text_gamma = t.text_gamma
 }
 
+// Dynamic field rule callback for the sample Inspector view (proves hybrid reflection + live rules).
+@(private = "file")
+demo_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> Kit_Field_Rule {
+    stream := cast(^TSN_Stream_Demo)user_data
+    rule: Kit_Field_Rule
+
+    // Live dynamic constraint: max jitter cannot exceed half the current cycle period!
+    if field_name == "jitter_ms" {
+        rule.min_f64   = 0.001
+        rule.max_f64   = max(f64(stream.period_us) * 0.0005, 0.001)
+        rule.has_range = true
+    }
+
+    // Dynamic read-only state: disabling schedule locks all timing parameters except name & enabled.
+    if !stream.enabled && field_name != "name" && field_name != "enabled" {
+        rule.read_only = true
+    }
+
+    return rule
+}
+
+// App-level view dispatcher passed to the 100% generic `kit_dock_workspace`.
+@(private = "file")
+demo_draw_dock_view :: proc(user_data: rawptr, k: UI_Kit, view_id: string, group_idx: i32) -> (handled: bool, changed: bool) {
+    _ = group_idx
+    app := cast(^App_State)user_data
+    if view_id == "props" {
+        kit_heading(k, "Stream Properties", 13.0)
+        kit_mono(k, "Hybrid Reflection + Dynamic Rules  ·  Scrollable", .Dim, 11.0)
+        if kit_inspect_struct(k, &app.sample_stream, "stream", demo_stream_field_rule, &app.sample_stream) {
+            changed = true
+        }
+        return true, changed
+    }
+    return false, false
+}
+
 build_demo_scene :: proc(app: ^App_State) {
     frame_primitives_count = 0
     app_sync_theme(app)
@@ -146,7 +183,7 @@ build_demo_scene :: proc(app: ^App_State) {
     ui_spacer(ui)
 
     drop_mode := Dock_Drop_Mode.Compass if app.compass_drop else Dock_Drop_Mode.Hybrid
-    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, drop_mode, &app.sample_stream) {
+    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, drop_mode, demo_draw_dock_view, app) {
         app.os.needs_redraw = true
     }
 
