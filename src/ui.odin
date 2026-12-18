@@ -153,6 +153,7 @@ UI_State :: struct {
     dpi_scale:            f32,
     dt_s:                 f32,
     animating:            bool,
+    desired_cursor:       OS_Cursor,
 
     hot_id:               UI_Id,
     active_id:            UI_Id,
@@ -340,6 +341,7 @@ ui_begin_frame :: proc(
     ui.dpi_scale         = dpi_scale
     ui.dt_s              = clamp(dt_s, 0.001, 0.05)
     ui.animating         = false
+    ui.desired_cursor    = .Arrow
     ui.hot_id            = UI_ID_NONE
     ui.frame_start_focus = ui.focus_id
 

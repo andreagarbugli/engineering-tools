@@ -265,21 +265,36 @@ rhi_resize :: proc(width_px, height_px: i32) {
     rhi_swapchain_create_rtv()
 }
 
-rhi_glyph_atlas_upload_rows :: proc(pixels: []u8, min_y, max_y: u16) {
-    assert(max_y > min_y && max_y <= GLYPH_ATLAS_SIZE_PX)
+rhi_trim :: proc() {
+    if device == nil do return
+    dxgi_dev3: ^dxgi.IDevice3
+    if device->QueryInterface(dxgi.IDevice3_UUID, (^rawptr)(&dxgi_dev3)) >= 0 && dxgi_dev3 != nil {
+        defer dxgi_dev3->Release()
+        dxgi_dev3->Trim()
+    }
+}
+
+rhi_glyph_atlas_upload_rect :: proc(
+    x_px:            u16,
+    y_px:            u16,
+    width_px:        u16,
+    height_px:       u16,
+    pixels:          [^]u8,
+    row_pitch_bytes: u32,
+) {
+    assert(width_px > 0 && height_px > 0)
+    assert(u32(x_px) + u32(width_px) <= GLYPH_ATLAS_SIZE_PX)
+    assert(u32(y_px) + u32(height_px) <= GLYPH_ATLAS_SIZE_PX)
 
     box := d3d11.BOX{
-        left   = 0,
-        top    = u32(min_y),
+        left   = u32(x_px),
+        top    = u32(y_px),
         front  = 0,
-        right  = GLYPH_ATLAS_SIZE_PX,
-        bottom = u32(max_y),
+        right  = u32(x_px) + u32(width_px),
+        bottom = u32(y_px) + u32(height_px),
         back   = 1,
     }
-
-    row_offset := int(min_y) * GLYPH_ATLAS_SIZE_PX
-
-    device_context->UpdateSubresource(glyph_atlas_texture, 0, &box, &pixels[row_offset], GLYPH_ATLAS_SIZE_PX, 0)
+    device_context->UpdateSubresource(glyph_atlas_texture, 0, &box, pixels, row_pitch_bytes, 0)
 }
 
 
@@ -345,8 +360,6 @@ draw_scene :: proc(width_px, height_px: i32) {
         device_context->RSSetViewports(1, &viewport)
         device_context->RSSetScissorRects(1, &scissor)
         device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
-
-        text_flush_atlas_if_dirty()
 
         device_context->DrawInstanced(4, frame_primitives_count, 0, 0)
         frame_draw_count = 1

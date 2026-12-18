@@ -40,6 +40,7 @@ App_State :: struct {
     theme_kind:        Theme_Kind,
     flat_style:        bool,
     compass_drop:      bool,
+    was_minimized:     bool,
 }
 
 app_context:   runtime.Context
@@ -150,7 +151,8 @@ main :: proc() {
 
         os_pump_events(&app.os)
         input_begin_frame(&app.input, &app.os.events)
-        if os_should_quit(&app.os) || (!app.dock.drag.active && input_consume_key_press(&app.os.events, .Escape)) {
+        has_modal := app.dock.drag.active || app.dock.add_popup_group >= 0
+        if os_should_quit(&app.os) || (!has_modal && input_consume_key_press(&app.os.events, .Escape)) {
             app.os.should_quit = true
             break
         }
@@ -166,31 +168,39 @@ main :: proc() {
 
 render_frame :: proc(app: ^App_State, sync_interval: u32) {
     win := os_window_get(&app.os, app.main_window)
-    if !win.is_minimized && win.needs_resize {
+    if win.is_minimized {
+        if !app.was_minimized {
+            rhi_trim()
+            app.was_minimized = true
+        }
+        return
+    }
+    app.was_minimized = false
+
+    if win.needs_resize {
         rhi_resize(win.client_width_px, win.client_height_px)
         win.needs_resize = false
     }
 
-    if !win.is_minimized {
-        frame_start_tick := time.tick_now()
-        dt_s := clamp(f32(time.duration_seconds(time.tick_diff(app.last_frame_tick, frame_start_tick))), 0.001, 1.0 / 30.0)
-        app.last_frame_tick = frame_start_tick
-        {
-            ui_begin_frame(
-                &app.ui, app.main_window, &app.input, &app.os.events,
-                win.client_width_px, win.client_height_px, win.dpi_scale, dt_s,
-            )
-            build_demo_scene(app)
-            if ui_end_frame(&app.ui) {
-                app.os.needs_redraw = true
-            }
-            draw_scene(win.client_width_px, win.client_height_px)
+    frame_start_tick := time.tick_now()
+    dt_s := clamp(f32(time.duration_seconds(time.tick_diff(app.last_frame_tick, frame_start_tick))), 0.001, 1.0 / 30.0)
+    app.last_frame_tick = frame_start_tick
+    {
+        ui_begin_frame(
+            &app.ui, app.main_window, &app.input, &app.os.events,
+            win.client_width_px, win.client_height_px, win.dpi_scale, dt_s,
+        )
+        build_demo_scene(app)
+        if ui_end_frame(&app.ui) {
+            app.os.needs_redraw = true
         }
-        frame_end_tick := time.tick_now()
-        app.cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)
-
-        dxgi_swapchain->Present(sync_interval, {})
+        os_set_cursor(&app.os, app.ui.desired_cursor)
+        draw_scene(win.client_width_px, win.client_height_px)
     }
+    frame_end_tick := time.tick_now()
+    app.cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)
+
+    dxgi_swapchain->Present(sync_interval, {})
 
     title := fmt.tprintf(
         "%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",

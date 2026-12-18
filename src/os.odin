@@ -6,6 +6,14 @@ package main
 
 OS_WINDOW_CAPACITY :: 16
 
+OS_Cursor :: enum u8 {
+    Arrow,
+    Hand,
+    IBeam,
+    Resize_EW,
+    Resize_NS,
+}
+
 OS_Window_Handle :: struct {
     index: u16,
     gen:   u16, // 0 = invalid handle; bumped on every create/destroy to catch stale tickets
@@ -37,6 +45,7 @@ OS_Live_Resize_Proc :: #type proc(user_data: rawptr, window: OS_Window_Handle)
 OS_State :: struct {
     should_quit:         bool,
     needs_redraw:        bool,
+    cursor:              OS_Cursor,
     windows:             [OS_WINDOW_CAPACITY]OS_Window,
     events:              OS_Event_Queue,
     on_live_resize:      OS_Live_Resize_Proc,

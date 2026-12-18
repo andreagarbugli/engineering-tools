@@ -311,6 +311,7 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
     is_focused     := tree.focused_group == group_idx
     is_maximized   := tree.maximized_group == group_idx
     can_close      := dock_total_tab_count(tree) > 1
+    allow_bg       := dock.add_popup_group < 0
 
     pane_style := style_sheet(t) if is_doc else style_island(t)
     if is_focused {
@@ -343,7 +344,7 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
                 // Cache last-frame physical rect of this tab slot for tab-strip reorder hit-testing.
                 tab_row_id_str := fmt.tprintf("tab_row_%d_%d_%s", group_idx, ti, view_id)
                 if tr, ok := ui_last_rect(k.ui, ui_id_from_string(k.ui, tab_row_id_str)); ok {
-                    group.tab_rects[ti] = tr
+                    dock.active_tab_rects[group_idx][ti] = tr
                 }
 
                 // Outer tab frame holds sibling label + close button so click rects never overlap.
@@ -357,7 +358,7 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
                 }) {
                     tab_flags := UI_Box_Flags{ .Clickable, .Draggable, .Draw_Text }
                     tab_id    := ui_id_from_string(k.ui, fmt.tprintf("%s###tab_%d_%d_%s", title, group_idx, ti, view_id))
-                    tab_sig   := ui_interact(k.ui, tab_id, tab_flags)
+                    tab_sig   := ui_interact(k.ui, tab_id, tab_flags) if allow_bg else {}
                     if tab_sig.pressed {
                         group.active_tab   = ti
                         tree.focused_group = group_idx
@@ -398,7 +399,7 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
                     if can_close {
                         close_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
                         close_id    := ui_id_from_string(k.ui, fmt.tprintf("tab_x_%d_%d_%s", group_idx, ti, view_id))
-                        close_sig   := ui_interact(k.ui, close_id, close_flags)
+                        close_sig   := ui_interact(k.ui, close_id, close_flags) if allow_bg else {}
                         if close_sig.clicked {
                             close_tab_idx = ti
                         }
@@ -428,11 +429,45 @@ kit_dock_group :: proc(k: UI_Kit, dock: ^Dock_State, group_idx: i32) -> (changed
 
             ui_spacer(k.ui)
 
+            // "+" Add View catalogue popover button
+            add_open  := dock.add_popup_group == group_idx
+            add_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
+            add_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_add_%d", group_idx))
+            add_sig   := ui_interact(k.ui, add_id, add_flags) if allow_bg else {}
+            if add_sig.clicked {
+                if add_open {
+                    dock.add_popup_group = -1
+                } else {
+                    dock.add_popup_group     = group_idx
+                    dock.add_popup_anchor_px = { add_sig.rect.x_px + add_sig.rect.width_px, add_sig.rect.y_px + add_sig.rect.height_px }
+                }
+                changed = true
+            }
+
+            add_style := UI_Box_Style{
+                font_id       = .Sans_500,
+                font_size_px  = 13.5,
+                text_centered = true,
+                text_color    = t.lime_line if add_open else (t.ink if add_sig.hovered else t.dim),
+                radii_px      = radii_all(4),
+            }
+            if add_sig.hovered || add_open {
+                add_flags += { .Draw_Background }
+                add_style.fill_color = t.face2
+            }
+            _ = ui_push_box(k.ui, UI_Box{
+                id    = add_id,
+                flags = add_flags,
+                size  = { ui_px(22), ui_px(20) },
+                style = add_style,
+                text  = "+",
+            })
+
             // Maximize / Restore group toggle button (crisp vector icon box, zero font dependency).
             max_id_str := fmt.tprintf("dock_max_%d", group_idx)
             max_flags  := UI_Box_Flags{ .Clickable }
             max_id     := ui_id_from_string(k.ui, max_id_str)
-            max_sig    := ui_interact(k.ui, max_id, max_flags)
+            max_sig    := ui_interact(k.ui, max_id, max_flags) if allow_bg else {}
             if max_sig.clicked {
                 toggle_max = true
             }
@@ -578,12 +613,16 @@ kit_dock_workspace :: proc(
     splitter_moved := false
     min_pane_px    := 120.0 * scale
 
-    if !dock.drag.active {
+    if !dock.drag.active && dock.add_popup_group < 0 {
         for si in 0 ..< tree.splitter_count {
             sp    := tree.splitters[si]
             sp_id := ui_id_from_string(ui, fmt.tprintf("dock_sp_%d_%d", sp.split_node, sp.left_child_pos))
             sig   := ui_interact(ui, sp_id, { .Clickable, .Draggable, .Floating })
             splitter_sigs[si] = sig
+
+            if sig.hovered || sig.dragging {
+                ui.desired_cursor = .Resize_EW if sp.axis == .Row else .Resize_NS
+            }
 
             if sig.dragging {
                 cursor_axis := ui.input.mouse_pos_px.x if sp.axis == .Row else ui.input.mouse_pos_px.y
@@ -670,7 +709,7 @@ kit_dock_workspace :: proc(
         } else {
             src_tab_count := tree.nodes[dock.drag.src_group].tab_count
             target        := dock_hit_test_drop(
-                tree, bounds, ui.input.mouse_pos_px,
+                dock, bounds, ui.input.mouse_pos_px,
                 dock.drag.src_group, dock.drag.src_tab, src_tab_count,
                 drop_mode, gap_phys_px, scale,
             )
@@ -792,6 +831,103 @@ kit_dock_workspace :: proc(
                     },
                     text          = ghost_title,
                 })
+            }
+        }
+    }
+
+    // 5. Raised "+" Add-View catalogue popover (3-column compact grid, clamped to viewport).
+    if dock.add_popup_group >= 0 {
+        grp_valid := int(dock.add_popup_group) < DOCK_NODE_CAPACITY && tree.nodes[dock.add_popup_group].kind == .Group
+        if !grp_valid || dock.drag.active {
+            dock.add_popup_group = -1
+        } else if input_consume_key_press(ui.events, .Escape) {
+            dock.add_popup_group = -1
+            changed              = true
+        } else {
+            COLS       :: 3
+            rows       := (dock.view_count + COLS - 1) / COLS
+            col_w_px   := 156.0 * scale
+            row_h_px   := 22.0 * scale
+            pad_px     := 8.0 * scale
+            header_px  := 24.0 * scale
+            pop_w_px   := col_w_px * COLS + pad_px * 2 + 8.0 * scale
+            pop_h_px   := header_px + f32(rows) * row_h_px + pad_px * 2 + 6.0 * scale
+
+            pop_x := clamp(dock.add_popup_anchor_px.x - pop_w_px, 8.0 * scale, max(ui.viewport_size_px.x - pop_w_px - 8.0 * scale, 8.0 * scale))
+            pop_y := clamp(dock.add_popup_anchor_px.y + 4.0 * scale, 8.0 * scale, max(ui.viewport_size_px.y - pop_h_px - 8.0 * scale, 8.0 * scale))
+            pop_rect := UI_Rect{ pop_x, pop_y, pop_w_px, pop_h_px }
+
+            // Clicking outside the popover (after items had first chance) dismisses it cleanly.
+            if dock.add_popup_group >= 0 {
+                pop_style := UI_Box_Style{
+                    fill_color       = t.menu,
+                    border_color     = t.menu_edge,
+                    borders_px       = borders_all(1),
+                    radii_px         = radii_all(8),
+                    shadow_color     = t.pop_shadow,
+                    shadow_offset_px = { 0, 10 },
+                    shadow_blur_px   = 26,
+                }
+
+                if ui_floating_col(ui, {
+                    id            = "dock_add_popup",
+                    floating_rect = pop_rect,
+                    pad_px        = { 8, 8 },
+                    gap_px        = 4,
+                    style         = pop_style,
+                    flags         = { .Clip_Children },
+                }) {
+                    kit_mono(k, "ADD VIEW TO PANE", .Dim, 10.5)
+                    if ui_row(ui, { id = "add_cols", width = ui_grow(), gap_px = 4 }) {
+                        for col in 0 ..< COLS {
+                            if ui_col(ui, { id = fmt.tprintf("add_c_%d", col), width = ui_grow(), gap_px = 1 }) {
+                                start := col * rows
+                                end   := min(start + rows, dock.view_count)
+                                for vi in start ..< end {
+                                    v := &dock.views[vi]
+                                    item_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
+                                    item_id    := ui_id_from_string(ui, fmt.tprintf("add_v_%s", v.id))
+                                    item_sig   := ui_interact(ui, item_id, item_flags)
+                                    if item_sig.clicked {
+                                        if dock_add_tab(tree, dock.add_popup_group, v.id) {
+                                            changed = true
+                                        }
+                                        dock.add_popup_group = -1
+                                    }
+
+                                    item_style := UI_Box_Style{
+                                        font_id      = .Sans_500 if v.is_doc else .Sans_400,
+                                        font_size_px = 11.5,
+                                        text_color   = t.ink if item_sig.hovered else (t.ink2 if v.is_doc else t.dim),
+                                        radii_px     = radii_all(4),
+                                    }
+                                    if item_sig.hovered {
+                                        item_flags += { .Draw_Background }
+                                        item_style.fill_color = t.menu_hover
+                                    }
+
+                                    _ = ui_push_box(ui, UI_Box{
+                                        id     = item_id,
+                                        flags  = item_flags,
+                                        size   = { ui_grow(), ui_px(21) },
+                                        pad_px = { 6, 3 },
+                                        style  = item_style,
+                                        text   = v.title,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if dock.add_popup_group >= 0 {
+                    if down_pos, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
+                        if !ui_rect_contains(pop_rect, down_pos) {
+                            dock.add_popup_group = -1
+                            changed              = true
+                        }
+                    }
+                }
             }
         }
     }

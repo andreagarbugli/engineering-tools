@@ -44,7 +44,6 @@ Dock_Node :: struct {
 
     // Group fields (kind == .Group)
     tabs:        [DOCK_TABS_PER_GROUP_MAX]string,
-    tab_rects:   [DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Physical px, filled during UI draw for tab reorder
     tab_count:   int,
     active_tab:  int,
 
@@ -121,19 +120,22 @@ Dock_Drag_State :: struct {
 }
 
 Dock_State :: struct {
-    views:            [DOCK_VIEW_CATALOG_MAX]Dock_View_Info,
-    view_count:       int,
+    views:               [DOCK_VIEW_CATALOG_MAX]Dock_View_Info,
+    view_count:          int,
 
-    templates:        [DOCK_WORKSPACE_MAX]Dock_Workspace,
-    template_count:   int,
+    templates:           [DOCK_WORKSPACE_MAX]Dock_Workspace,
+    template_count:      int,
 
-    active_workspace: int,
-    active_tree:      Dock_Tree,
-    drag:             Dock_Drag_State,
+    active_workspace:    int,
+    active_tree:         Dock_Tree,
+    active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Stored once (not in templates!)
+    drag:                Dock_Drag_State,
+    add_popup_group:     i32, // -1 = closed
+    add_popup_anchor_px: [2]f32,
 
     // Startup arena for strings cloned out of parsed JSON (freed once on shutdown)
-    string_mem:       []byte,
-    string_arena:     mem.Arena,
+    string_mem:          []byte,
+    string_arena:        mem.Arena,
 }
 
 @(rodata)
@@ -164,7 +166,12 @@ dock_init :: proc(dock: ^Dock_State) {
     dock_load_workspaces_json(dock, WORKSPACES_JSON, str_alloc)
 
     assert(dock.template_count > 0)
+    dock.add_popup_group = -1
     dock_select_workspace(dock, 0)
+
+    when ODIN_DEBUG {
+        dock_fuzz_test(dock, 200)
+    }
 }
 
 dock_shutdown :: proc(dock: ^Dock_State) {
@@ -177,7 +184,9 @@ dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     assert(workspace_index >= 0 && workspace_index < dock.template_count)
     dock.active_workspace = workspace_index
     dock.active_tree      = dock.templates[workspace_index].tree
+    dock.active_tab_rects = {}
     dock.drag             = {}
+    dock.add_popup_group  = -1
 }
 
 @(require_results)
@@ -930,7 +939,7 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
 // hovered group, exact tab-strip `insert_index`, and physical-pixel preview rect.
 @(require_results)
 dock_hit_test_drop :: proc(
-    tree:          ^Dock_Tree,
+    dock:          ^Dock_State,
     bounds:        UI_Rect,
     cursor_px:     [2]f32,
     src_group:     i32,
@@ -940,7 +949,8 @@ dock_hit_test_drop :: proc(
     gap_phys_px:   f32,
     scale:         f32,
 ) -> Dock_Drop_Target {
-    assert(tree != nil)
+    assert(dock != nil)
+    tree := &dock.active_tree
     if !ui_rect_contains(bounds, cursor_px) do return { target_group = -1, hovered_group = -1 }
 
     hovered_group := dock_find_group_at(tree, cursor_px, gap_phys_px * 0.75)
@@ -969,9 +979,10 @@ dock_hit_test_drop :: proc(
     // 2. Tab strip hit-test (same-pane reorder AND cross-pane exact-slot insert, in BOTH modes).
     strip_h := 30.0 * scale
     if cursor_px.y < r.y_px + strip_h {
+        tab_rects  := &dock.active_tab_rects[hovered_group]
         insert_idx := g.tab_count
         for ti in 0 ..< g.tab_count {
-            tr := g.tab_rects[ti]
+            tr := tab_rects[ti]
             if tr.width_px <= 0 do continue
             mid_x := tr.x_px + tr.width_px * 0.5
             if cursor_px.x < mid_x {
@@ -986,10 +997,10 @@ dock_hit_test_drop :: proc(
         }
 
         bar_x := r.x_px + 6.0 * scale
-        if insert_idx < g.tab_count && g.tab_rects[insert_idx].width_px > 0 {
-            bar_x = g.tab_rects[insert_idx].x_px
-        } else if g.tab_count > 0 && g.tab_rects[g.tab_count - 1].width_px > 0 {
-            last := g.tab_rects[g.tab_count - 1]
+        if insert_idx < g.tab_count && tab_rects[insert_idx].width_px > 0 {
+            bar_x = tab_rects[insert_idx].x_px
+        } else if g.tab_count > 0 && tab_rects[g.tab_count - 1].width_px > 0 {
+            last := tab_rects[g.tab_count - 1]
             bar_x = last.x_px + last.width_px
         }
 
@@ -1293,4 +1304,88 @@ dock_place :: proc(
     }
 
     return false
+}
+
+// Appends `view_id` to `group_idx` (or activates it if already present in that group).
+@(require_results)
+dock_add_tab :: proc(tree: ^Dock_Tree, group_idx: i32, view_id: string) -> bool {
+    assert(tree != nil)
+    if group_idx < 0 || int(group_idx) >= DOCK_NODE_CAPACITY do return false
+    group := &tree.nodes[group_idx]
+    if group.kind != .Group do return false
+
+    for ti in 0 ..< group.tab_count {
+        if group.tabs[ti] == view_id {
+            group.active_tab   = ti
+            tree.focused_group = group_idx
+            return true
+        }
+    }
+
+    if group.tab_count >= DOCK_TABS_PER_GROUP_MAX do return false
+    group.tabs[group.tab_count] = view_id
+    group.active_tab            = group.tab_count
+    group.tab_count            += 1
+    tree.focused_group          = group_idx
+
+    assert(dock_validate(tree), "dock invariant violated after dock_add_tab")
+    return true
+}
+
+// Deterministic 200-random-moves invariant fuzz test across every loaded workspace template.
+dock_fuzz_test :: proc(dock: ^Dock_State, moves_per_workspace: int = 200) {
+    assert(dock != nil && dock.view_count > 0)
+
+    rng: u64 = 0x9e3779b97f4a7c15
+    next_u64 :: proc(state: ^u64) -> u64 {
+        x := state^
+        x ~= x << 13
+        x ~= x >> 7
+        x ~= x << 17
+        state^ = x
+        return x
+    }
+
+    zones := [?]Dock_Drop_Zone{
+        .Tab_Insert, .Center, .Left, .Right, .Top, .Bottom,
+        .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom,
+    }
+
+    tree := new(Dock_Tree, context.temp_allocator)
+    groups: [DOCK_NODE_CAPACITY]i32
+
+    for wi in 0 ..< dock.template_count {
+        tree^ = dock.templates[wi].tree
+        assert(dock_validate(tree), "workspace template failed dock_validate")
+
+        for _ in 0 ..< moves_per_workspace {
+            group_count := 0
+            for i in 0 ..< DOCK_NODE_CAPACITY {
+                if tree.nodes[i].kind == .Group {
+                    groups[group_count] = i32(i)
+                    group_count += 1
+                }
+            }
+            assert(group_count > 0)
+
+            action := next_u64(&rng) % 10
+            src_g  := groups[int(next_u64(&rng) % u64(group_count))]
+            src_t  := int(next_u64(&rng) % u64(tree.nodes[src_g].tab_count))
+
+            if action == 0 {
+                _ = dock_close_tab(tree, src_g, src_t)
+            } else if action == 1 {
+                v := dock.views[int(next_u64(&rng) % u64(dock.view_count))].id
+                _ = dock_add_tab(tree, src_g, v)
+            } else {
+                dst_g := groups[int(next_u64(&rng) % u64(group_count))]
+                zone  := zones[int(next_u64(&rng) % u64(len(zones)))]
+                ins   := int(next_u64(&rng) % u64(tree.nodes[dst_g].tab_count + 1))
+                _ = dock_place(tree, src_g, src_t, dst_g, zone, ins)
+            }
+
+            dock_solve_rects(tree, { 0, 0, 1440, 900 }, 6)
+            assert(dock_validate(tree), "dock fuzz test violated tree invariant")
+        }
+    }
 }

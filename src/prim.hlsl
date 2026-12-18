@@ -154,8 +154,8 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
 float4 ps_main(PS_Input input) : SV_Target {
     Primitive_Instance p = prims[input.prim_id];
 
-    // Stage 1: Per-instance clip rect
-    if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
+    // Stage 1: Per-instance clip rect (uniform per quad -> coherent [branch])
+    [branch] if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
         if (input.px_pos.x < p.clip_px.x || input.px_pos.y < p.clip_px.y ||
             input.px_pos.x > p.clip_px.z || input.px_pos.y > p.clip_px.w) {
             discard;
@@ -179,10 +179,10 @@ float4 ps_main(PS_Input input) : SV_Target {
 
             // Stage 3: Fill (solid or 2/3-stop vertical gradient) + optional top inset (--hi / --well-sh)
             float4 fill_col = unpack_rgba8(p.fill_color);
-            if (p.grad_stop > 0.0) {
+            [branch] if (p.grad_stop > 0.0) {
                 float  t       = saturate((input.px_pos.y - box_min.y) / max(p.size_px.y, 1.0));
                 float4 end_col = unpack_rgba8(p.fill_color_end);
-                if (p.grad_stop >= 1.0) {
+                [branch] if (p.grad_stop >= 1.0) {
                     fill_col = lerp(fill_col, end_col, t);
                 } else {
                     float4 mid_col = unpack_rgba8(p.fill_color_mid);
@@ -196,7 +196,7 @@ float4 ps_main(PS_Input input) : SV_Target {
 
             float4 fill_pm = float4(fill_col.rgb * fill_col.a, fill_col.a);
 
-            if ((p.kind_flags & PRIM_FLAG_HATCH) != 0) {
+            [branch] if ((p.kind_flags & PRIM_FLAG_HATCH) != 0) {
                 // 45-degree diagonal stripes every 8 px (3 px stripe width, 1 px AA)
                 float diag   = input.px_pos.x + input.px_pos.y;
                 float cell   = frac(diag / 8.0) * 8.0;
@@ -207,7 +207,7 @@ float4 ps_main(PS_Input input) : SV_Target {
                 fill_pm = hatch_pm + fill_pm * (1.0 - hatch_pm.a);
             }
 
-            if (p.inset_px > 0.0) {
+            [branch] if (p.inset_px > 0.0) {
                 float top_y   = box_min.y + p.borders_px.x;
                 float inset_t = (input.px_pos.y >= top_y) ? saturate(1.0 - (input.px_pos.y - top_y) / p.inset_px) : 0.0;
                 float4 in_col = unpack_rgba8(p.inset_color);
@@ -219,9 +219,9 @@ float4 ps_main(PS_Input input) : SV_Target {
 
             // Stage 4: Optional per-edge inner border, masked by outer_cov
             float4 surf_pm = fill_pm;
-            if (any(p.borders_px > 0.0)) {
+            [branch] if (any(p.borders_px > 0.0)) {
                 float d_inner;
-                if (p.borders_px.x == p.borders_px.y && p.borders_px.x == p.borders_px.z && p.borders_px.x == p.borders_px.w) {
+                [branch] if (p.borders_px.x == p.borders_px.y && p.borders_px.x == p.borders_px.z && p.borders_px.x == p.borders_px.w) {
                     // Fast path: uniform border is concentric with the outer SDF
                     d_inner = d_outer + p.borders_px.x;
                 } else {
@@ -255,7 +255,7 @@ float4 ps_main(PS_Input input) : SV_Target {
             surf_pm *= outer_cov;
 
             // Stage 5: Optional drop shadow behind surface (premultiplied SrcOver)
-            if (p.shadow_blur_px > 0.0) {
+            [branch] if (p.shadow_blur_px > 0.0) {
                 float  d_sh       = sd_rounded_box_4(input.px_pos - (center + p.shadow_offset_px), half_size, p.radii_px);
                 float  shadow_cov = smoothstep(p.shadow_blur_px, -p.shadow_blur_px, d_sh);
                 float4 sh_col     = unpack_rgba8(p.shadow_color);

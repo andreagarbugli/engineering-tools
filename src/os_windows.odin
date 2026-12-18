@@ -23,6 +23,7 @@ _OS_Window :: struct {
 
 _OS_State :: struct {
     prog_instance:    w32.HINSTANCE,
+    cursors:          [OS_Cursor]w32.HCURSOR,
     capture_buttons:  Mouse_Button_Set,
     high_surrogate:   u16,
     class_registered: bool,
@@ -312,6 +313,14 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             w32.SWP_NOZORDER | w32.SWP_NOACTIVATE,
         )
 
+    case w32.WM_SETCURSOR:
+        if w32.LOWORD(u32(lparam)) == w32.HTCLIENT {
+            w32.SetCursor(os.cursors[os.cursor])
+            result = 1
+        } else {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
     case w32.WM_PAINT:
         w32.ValidateRect(hwnd, nil)
         os.needs_redraw = true
@@ -343,11 +352,19 @@ os_init :: proc(os: ^OS_State) -> bool {
         w32.SetProcessDpiAwarenessContext(w32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
     }
 
+    os.cursors = {
+        .Arrow     = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_ARROW)),
+        .Hand      = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_HAND)),
+        .IBeam     = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_IBEAM)),
+        .Resize_EW = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_SIZEWE)),
+        .Resize_NS = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_SIZENS)),
+    }
+
     window_class := w32.WNDCLASSEXW{
         cbSize        = size_of(w32.WNDCLASSEXW),
         lpfnWndProc   = w32_window_procedure,
         hInstance     = os.prog_instance,
-        hCursor       = w32.LoadCursorW(nil, w32.LPCWSTR(w32._IDC_ARROW)),
+        hCursor       = os.cursors[.Arrow],
         hbrBackground = nil,
         lpszClassName = WINDOW_CLASS_NAME,
     }
@@ -359,6 +376,14 @@ os_init :: proc(os: ^OS_State) -> bool {
     os.class_registered = true
     w32_active_os = os
     return true
+}
+
+os_set_cursor :: proc(os: ^OS_State, cursor: OS_Cursor) {
+    assert(os != nil)
+    if os.cursor != cursor {
+        os.cursor = cursor
+        w32.SetCursor(os.cursors[cursor])
+    }
 }
 
 os_shutdown :: proc(os: ^OS_State) {
