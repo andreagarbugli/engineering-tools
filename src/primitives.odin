@@ -73,13 +73,13 @@ push_primitive :: proc(p: Primitive_Instance) {
 // =================================================================================================
 
 app_sync_theme :: proc(app: ^App_State) {
-    theme := theme_make_dark() if app.theme_kind == .Dark else theme_make_light()
+    t := theme_make_dark() if app.theme_kind == .Dark else theme_make_light()
     if app.flat_style {
-        theme_apply_flat(&theme)
+        theme_apply_flat(&t)
     }
-    app.ui.theme   = theme
-    clear_color    = theme.ground_f32
-    rhi_text_gamma = theme.text_gamma
+    app.theme      = t
+    clear_color    = t.ground_f32
+    rhi_text_gamma = t.text_gamma
 }
 
 build_demo_scene :: proc(app: ^App_State) {
@@ -87,74 +87,52 @@ build_demo_scene :: proc(app: ^App_State) {
     app_sync_theme(app)
 
     ui := &app.ui
+    t  := &app.theme
 
-    // Top bar (fixed height, full width, spacer pushes controls right)
+    // Top bar
     {
         ui_row(ui, "topbar", width = ui_grow(), height = ui_px(36), pad = { 10, 0 }, gap = 8, cross_align = .Center)
-        ui_label(ui, "haze-studio", font_size_px = 13.0, tone = .Primary, font = .Sans_600)
-        ui_label(ui, "pilot-festo-sew  r5", font_size_px = 11.5, tone = .Dim, font = .Mono_400)
+        widget_label(ui, t, "haze-studio", font_size_px = 13.0, font = .Sans_600)
         ui_spacer(ui)
-
-        style_label := "Tactile###style" if app.flat_style else "Flat###style"
-        if ui_button(ui, style_label).clicked {
+        if widget_button(ui, t, "Tactile###style" if app.flat_style else "Flat###style").clicked {
             app.flat_style      = !app.flat_style
             app.os.needs_redraw = true
         }
-        theme_label := "Light###theme" if app.theme_kind == .Dark else "Dark###theme"
-        if ui_button(ui, theme_label).clicked {
+        if widget_button(ui, t, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
             app.theme_kind      = .Light if app.theme_kind == .Dark else .Dark
-            app.os.needs_redraw = true
-        }
-        if ui_button(ui, "Reset###reset_top", style = .Primary).clicked {
-            app.click_count     = 0
             app.os.needs_redraw = true
         }
     }
 
-    // Main workspace row: fixed 240 px sidebar island + growing document sheet
+    // Workspace: sidebar island + main sheet
     {
-        ui_row(ui, "workspace", width = ui_grow(), height = ui_grow(), pad = { ui.theme.gap_px, 0 }, gap = ui.theme.gap_px)
+        ui_row(ui, "workspace", width = ui_grow(), height = ui_grow(), pad = { t.gap_px, 0 }, gap = t.gap_px)
 
-        // Left tool island (stub project & stream list)
         {
-            ui_col(ui, "sidebar", width = ui_px(240), height = ui_grow(), pad = { 12, 10 }, gap = 6, surface = .Island, clip = true)
-            ui_label(ui, "Project", font_size_px = 12.5, tone = .Primary, font = .Sans_600)
-            ui_label(ui, "Devices", font_size_px = 11.5, tone = .Dim, font = .Sans_500)
-            ui_label(ui, "  edge-automazione", font_size_px = 12.0, tone = .Secondary)
-            ui_label(ui, "  relyTsnBridge", font_size_px = 12.0, tone = .Secondary)
-            ui_label(ui, "  festo-cell", font_size_px = 12.0, tone = .Secondary)
-            ui_label(ui, "Streams", font_size_px = 11.5, tone = .Dim, font = .Sans_500)
-            ui_label(ui, "  s1   100 · 6   2 ms", font_size_px = 11.5, tone = .Accent, font = .Mono_500)
-            ui_label(ui, "  s2   300 · 0   -", font_size_px = 11.5, tone = .Secondary, font = .Mono_400)
+            ui_col(ui, "sidebar", width = ui_px(220), height = ui_grow(), pad = { 12, 10 }, gap = 6, style = style_island(t), clip = true)
+            widget_label(ui, t, "Streams", font_size_px = 12.5, font = .Sans_600)
+            widget_label(ui, t, "s1  100 · 6  2 ms", font_size_px = 11.5, tone = .Accent, font = .Mono_500)
+            widget_label(ui, t, "s2  300 · 0  -", font_size_px = 11.5, tone = .Secondary, font = .Mono_400)
         }
 
-        // Right main document sheet
         {
-            ui_col(ui, "document", width = ui_grow(), height = ui_grow(), pad = { 16, 14 }, gap = 10, surface = .Sheet, clip = true)
-            ui_label(ui, "Theme Tokens + IBM Plex Sans & Mono", font_size_px = 15.0, tone = .Primary, font = .Sans_600)
-            ui_label(ui, "Try Flat / Tactile and Dark / Light above — driven purely by UI_Theme data.", font_size_px = 12.5, tone = .Secondary)
+            ui_col(ui, "document", width = ui_grow(), height = ui_grow(), pad = { 16, 14 }, gap = 10, style = style_sheet(t), clip = true)
+            widget_label(ui, t, "Generic UI_Box_Style + Widget Kit", font_size_px = 14.0, font = .Sans_600)
 
-            // Sunken value well (numbers in IBM Plex Mono)
             {
-                ui_row(ui, "status_well", width = ui_grow(), pad = { 10, 6 }, gap = 16, cross_align = .Center, surface = .Well)
-                ui_label(ui, fmt.tprintf("Clicks: %d", app.click_count), font_size_px = 12.0, tone = .Accent, font = .Mono_500)
-                ui_label(ui, fmt.tprintf("Theme: %s (%s)", app.theme_kind == .Dark ? "Dark" : "Light", app.flat_style ? "Flat" : "Tactile"), font_size_px = 11.5, tone = .Secondary, font = .Mono_400)
-                ui_label(ui, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
+                ui_row(ui, "well", width = ui_grow(), pad = { 10, 6 }, gap = 14, cross_align = .Center, style = style_well(t))
+                widget_label(ui, t, fmt.tprintf("Clicks: %d", app.click_count), font_size_px = 12.0, tone = .Accent, font = .Mono_500)
+                widget_label(ui, t, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
             }
 
-            // Button bar using ui_spacer to push primary action right
             {
-                ui_row(ui, "action_bar", width = ui_grow(), gap = 8, cross_align = .Center)
-                if ui_button(ui, "Count +1###count").clicked {
+                ui_row(ui, "actions", width = ui_grow(), gap = 8, cross_align = .Center)
+                if widget_button(ui, t, "Count +1###count").clicked {
                     app.click_count    += 1
                     app.os.needs_redraw = true
                 }
-                if ui_button(ui, "Count +10###count10").clicked {
-                    app.click_count    += 10
-                    app.os.needs_redraw = true
-                }
                 ui_spacer(ui)
-                if ui_button(ui, "Reset###reset_doc", style = .Primary).clicked {
+                if widget_button(ui, t, "Reset###reset", primary = true).clicked {
                     app.click_count     = 0
                     app.os.needs_redraw = true
                 }
@@ -162,12 +140,9 @@ build_demo_scene :: proc(app: ^App_State) {
         }
     }
 
-    // Bottom status bar (24 px high)
+    // Bottom status bar
     {
-        ui_row(ui, "statusbar", width = ui_grow(), height = ui_px(24), pad = { 10, 0 }, gap = 16, cross_align = .Center)
-        ui_label(ui, "ops-1 watching", font_size_px = 11.5, tone = .Dim)
-        ui_label(ui, "Selected: s1 stream", font_size_px = 11.5, tone = .Secondary)
-        ui_spacer(ui)
-        ui_label(ui, "Sans 400/500/600 + Mono 400/500/600", font_size_px = 11.0, tone = .Dim, font = .Mono_400)
+        ui_row(ui, "status", width = ui_grow(), height = ui_px(24), pad = { 10, 0 }, cross_align = .Center)
+        widget_label(ui, t, "Ready", font_size_px = 11.5, tone = .Dim)
     }
 }

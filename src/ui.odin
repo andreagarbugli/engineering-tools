@@ -4,7 +4,8 @@ import "core:math"
 import "core:strings"
 
 // =================================================================================================
-// Immediate-Mode UI Core: Box Tree, Non-Recursive Flexbox-Lite Layout, and Interaction Signals
+// Generic Immediate-Mode UI Core: Box Tree, Non-Recursive Flexbox-Lite Layout, and Signals
+// (Zero theme/design-system coupling — widgets & themes compose on top via UI_Box_Style.)
 // =================================================================================================
 
 UI_BOX_CAPACITY          :: 2048
@@ -46,28 +47,6 @@ UI_Align :: enum u8 {
     End,
 }
 
-UI_Surface_Kind :: enum u8 {
-    None,
-    Island,
-    Sheet,
-    Well,
-    Button_Default,
-    Button_Primary,
-}
-
-UI_Text_Tone :: enum u8 {
-    Primary,
-    Secondary,
-    Dim,
-    Accent,
-    On_Lime,
-}
-
-UI_Button_Style :: enum u8 {
-    Default,
-    Primary,
-}
-
 UI_Signal :: struct {
     rect:    UI_Rect, // Last-frame solved rect (ready to anchor tooltips / popovers)
     hovered: bool,
@@ -75,6 +54,29 @@ UI_Signal :: struct {
     pressed: bool,
     clicked: bool,
     focused: bool,
+}
+
+// Generic visual properties for any UI_Box (logical px where noted; scaled by dpi_scale on draw).
+UI_Box_Style :: struct {
+    fill_color:       Color_Rgba8_Packed,
+    fill_color_mid:   Color_Rgba8_Packed,
+    fill_color_end:   Color_Rgba8_Packed,
+    grad_stop:        f32,
+    border_color:     Color_Rgba8_Packed,
+    borders_px:       [4]f32, // Physical px (Top, Right, Bottom, Left)
+    radii_px:         [4]f32, // Logical px (TL, TR, BR, BL)
+    shadow_color:     Color_Rgba8_Packed,
+    shadow_offset_px: [2]f32, // Logical px
+    shadow_blur_px:   f32,    // Logical px
+    inset_color:      Color_Rgba8_Packed,
+    inset_px:         f32,    // Logical px
+    kind_flags:       u32,    // Extra primitive flags (e.g. PRIM_FLAG_HATCH)
+
+    text_color:       Color_Rgba8_Packed,
+    font_id:          Font_Id,
+    font_size_px:     f32, // Logical px
+    text_centered:    bool,
+    text_offset_y_px: f32, // Logical px (e.g. +1 px while pressed)
 }
 
 UI_Scope :: struct {
@@ -97,13 +99,8 @@ UI_Box :: struct {
     gap_px:           f32,    // Logical gap between children
     clip_children:    bool,
 
-    surface:          UI_Surface_Kind,
+    style:            UI_Box_Style,
     text:             string,
-    font_id:          Font_Id,
-    font_size_px:     f32, // Logical px
-    text_tone:        UI_Text_Tone,
-    text_centered:    bool,
-    sig:              UI_Signal,
 
     // Solved physical-pixel geometry (filled by ui_layout_solve)
     computed_size_px: [2]f32,
@@ -123,7 +120,6 @@ UI_State :: struct {
     events:            ^OS_Event_Queue,
     viewport_size_px:  [2]f32,
     dpi_scale:         f32,
-    theme:             UI_Theme,
 
     hot_id:            UI_Id,
     active_id:         UI_Id,
@@ -145,7 +141,6 @@ UI_State :: struct {
 
     // Last-frame solved rects keyed by UI_Id for inline immediate-mode hit testing
     rect_cache:        [UI_CACHE_CAPACITY]UI_Rect_Cache_Entry,
-    rect_cache_dirty:  bool,
 }
 
 // =================================================================================================
@@ -184,7 +179,6 @@ ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) 
     } else if len(text) > 0 {
         hash = ui_hash_combine(parent_seed, text)
     } else {
-        // Anonymous layout box -> deterministic compile-time ID from source location.
         hash = ui_hash_combine(parent_seed, loc.file_path)
         hash = (hash ~ u64(loc.line))   * 0x100000001b3
         hash = (hash ~ u64(loc.column)) * 0x100000001b3
@@ -240,9 +234,6 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
     for _ in 0 ..< UI_CACHE_CAPACITY {
         entry := &ui.rect_cache[slot]
         if !entry.occupied || entry.id == id {
-            if !entry.occupied || entry.rect != rect {
-                ui.rect_cache_dirty = true
-            }
             entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, occupied = true }
             return
         }
@@ -256,13 +247,13 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
 // =================================================================================================
 
 ui_begin_frame :: proc(
-    ui:               ^UI_State,
-    window:           OS_Window_Handle,
-    input:            ^Input_State,
-    events:           ^OS_Event_Queue,
-    viewport_width:   i32,
-    viewport_height:  i32,
-    dpi_scale:        f32,
+    ui:              ^UI_State,
+    window:          OS_Window_Handle,
+    input:           ^Input_State,
+    events:          ^OS_Event_Queue,
+    viewport_width:  i32,
+    viewport_height: i32,
+    dpi_scale:       f32,
 ) {
     assert(ui != nil)
     assert(input != nil)
@@ -275,7 +266,6 @@ ui_begin_frame :: proc(
     ui.dpi_scale         = dpi_scale
     ui.hot_id            = UI_ID_NONE
     ui.frame_start_focus = ui.focus_id
-    ui.rect_cache_dirty  = false
 
     ui.focus_step        = 0
     ui.focus_next_widget = false
@@ -289,12 +279,12 @@ ui_begin_frame :: proc(
         ui.focus_step = +1
     }
 
-    // Reset per-frame box tree and seed root box (index 0) covering the full viewport.
-    ui.box_count    = 1
-    ui.parent_depth = 1
+    // Seed root box (index 0) covering the full viewport.
+    ui.box_count       = 1
+    ui.parent_depth    = 1
     ui.parent_stack[0] = 0
     ui.boxes[0] = UI_Box{
-        id               = ui_hash_root_id(),
+        id               = UI_Id(0x524f4f545f554930), // "ROOT_UI0"
         parent           = -1,
         first_child      = -1,
         last_child       = -1,
@@ -305,17 +295,11 @@ ui_begin_frame :: proc(
     }
 }
 
-@(private = "file")
-ui_hash_root_id :: proc() -> UI_Id {
-    return UI_Id(0x524f4f545f554930) // "ROOT_UI0"
-}
-
 @(require_results)
 ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
     assert(ui != nil)
     assert(ui.parent_depth == 1, "unbalanced UI container push/pop")
 
-    // Wrap Tab / Shift+Tab around the first and last focusable widgets of the frame.
     if ui.focus_step == +1 {
         if ui.focus_next_widget || ui.focus_id == UI_ID_NONE {
             ui.focus_id = ui.first_focus_id
@@ -335,10 +319,9 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
 }
 
 // =================================================================================================
-// Box Tree Construction & Scoped Containers (@(deferred_out))
+// Generic Box Builders, Scoped Containers (@(deferred_out)), & Interaction
 // =================================================================================================
 
-@(private = "file")
 ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
     assert(ui.box_count < UI_BOX_CAPACITY, "UI_BOX_CAPACITY exceeded")
     assert(ui.parent_depth > 0)
@@ -382,14 +365,14 @@ ui_pop_parent :: proc(scope: UI_Scope) {
 @(deferred_out = ui_pop_parent)
 ui_row :: proc(
     ui:          ^UI_State,
-    id:          string          = "",
-    width:       UI_Size         = { .Fit, 0 },
-    height:      UI_Size         = { .Fit, 0 },
-    pad:         [2]f32          = {},
-    gap:         f32             = 0,
-    cross_align: UI_Align        = .Start,
-    surface:     UI_Surface_Kind = .None,
-    clip:        bool            = false,
+    id:          string       = "",
+    width:       UI_Size      = { .Fit, 0 },
+    height:      UI_Size      = { .Fit, 0 },
+    pad:         [2]f32       = {},
+    gap:         f32          = 0,
+    cross_align: UI_Align     = .Start,
+    style:       UI_Box_Style = {},
+    clip:        bool         = false,
     loc          := #caller_location,
 ) -> UI_Scope {
     box_idx := ui_push_box(ui, UI_Box{
@@ -399,7 +382,7 @@ ui_row :: proc(
         size          = { width, height },
         pad_px        = pad,
         gap_px        = gap,
-        surface       = surface,
+        style         = style,
         clip_children = clip,
     })
     ui_push_parent(ui, box_idx)
@@ -409,14 +392,14 @@ ui_row :: proc(
 @(deferred_out = ui_pop_parent)
 ui_col :: proc(
     ui:          ^UI_State,
-    id:          string          = "",
-    width:       UI_Size         = { .Fit, 0 },
-    height:      UI_Size         = { .Fit, 0 },
-    pad:         [2]f32          = {},
-    gap:         f32             = 0,
-    cross_align: UI_Align        = .Start,
-    surface:     UI_Surface_Kind = .None,
-    clip:        bool            = false,
+    id:          string       = "",
+    width:       UI_Size      = { .Fit, 0 },
+    height:      UI_Size      = { .Fit, 0 },
+    pad:         [2]f32       = {},
+    gap:         f32          = 0,
+    cross_align: UI_Align     = .Start,
+    style:       UI_Box_Style = {},
+    clip:        bool         = false,
     loc          := #caller_location,
 ) -> UI_Scope {
     box_idx := ui_push_box(ui, UI_Box{
@@ -426,7 +409,7 @@ ui_col :: proc(
         size          = { width, height },
         pad_px        = pad,
         gap_px        = gap,
-        surface       = surface,
+        style         = style,
         clip_children = clip,
     })
     ui_push_parent(ui, box_idx)
@@ -440,30 +423,10 @@ ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
     })
 }
 
-ui_label :: proc(
-    ui:           ^UI_State,
-    text:         string,
-    font_size_px: f32          = 12.5,
-    tone:         UI_Text_Tone = .Primary,
-    font:         Font_Id      = .Sans_400,
-    loc           := #caller_location,
-) {
-    _ = ui_push_box(ui, UI_Box{
-        id           = ui_id_from_string(ui, "", loc),
-        size         = { ui_fit(), ui_fit() },
-        text         = text,
-        font_id      = font,
-        font_size_px = font_size_px,
-        text_tone    = tone,
-    })
-}
-
-// =================================================================================================
-// Interaction & Widgets
-// =================================================================================================
-
+// Evaluates interaction against last frame's cached rect for `id`.
 @(require_results)
-ui_interact :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, has_rect: bool, focusable := true) -> UI_Signal {
+ui_interact :: proc(ui: ^UI_State, id: UI_Id, focusable := true) -> UI_Signal {
+    rect, has_rect := ui_cache_get(ui, id)
     sig := UI_Signal{ rect = rect }
 
     if focusable {
@@ -478,7 +441,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, has_rect: bool, foc
         } else if ui.focus_step == +1 && ui.focus_id == id {
             ui.focus_next_widget = true
         } else if ui.focus_step == -1 && ui.focus_id == id {
-            ui.focus_id   = ui.prev_focus_id // Wraps to last_focus_id in ui_end_frame if UI_ID_NONE.
+            ui.focus_id   = ui.prev_focus_id
             ui.focus_step = 0
         }
 
@@ -525,38 +488,8 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, has_rect: bool, foc
     return sig
 }
 
-ui_button :: proc(
-    ui:           ^UI_State,
-    label:        string,
-    style:        UI_Button_Style = .Default,
-    width:        UI_Size         = { .Fit, 0 },
-    min_width_px: f32             = 0,
-    loc           := #caller_location,
-) -> UI_Signal {
-    id              := ui_id_from_string(ui, label, loc)
-    display_text    := ui_display_label(label)
-    last_rect, ok   := ui_cache_get(ui, id)
-    sig             := ui_interact(ui, id, last_rect, ok, focusable = true)
-
-    _ = ui_push_box(ui, UI_Box{
-        id            = id,
-        size          = { width, ui_px(24) },
-        min_size_px   = { min_width_px, 24 },
-        pad_px        = { 10, 4 },
-        surface       = .Button_Primary if style == .Primary else .Button_Default,
-        text          = display_text,
-        font_id       = .Sans_500,
-        font_size_px  = 12.0,
-        text_tone     = .On_Lime if style == .Primary else .Primary,
-        text_centered = true,
-        sig           = sig,
-    })
-
-    return sig
-}
-
 // =================================================================================================
-// Non-Recursive 2-Pass Layout Solver + Draw Pass
+// Non-Recursive 2-Pass Layout Solver + Generic Draw Pass
 // =================================================================================================
 
 @(private = "file")
@@ -568,8 +501,8 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         b := &ui.boxes[i]
 
         text_size_px: [2]f32
-        if len(b.text) > 0 && b.font_size_px > 0 {
-            text_size_px = text_measure(b.font_size_px * scale, b.text, b.font_id)
+        if len(b.text) > 0 && b.style.font_size_px > 0 {
+            text_size_px = text_measure(b.style.font_size_px * scale, b.text, b.style.font_id)
         }
 
         main_axis  := int(b.axis)
@@ -646,7 +579,6 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
 
-            // Resolve cross-axis Percent and Grow immediately.
             switch child.size[cross_axis].kind {
             case .Percent:
                 child.computed_size_px[cross_axis] = inner_size[cross_axis] * child.size[cross_axis].value
@@ -655,7 +587,6 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             case .Fit, .Fixed_Px:
             }
 
-            // Resolve main-axis Percent; accumulate fixed/fit vs grow weights.
             switch child.size[main_axis].kind {
             case .Percent:
                 child.computed_size_px[main_axis] = inner_size[main_axis] * child.size[main_axis].value
@@ -702,141 +633,46 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 }
 
 @(private = "file")
-ui_tone_color :: proc(t: ^UI_Theme, tone: UI_Text_Tone) -> Color_Rgba8_Packed {
-    switch tone {
-    case .Primary:   return t.ink
-    case .Secondary: return t.ink2
-    case .Dim:       return t.dim
-    case .Accent:    return t.lime_line
-    case .On_Lime:   return t.on_lime
-    }
-    return t.ink
-}
-
-@(private = "file")
 ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
-    t     := &ui.theme
 
     for i := 1; i < ui.box_count; i += 1 {
         b := &ui.boxes[i]
         r := b.rect
+        s := b.style
 
-        switch b.surface {
-        case .None:
-        case .Island:
-            push_primitive(Primitive_Instance{
-                pos_px       = { r.x_px, r.y_px },
-                size_px      = { r.width_px, r.height_px },
-                radii_px     = radii_all(t.radius_panel_px * scale),
-                borders_px   = borders_all(1),
-                clip_px      = b.clip_px,
-                fill_color   = t.isle,
-                border_color = t.edge,
-            })
-
-        case .Sheet:
-            push_primitive(Primitive_Instance{
-                pos_px       = { r.x_px, r.y_px },
-                size_px      = { r.width_px, r.height_px },
-                radii_px     = radii_all(t.radius_panel_px * scale),
-                borders_px   = borders_all(1),
-                clip_px      = b.clip_px,
-                fill_color   = t.sheet,
-                border_color = t.edge2,
-            })
-
-        case .Well:
-            push_primitive(Primitive_Instance{
-                pos_px         = { r.x_px, r.y_px },
-                size_px        = { r.width_px, r.height_px },
-                radii_px       = radii_all(t.radius_well_px * scale),
-                borders_px     = borders_all(1),
-                clip_px        = b.clip_px,
-                grad_stop      = 1.0,
-                fill_color     = t.well,
-                fill_color_end = t.well2,
-                border_color   = t.well_edge,
-                inset_color    = t.well_shadow,
-                inset_px       = t.well_inset_px * scale,
-            })
-
-        case .Button_Default, .Button_Primary:
-            sig := b.sig
-            fill_top, fill_mid, fill_bot, border_col, shadow_col, inset_col: Color_Rgba8_Packed
-
-            if b.surface == .Button_Primary {
-                fill_top   = t.key_primary1
-                fill_mid   = t.key_primary2
-                fill_bot   = t.key_primary3
-                border_col = t.key_primary_edge
-                shadow_col = t.key_primary_shadow
-                inset_col  = t.key_primary_hi
-                if sig.hovered {
-                    fill_top = t.key_primary_hover1
-                    fill_mid = t.key_primary_hover2
-                    fill_bot = t.key_primary_hover3
-                }
-                if sig.active {
-                    fill_top  = t.key_primary_active1
-                    fill_mid  = t.key_primary_active2
-                    fill_bot  = t.key_primary_active3
-                    inset_col = t.key_active_inset
-                }
-            } else {
-                fill_top   = t.key1
-                fill_mid   = t.key2
-                fill_bot   = t.key3
-                border_col = t.key_edge
-                shadow_col = t.key_shadow
-                inset_col  = t.hi
-                if sig.hovered {
-                    fill_top   = t.key_hover1
-                    fill_mid   = t.key_hover2
-                    fill_bot   = t.key_hover3
-                    border_col = t.lit
-                }
-                if sig.active {
-                    fill_top  = t.key_active1
-                    fill_mid  = t.key_active2
-                    fill_bot  = t.key_active3
-                    inset_col = t.key_active_inset
-                }
-            }
-
-            if sig.focused {
-                border_col = t.lime_line
-            }
-
+        has_border := s.borders_px.x > 0 || s.borders_px.y > 0 || s.borders_px.z > 0 || s.borders_px.w > 0
+        if s.fill_color != 0 || has_border || s.shadow_blur_px > 0 {
             push_primitive(Primitive_Instance{
                 pos_px           = { r.x_px, r.y_px },
                 size_px          = { r.width_px, r.height_px },
-                radii_px         = radii_all(t.radius_key_px * scale),
-                borders_px       = borders_all(1),
+                radii_px         = s.radii_px * scale,
+                borders_px       = s.borders_px,
                 clip_px          = b.clip_px,
-                shadow_offset_px = { 0, 0 if sig.active else t.key_shadow_offset_y * scale },
-                shadow_blur_px   = 0 if sig.active else t.key_shadow_blur_px * scale,
-                grad_stop        = 0.55,
-                fill_color       = fill_top,
-                fill_color_mid   = fill_mid,
-                fill_color_end   = fill_bot,
-                border_color     = border_col,
-                shadow_color     = shadow_col,
-                inset_color      = inset_col,
-                inset_px         = t.key_inset_px,
+                shadow_offset_px = s.shadow_offset_px * scale,
+                shadow_blur_px   = s.shadow_blur_px * scale,
+                grad_stop        = s.grad_stop,
+                fill_color       = s.fill_color,
+                fill_color_mid   = s.fill_color_mid,
+                fill_color_end   = s.fill_color_end,
+                border_color     = s.border_color,
+                shadow_color     = s.shadow_color,
+                inset_color      = s.inset_color,
+                inset_px         = s.inset_px * scale,
+                kind_flags       = PRIM_KIND_RECT | s.kind_flags,
             })
         }
 
-        if len(b.text) > 0 && b.font_size_px > 0 {
-            font_px := b.font_size_px * scale
-            color   := ui_tone_color(t, b.text_tone)
+        if len(b.text) > 0 && s.font_size_px > 0 {
+            font_px := s.font_size_px * scale
             pos     := [2]f32{ r.x_px + b.pad_px.x * scale, r.y_px + b.pad_px.y * scale }
-            if b.text_centered {
-                text_sz := text_measure(font_px, b.text, b.font_id)
+            if s.text_centered {
+                text_sz := text_measure(font_px, b.text, s.font_id)
                 pos.x = r.x_px + (r.width_px  - text_sz.x) * 0.5
-                pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5 + (1.0 * scale if b.sig.active else 0)
+                pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5
             }
-            draw_text(pos, font_px, color, b.text, b.clip_px, b.font_id)
+            pos.y += s.text_offset_y_px * scale
+            draw_text(pos, font_px, s.text_color, b.text, b.clip_px, s.font_id)
         }
     }
 }
