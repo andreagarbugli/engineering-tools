@@ -112,6 +112,10 @@ build_demo_scene :: proc(app: ^App_State) {
         }
 
         ui_spacer(ui)
+        if kit_button(k, "Reset###ws_reset").clicked {
+            dock_select_workspace(&app.dock, app.dock.active_workspace)
+            app.os.needs_redraw = true
+        }
         if kit_switch(k, "Flat###flat_sw", &app.flat_style).clicked {
             app.os.needs_redraw = true
         }
@@ -131,17 +135,11 @@ build_demo_scene :: proc(app: ^App_State) {
         width_px  = max(ui.viewport_size_px.x - gap_phys_px * 2, 0),
         height_px = max(ui.viewport_size_px.y - dock_top_px - dock_bot_px - gap_phys_px, 0),
     }
-    dock_solve_rects(&app.dock.active_tree, dock_bounds, gap_phys_px)
-
     // Reserve flow space for the dock area so the bottom status bar sits at the bottom edge.
     ui_spacer(ui)
 
-    for i in 0 ..< DOCK_NODE_CAPACITY {
-        if app.dock.active_tree.nodes[i].kind == .Group {
-            if kit_dock_group(k, &app.dock, i32(i)) {
-                app.os.needs_redraw = true
-            }
-        }
+    if kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px) {
+        app.os.needs_redraw = true
     }
 
     // 3. Bottom status bar

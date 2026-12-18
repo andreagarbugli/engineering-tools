@@ -288,6 +288,8 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
     }
 
     assert(tree.root >= 0)
+    dock_prune_and_tidy(&tree)
+    assert(dock_validate(&tree), "invalid workspace tree in workspaces.json")
     return tree
 }
 
@@ -407,4 +409,310 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
             }
         }
     }
+}
+
+// =================================================================================================
+// Tree Queries, Mutations (Resize / Close / Maximize), Non-Recursive Prune+Tidy, & Invariants
+// =================================================================================================
+
+@(require_results)
+dock_group_count :: proc(tree: ^Dock_Tree) -> int {
+    assert(tree != nil)
+    count := 0
+    for n in tree.nodes {
+        if n.kind == .Group do count += 1
+    }
+    return count
+}
+
+@(require_results)
+dock_total_tab_count :: proc(tree: ^Dock_Tree) -> int {
+    assert(tree != nil)
+    count := 0
+    for n in tree.nodes {
+        if n.kind == .Group do count += n.tab_count
+    }
+    return count
+}
+
+@(private = "file")
+dock_first_group :: proc(tree: ^Dock_Tree) -> i32 {
+    for i in 0 ..< DOCK_NODE_CAPACITY {
+        if tree.nodes[i].kind == .Group do return i32(i)
+    }
+    return -1
+}
+
+@(private = "file")
+dock_remove_child_from_parent :: proc(tree: ^Dock_Tree, parent_idx: i32, child_idx: i32) {
+    if parent_idx < 0 do return
+    parent := &tree.nodes[parent_idx]
+    assert(parent.kind == .Split)
+
+    pos := -1
+    for ci in 0 ..< parent.child_count {
+        if parent.children[ci] == child_idx {
+            pos = ci
+            break
+        }
+    }
+    if pos < 0 do return
+
+    for ci := pos; ci < parent.child_count - 1; ci += 1 {
+        parent.children[ci] = parent.children[ci + 1]
+    }
+    parent.child_count -= 1
+    parent.children[parent.child_count] = 0
+}
+
+// Moves splitter `splitter_idx` directly to `cursor_axis_px` (X for .Row, Y for .Col), preserving
+// the sum of the two adjacent siblings' weights so other siblings stay stationary.
+@(require_results)
+dock_resize_splitter_to_cursor :: proc(
+    tree:           ^Dock_Tree,
+    splitter_idx:   int,
+    cursor_axis_px: f32,
+    gap_px:         f32,
+    min_pane_px:    f32,
+) -> bool {
+    assert(tree != nil)
+    if splitter_idx < 0 || splitter_idx >= tree.splitter_count do return false
+
+    sp    := tree.splitters[splitter_idx]
+    split := &tree.nodes[sp.split_node]
+    if split.kind != .Split || sp.left_child_pos < 0 || sp.left_child_pos + 1 >= split.child_count {
+        return false
+    }
+
+    a := &tree.nodes[split.children[sp.left_child_pos]]
+    b := &tree.nodes[split.children[sp.left_child_pos + 1]]
+
+    pair_start_px := a.rect.x_px if sp.axis == .Row else a.rect.y_px
+    a_px          := a.rect.width_px if sp.axis == .Row else a.rect.height_px
+    b_px          := b.rect.width_px if sp.axis == .Row else b.rect.height_px
+    pair_px       := a_px + b_px
+    if pair_px <= 1.0 do return false
+
+    pair_weight := max(a.weight, 0.01) + max(b.weight, 0.01)
+    min_px      := min(min_pane_px, pair_px * 0.5)
+    desired_px  := cursor_axis_px - pair_start_px - gap_px * 0.5
+    new_a_px    := clamp(desired_px, min_px, pair_px - min_px)
+    new_b_px    := pair_px - new_a_px
+
+    new_a_weight := max(pair_weight * (new_a_px / pair_px), 0.01)
+    new_b_weight := max(pair_weight * (new_b_px / pair_px), 0.01)
+    if math.abs(new_a_weight - a.weight) < 1e-4 && math.abs(new_b_weight - b.weight) < 1e-4 {
+        return false
+    }
+
+    a.weight = new_a_weight
+    b.weight = new_b_weight
+    return true
+}
+
+dock_toggle_maximize :: proc(tree: ^Dock_Tree, group_idx: i32) {
+    assert(tree != nil)
+    if tree.maximized_group == group_idx {
+        tree.maximized_group = -1
+        return
+    }
+    if group_idx >= 0 && int(group_idx) < DOCK_NODE_CAPACITY && tree.nodes[group_idx].kind == .Group {
+        tree.maximized_group = group_idx
+        tree.focused_group   = group_idx
+    }
+}
+
+// Closes one tab and prunes/tidies the tree. Refuses to close the last remaining tab in the tree.
+@(require_results)
+dock_close_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> bool {
+    assert(tree != nil)
+    if group_idx < 0 || int(group_idx) >= DOCK_NODE_CAPACITY do return false
+    group := &tree.nodes[group_idx]
+    if group.kind != .Group || tab_idx < 0 || tab_idx >= group.tab_count do return false
+    if dock_total_tab_count(tree) <= 1 do return false
+
+    for ti := tab_idx; ti < group.tab_count - 1; ti += 1 {
+        group.tabs[ti] = group.tabs[ti + 1]
+    }
+    group.tab_count -= 1
+    group.tabs[group.tab_count] = ""
+
+    if group.tab_count > 0 {
+        if tab_idx < group.active_tab {
+            group.active_tab -= 1
+        }
+        group.active_tab = clamp(group.active_tab, 0, group.tab_count - 1)
+    } else {
+        group.active_tab = 0
+        dock_prune_and_tidy(tree)
+    }
+
+    assert(dock_validate(tree), "dock tree invariant violated after dock_close_tab")
+    return true
+}
+
+// Non-recursive fixed-point prune & tidy:
+// 1. Drops empty groups and empty splits.
+// 2. Lifts 1-child splits (preserving weight).
+// 3. Flattens same-axis nested splits (rescaling child weights to preserve exact pixel shares).
+dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
+    assert(tree != nil)
+
+    for _ in 0 ..< DOCK_NODE_CAPACITY {
+        changed := false
+
+        for i in 0 ..< DOCK_NODE_CAPACITY {
+            idx := i32(i)
+            n   := &tree.nodes[i]
+            if n.kind == .None do continue
+
+            // 1. Empty group or empty split -> remove from parent and free slot.
+            if (n.kind == .Group && n.tab_count == 0) || (n.kind == .Split && n.child_count == 0) {
+                parent_idx := n.parent
+                dock_remove_child_from_parent(tree, parent_idx, idx)
+                if tree.root == idx do tree.root = -1
+                n^      = {}
+                changed = true
+                continue
+            }
+
+            // 2. 1-child split -> replace split with its sole child, keeping split's weight.
+            if n.kind == .Split && n.child_count == 1 {
+                only_idx   := n.children[0]
+                parent_idx := n.parent
+                tree.nodes[only_idx].parent = parent_idx
+                tree.nodes[only_idx].weight = n.weight
+
+                if parent_idx < 0 {
+                    tree.root = only_idx
+                } else {
+                    parent := &tree.nodes[parent_idx]
+                    for ci in 0 ..< parent.child_count {
+                        if parent.children[ci] == idx {
+                            parent.children[ci] = only_idx
+                            break
+                        }
+                    }
+                }
+                n^      = {}
+                changed = true
+                continue
+            }
+
+            // 3. Same-axis nested split -> splice children directly into parent split.
+            if n.kind == .Split && n.parent >= 0 {
+                parent_idx := n.parent
+                parent     := &tree.nodes[parent_idx]
+                if parent.kind == .Split && parent.axis == n.axis &&
+                   parent.child_count - 1 + n.child_count <= DOCK_CHILDREN_MAX {
+                    pos := -1
+                    for ci in 0 ..< parent.child_count {
+                        if parent.children[ci] == idx {
+                            pos = ci
+                            break
+                        }
+                    }
+                    if pos >= 0 {
+                        // Rescale spliced children so their combined share equals `n.weight`.
+                        sub_weight_sum: f32 = 0
+                        for ci in 0 ..< n.child_count {
+                            sub_weight_sum += max(tree.nodes[n.children[ci]].weight, 0.01)
+                        }
+                        scale := n.weight / max(sub_weight_sum, 0.01)
+
+                        shift := n.child_count - 1
+                        for ci := parent.child_count - 1; ci > pos; ci -= 1 {
+                            parent.children[ci + shift] = parent.children[ci]
+                        }
+                        for ci in 0 ..< n.child_count {
+                            child_idx := n.children[ci]
+                            parent.children[pos + ci]    = child_idx
+                            tree.nodes[child_idx].parent = parent_idx
+                            tree.nodes[child_idx].weight = max(tree.nodes[child_idx].weight * scale, 0.01)
+                        }
+                        parent.child_count += shift
+                        n^      = {}
+                        changed = true
+                        continue
+                    }
+                }
+            }
+        }
+
+        if !changed do break
+    }
+
+    // Repair focused / maximized pointers if their target group was pruned.
+    if tree.maximized_group >= 0 {
+        if int(tree.maximized_group) >= DOCK_NODE_CAPACITY || tree.nodes[tree.maximized_group].kind != .Group {
+            tree.maximized_group = -1
+        }
+    }
+    if tree.focused_group < 0 || int(tree.focused_group) >= DOCK_NODE_CAPACITY || tree.nodes[tree.focused_group].kind != .Group {
+        tree.focused_group = dock_first_group(tree)
+    }
+}
+
+// Non-recursive structural invariant checker (reused by M3.4 200-random-moves verification).
+@(require_results)
+dock_validate :: proc(tree: ^Dock_Tree) -> bool {
+    assert(tree != nil)
+    if tree.root < 0 || int(tree.root) >= DOCK_NODE_CAPACITY do return false
+    if tree.nodes[tree.root].kind == .None || tree.nodes[tree.root].parent != -1 do return false
+
+    live_count := 0
+    for n in tree.nodes {
+        if n.kind != .None do live_count += 1
+    }
+
+    Visit :: struct {
+        idx:   i32,
+        depth: int,
+    }
+    visited: [DOCK_NODE_CAPACITY]bool
+    stack:   [DOCK_NODE_CAPACITY]Visit
+    stack_count := 1
+    stack[0] = Visit{ idx = tree.root, depth = 0 }
+    reached_count := 0
+
+    for stack_count > 0 {
+        stack_count -= 1
+        v := stack[stack_count]
+        if v.depth > DOCK_DEPTH_MAX do return false
+        if v.idx < 0 || int(v.idx) >= DOCK_NODE_CAPACITY do return false
+        if visited[v.idx] do return false // Cycle!
+        visited[v.idx] = true
+        reached_count += 1
+
+        n := &tree.nodes[v.idx]
+        if n.weight <= 0 do return false
+
+        switch n.kind {
+        case .None:
+            return false
+        case .Group:
+            if n.tab_count < 1 || n.tab_count > DOCK_TABS_PER_GROUP_MAX do return false
+            if n.active_tab < 0 || n.active_tab >= n.tab_count do return false
+        case .Split:
+            if n.child_count < 2 || n.child_count > DOCK_CHILDREN_MAX do return false
+            for ci in 0 ..< n.child_count {
+                c_idx := n.children[ci]
+                if c_idx < 0 || int(c_idx) >= DOCK_NODE_CAPACITY do return false
+                child := &tree.nodes[c_idx]
+                if child.parent != v.idx do return false
+                if child.kind == .Split && child.axis == n.axis &&
+                   n.child_count - 1 + child.child_count <= DOCK_CHILDREN_MAX {
+                    return false // Unflattened same-axis split
+                }
+                assert(stack_count < DOCK_NODE_CAPACITY)
+                stack[stack_count] = Visit{ idx = c_idx, depth = v.depth + 1 }
+                stack_count += 1
+            }
+        }
+    }
+
+    if reached_count != live_count do return false // Orphan nodes left behind
+    if tree.focused_group < 0 || tree.nodes[tree.focused_group].kind != .Group do return false
+    if tree.maximized_group >= 0 && tree.nodes[tree.maximized_group].kind != .Group do return false
+    return true
 }
