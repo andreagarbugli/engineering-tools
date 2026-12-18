@@ -1,10 +1,11 @@
 package main
 
+import "base:runtime"
 import "core:math"
 import "core:strings"
 
 // =================================================================================================
-// Generic Immediate-Mode UI Core: Box Tree, Non-Recursive Flexbox-Lite Layout, and Signals
+// Generic Immediate-Mode UI Core: Box Tree, UI_Box_Flags Combinators, Flexbox-Lite Layout, Signals
 // (Zero theme/design-system coupling — widgets & themes compose on top via UI_Box_Style.)
 // =================================================================================================
 
@@ -47,13 +48,31 @@ UI_Align :: enum u8 {
     End,
 }
 
+// RAD-style composable behavior & render flags for any UI_Box.
+UI_Box_Flag :: enum u32 {
+    Clickable,       // Left press/release -> hovered, pressed, active, clicked
+    Focusable,       // Tab / Shift+Tab focus ring + Space / Enter activation
+    Draggable,       // While active, fills sig.dragging, drag_start_px, drag_delta_px, drag_total_px
+    Draw_Background, // Emits fill / vertical gradient / top inset
+    Draw_Border,     // Emits borders_px
+    Draw_Shadow,     // Emits soft drop shadow
+    Draw_Text,       // Measures and draws box.text
+    Clip_Children,   // Clips descendants to this box's solved rect
+    Floating,        // Positioned directly at floating_rect (skips parent flow)
+}
+UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
+
 UI_Signal :: struct {
-    rect:    UI_Rect, // Last-frame solved rect (ready to anchor tooltips / popovers)
-    hovered: bool,
-    active:  bool,
-    pressed: bool,
-    clicked: bool,
-    focused: bool,
+    rect:          UI_Rect, // Last-frame solved rect (ready to anchor tooltips / popovers)
+    hovered:       bool,
+    active:        bool,
+    pressed:       bool,
+    clicked:       bool,
+    dragging:      bool,
+    focused:       bool,
+    drag_start_px: [2]f32, // Physical px where drag started
+    drag_delta_px: [2]f32, // Physical px delta this frame
+    drag_total_px: [2]f32, // Physical px offset since drag start
 }
 
 // Generic visual properties for any UI_Box (logical px where noted; scaled by dpi_scale on draw).
@@ -79,12 +98,24 @@ UI_Box_Style :: struct {
     text_offset_y_px: f32, // Logical px (e.g. +1 px while pressed)
 }
 
-UI_Scope :: struct {
-    ui: ^UI_State,
+// POD descriptor for scoped UI containers (zero-value = valid defaults: .Row, .Fit, .Start).
+UI_Box_Desc :: struct {
+    id:            string,
+    axis:          UI_Axis,      // Default .Row (overridden by ui_row / ui_col / ui_floating_col)
+    width:         UI_Size,      // Default { .Fit, 0 }
+    height:        UI_Size,      // Default { .Fit, 0 }
+    min_size_px:   [2]f32,       // Logical px
+    pad_px:        [2]f32,       // Logical { horiz, vert }
+    gap_px:        f32,          // Logical gap between children
+    cross_align:   UI_Align,     // Default .Start
+    floating_rect: UI_Rect,      // Physical px (used when .Floating in flags)
+    flags:         UI_Box_Flags,
+    style:         UI_Box_Style,
 }
 
 UI_Box :: struct {
     id:               UI_Id,
+    flags:            UI_Box_Flags,
     parent:           i32,
     first_child:      i32,
     last_child:       i32,
@@ -97,9 +128,7 @@ UI_Box :: struct {
     min_size_px:      [2]f32, // Logical px
     pad_px:           [2]f32, // Logical { horiz, vert }
     gap_px:           f32,    // Logical gap between children
-    clip_children:    bool,
-    floating:         bool,    // Positioned directly at floating_rect (skips parent flow)
-    floating_rect:    UI_Rect, // Physical px
+    floating_rect:    UI_Rect, // Physical px (used when .Floating in flags)
 
     style:            UI_Box_Style,
     text:             string,
@@ -117,42 +146,55 @@ UI_Rect_Cache_Entry :: struct {
 }
 
 UI_State :: struct {
-    window:            OS_Window_Handle,
-    input:             ^Input_State,
-    events:            ^OS_Event_Queue,
-    viewport_size_px:  [2]f32,
-    dpi_scale:         f32,
+    window:               OS_Window_Handle,
+    input:                ^Input_State,
+    events:               ^OS_Event_Queue,
+    viewport_size_px:     [2]f32,
+    dpi_scale:            f32,
 
-    hot_id:            UI_Id,
-    active_id:         UI_Id,
-    focus_id:          UI_Id,
-    frame_start_focus: UI_Id,
+    hot_id:               UI_Id,
+    active_id:            UI_Id,
+    active_drag_start_px: [2]f32,
+    focus_id:             UI_Id,
+    frame_start_focus:    UI_Id,
 
     // Single-pass Tab / Shift+Tab focus traversal
-    focus_step:        i8, // +1 = Tab, -1 = Shift+Tab
-    focus_next_widget: bool,
-    first_focus_id:    UI_Id,
-    last_focus_id:     UI_Id,
-    prev_focus_id:     UI_Id,
+    focus_step:           i8, // +1 = Tab, -1 = Shift+Tab
+    focus_next_widget:    bool,
+    first_focus_id:       UI_Id,
+    last_focus_id:        UI_Id,
+    prev_focus_id:        UI_Id,
 
     // Flat pre-order per-frame box tree (zero heap allocs, zero recursion)
-    boxes:             [UI_BOX_CAPACITY]UI_Box,
-    box_count:         int,
-    parent_stack:      [UI_PARENT_STACK_CAPACITY]i32,
-    parent_depth:      int,
+    boxes:                [UI_BOX_CAPACITY]UI_Box,
+    box_count:            int,
+    parent_stack:         [UI_PARENT_STACK_CAPACITY]i32,
+    parent_depth:         int,
 
     // Last-frame solved rects keyed by UI_Id for inline immediate-mode hit testing
-    rect_cache:        [UI_CACHE_CAPACITY]UI_Rect_Cache_Entry,
+    rect_cache:           [UI_CACHE_CAPACITY]UI_Rect_Cache_Entry,
 }
 
 // =================================================================================================
-// Sizing Helpers & ID Hashing
+// Sizing Helpers, Draw Flag Inference, & ID Hashing
 // =================================================================================================
 
 ui_fit  :: proc() -> UI_Size                 { return { .Fit, 0 } }
 ui_px   :: proc(value_px: f32) -> UI_Size    { return { .Fixed_Px, value_px } }
 ui_grow :: proc(weight: f32 = 1.0) -> UI_Size { return { .Grow, weight } }
 ui_pct  :: proc(fraction: f32) -> UI_Size    { return { .Percent, fraction } }
+
+@(require_results)
+ui_draw_flags_from_style :: proc(s: UI_Box_Style, has_text := false) -> UI_Box_Flags {
+    flags: UI_Box_Flags
+    if s.fill_color != 0 do flags += { .Draw_Background }
+    if s.borders_px.x > 0 || s.borders_px.y > 0 || s.borders_px.z > 0 || s.borders_px.w > 0 {
+        flags += { .Draw_Border }
+    }
+    if s.shadow_blur_px > 0 do flags += { .Draw_Shadow }
+    if has_text && s.font_size_px > 0 do flags += { .Draw_Text }
+    return flags
+}
 
 @(require_results)
 ui_hash_combine :: proc(seed: u64, data: string) -> u64 {
@@ -321,7 +363,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
 }
 
 // =================================================================================================
-// Generic Box Builders, Scoped Containers (@(deferred_out)), & Interaction
+// Generic Box Builders, Scoped Containers (`if ui_row(ui, { ... }) { ... }`), & Interaction
 // =================================================================================================
 
 ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
@@ -359,90 +401,51 @@ ui_push_parent :: proc(ui: ^UI_State, box_idx: i32) {
 }
 
 @(private = "file")
-ui_pop_parent :: proc(scope: UI_Scope) {
-    assert(scope.ui.parent_depth > 1, "UI parent stack underflow")
-    scope.ui.parent_depth -= 1
-}
-
-@(deferred_out = ui_pop_parent)
-ui_row :: proc(
-    ui:          ^UI_State,
-    id:          string       = "",
-    width:       UI_Size      = { .Fit, 0 },
-    height:      UI_Size      = { .Fit, 0 },
-    pad:         [2]f32       = {},
-    gap:         f32          = 0,
-    cross_align: UI_Align     = .Start,
-    style:       UI_Box_Style = {},
-    clip:        bool         = false,
-    loc          := #caller_location,
-) -> UI_Scope {
+ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
     box_idx := ui_push_box(ui, UI_Box{
-        id            = ui_id_from_string(ui, id, loc),
-        axis          = .Row,
-        cross_align   = cross_align,
-        size          = { width, height },
-        pad_px        = pad,
-        gap_px        = gap,
-        style         = style,
-        clip_children = clip,
+        id            = ui_id_from_string(ui, desc.id, loc),
+        flags         = desc.flags | ui_draw_flags_from_style(desc.style),
+        axis          = axis,
+        cross_align   = desc.cross_align,
+        size          = { desc.width, desc.height },
+        min_size_px   = desc.min_size_px,
+        pad_px        = desc.pad_px,
+        gap_px        = desc.gap_px,
+        floating_rect = desc.floating_rect,
+        style         = desc.style,
     })
     ui_push_parent(ui, box_idx)
-    return UI_Scope{ ui = ui }
+    return true
 }
 
-@(deferred_out = ui_pop_parent)
-ui_col :: proc(
-    ui:          ^UI_State,
-    id:          string       = "",
-    width:       UI_Size      = { .Fit, 0 },
-    height:      UI_Size      = { .Fit, 0 },
-    pad:         [2]f32       = {},
-    gap:         f32          = 0,
-    cross_align: UI_Align     = .Start,
-    style:       UI_Box_Style = {},
-    clip:        bool         = false,
-    loc          := #caller_location,
-) -> UI_Scope {
-    box_idx := ui_push_box(ui, UI_Box{
-        id            = ui_id_from_string(ui, id, loc),
-        axis          = .Col,
-        cross_align   = cross_align,
-        size          = { width, height },
-        pad_px        = pad,
-        gap_px        = gap,
-        style         = style,
-        clip_children = clip,
-    })
-    ui_push_parent(ui, box_idx)
-    return UI_Scope{ ui = ui }
+@(private = "file")
+ui_pop_container :: proc(ui: ^UI_State, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
+    if entered {
+        assert(ui.parent_depth > 1, "UI parent stack underflow")
+        ui.parent_depth -= 1
+    }
 }
 
-@(deferred_out = ui_pop_parent)
-ui_floating_col :: proc(
-    ui:          ^UI_State,
-    id:          string       = "",
-    rect_px:     UI_Rect      = {},
-    pad:         [2]f32       = {},
-    gap:         f32          = 0,
-    cross_align: UI_Align     = .Start,
-    style:       UI_Box_Style = {},
-    clip:        bool         = false,
-    loc          := #caller_location,
-) -> UI_Scope {
-    box_idx := ui_push_box(ui, UI_Box{
-        id            = ui_id_from_string(ui, id, loc),
-        axis          = .Col,
-        cross_align   = cross_align,
-        pad_px        = pad,
-        gap_px        = gap,
-        style         = style,
-        clip_children = clip,
-        floating      = true,
-        floating_rect = rect_px,
-    })
-    ui_push_parent(ui, box_idx)
-    return UI_Scope{ ui = ui }
+@(deferred_in_out = ui_pop_container)
+ui_box :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(ui, desc.axis, desc, loc)
+}
+
+@(deferred_in_out = ui_pop_container)
+ui_row :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(ui, .Row, desc, loc)
+}
+
+@(deferred_in_out = ui_pop_container)
+ui_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(ui, .Col, desc, loc)
+}
+
+@(deferred_in_out = ui_pop_container)
+ui_floating_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    d := desc
+    d.flags += { .Floating }
+    return ui_push_container(ui, .Col, d, loc)
 }
 
 ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
@@ -452,12 +455,13 @@ ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
     })
 }
 
-// Evaluates interaction against last frame's cached rect for `id`.
+// Flag-driven interaction against last frame's cached rect for `id`.
 @(require_results)
-ui_interact :: proc(ui: ^UI_State, id: UI_Id, focusable := true) -> UI_Signal {
+ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal {
     rect, has_rect := ui_cache_get(ui, id)
     sig := UI_Signal{ rect = rect }
 
+    focusable := .Focusable in flags
     if focusable {
         if ui.first_focus_id == UI_ID_NONE {
             ui.first_focus_id = id
@@ -478,7 +482,8 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, focusable := true) -> UI_Signal {
         ui.last_focus_id = id
     }
 
-    if has_rect {
+    pointer_interactive := .Clickable in flags || .Draggable in flags
+    if has_rect && pointer_interactive {
         pointer_inside := ui.input.mouse_window == ui.window && ui_rect_contains(rect, ui.input.mouse_pos_px)
         if pointer_inside && (ui.active_id == UI_ID_NONE || ui.active_id == id) {
             ui.hot_id   = id
@@ -488,19 +493,27 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, focusable := true) -> UI_Signal {
         if ui.active_id == UI_ID_NONE {
             min_px := [2]f32{ rect.x_px, rect.y_px }
             max_px := [2]f32{ rect.x_px + rect.width_px, rect.y_px + rect.height_px }
-            if _, _, ok := input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, true, min_px, max_px); ok {
-                ui.active_id = id
+            if down_pos_px, _, ok := input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, true, min_px, max_px); ok {
+                ui.active_id            = id
+                ui.active_drag_start_px = down_pos_px
                 if focusable do ui.focus_id = id
-                sig.pressed  = true
+                sig.pressed = true
             }
         }
 
         if ui.active_id == id {
             sig.active = true
+            if .Draggable in flags {
+                sig.dragging      = true
+                sig.drag_start_px = ui.active_drag_start_px
+                sig.drag_delta_px = input_mouse_delta_px(ui.input)
+                sig.drag_total_px = ui.input.mouse_pos_px - ui.active_drag_start_px
+            }
             if up_pos_px, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, false); ok {
                 ui.active_id = UI_ID_NONE
                 sig.active   = false
-                if ui_rect_contains(rect, up_pos_px) {
+                sig.dragging = false
+                if .Clickable in flags && ui_rect_contains(rect, up_pos_px) {
                     sig.clicked = true
                 }
             }
@@ -508,7 +521,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, focusable := true) -> UI_Signal {
     }
 
     sig.focused = focusable && ui.focus_id == id
-    if sig.focused {
+    if sig.focused && .Clickable in flags {
         if input_consume_key_press(ui.events, .Space) || input_consume_key_press(ui.events, .Enter) {
             sig.clicked = true
         }
@@ -528,13 +541,13 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     // Pass 1 (Bottom-Up): Pre-order array walked backwards visits every child before its parent.
     for i := ui.box_count - 1; i >= 1; i -= 1 {
         b := &ui.boxes[i]
-        if b.floating {
+        if .Floating in b.flags {
             b.computed_size_px = { b.floating_rect.width_px, b.floating_rect.height_px }
             continue
         }
 
         text_size_px: [2]f32
-        if len(b.text) > 0 && b.style.font_size_px > 0 {
+        if .Draw_Text in b.flags && len(b.text) > 0 && b.style.font_size_px > 0 {
             text_size_px = text_measure(b.style.font_size_px * scale, b.text, b.style.font_id)
         }
 
@@ -545,7 +558,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         flow_child_count: u32 = 0
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
-            if child.floating do continue
+            if .Floating in child.flags do continue
             flow_child_count += 1
             children_size_px[main_axis] += child.computed_size_px[main_axis]
             if child.computed_size_px[cross_axis] > children_size_px[cross_axis] {
@@ -593,7 +606,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         }
 
         child_clip := b.clip_px
-        if b.clip_children {
+        if .Clip_Children in b.flags {
             box_clip := [4]f32{ b.rect.x_px, b.rect.y_px, b.rect.x_px + b.rect.width_px, b.rect.y_px + b.rect.height_px }
             if child_clip.z > child_clip.x && child_clip.w > child_clip.y {
                 child_clip = {
@@ -615,7 +628,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         flow_child_count: i32 = 0
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
-            if child.floating {
+            if .Floating in child.flags {
                 child.rect    = child.floating_rect
                 child.clip_px = child_clip
                 continue
@@ -647,7 +660,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         cursor_main_px := inner_pos[main_axis]
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
-            if child.floating do continue
+            if .Floating in child.flags do continue
             if child.size[main_axis].kind == .Grow && grow_weight_sum > 0 {
                 share := max(child.size[main_axis].value, 0.0001) / grow_weight_sum
                 child.computed_size_px[main_axis] = max(child.min_size_px[main_axis] * scale, remaining_px * share)
@@ -685,29 +698,31 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
         r := b.rect
         s := b.style
 
-        has_border := s.borders_px.x > 0 || s.borders_px.y > 0 || s.borders_px.z > 0 || s.borders_px.w > 0
-        if s.fill_color != 0 || has_border || s.shadow_blur_px > 0 {
+        draw_bg     := .Draw_Background in b.flags
+        draw_border := .Draw_Border in b.flags
+        draw_shadow := .Draw_Shadow in b.flags
+        if draw_bg || draw_border || draw_shadow {
             push_primitive(Primitive_Instance{
                 pos_px           = { r.x_px, r.y_px },
                 size_px          = { r.width_px, r.height_px },
                 radii_px         = s.radii_px * scale,
-                borders_px       = s.borders_px,
+                borders_px       = s.borders_px if draw_border else {},
                 clip_px          = b.clip_px,
-                shadow_offset_px = s.shadow_offset_px * scale,
-                shadow_blur_px   = s.shadow_blur_px * scale,
-                grad_stop        = s.grad_stop,
-                fill_color       = s.fill_color,
-                fill_color_mid   = s.fill_color_mid,
-                fill_color_end   = s.fill_color_end,
-                border_color     = s.border_color,
-                shadow_color     = s.shadow_color,
-                inset_color      = s.inset_color,
-                inset_px         = s.inset_px * scale,
+                shadow_offset_px = (s.shadow_offset_px * scale) if draw_shadow else {},
+                shadow_blur_px   = (s.shadow_blur_px * scale) if draw_shadow else 0,
+                grad_stop        = s.grad_stop if draw_bg else 0,
+                fill_color       = s.fill_color if draw_bg else 0,
+                fill_color_mid   = s.fill_color_mid if draw_bg else 0,
+                fill_color_end   = s.fill_color_end if draw_bg else 0,
+                border_color     = s.border_color if draw_border else 0,
+                shadow_color     = s.shadow_color if draw_shadow else 0,
+                inset_color      = s.inset_color if draw_bg else 0,
+                inset_px         = (s.inset_px * scale) if draw_bg else 0,
                 kind_flags       = PRIM_KIND_RECT | s.kind_flags,
             })
         }
 
-        if len(b.text) > 0 && s.font_size_px > 0 {
+        if .Draw_Text in b.flags && len(b.text) > 0 && s.font_size_px > 0 {
             font_px := s.font_size_px * scale
             pos     := [2]f32{ r.x_px + b.pad_px.x * scale, r.y_px + b.pad_px.y * scale }
             if s.text_centered {

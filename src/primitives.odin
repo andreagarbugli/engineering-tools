@@ -86,26 +86,25 @@ build_demo_scene :: proc(app: ^App_State) {
     frame_primitives_count = 0
     app_sync_theme(app)
 
-    ui    := &app.ui
-    t     := &app.theme
+    k     := kit_make(&app.ui, &app.theme)
+    ui    := k.ui
+    t     := k.theme
     scale := ui.dpi_scale
 
     TOPBAR_H_PX    :: f32(36)
     STATUSBAR_H_PX :: f32(24)
 
     // 1. Title / workspace bar (matches spec/sketch/index.html .title + .ws)
-    {
-        ui_row(ui, "topbar", width = ui_grow(), height = ui_px(TOPBAR_H_PX), pad = { 10, 0 }, gap = 10, cross_align = .Center)
-        widget_label(ui, t, "haze", font_size_px = 13.0, font = .Mono_600)
+    if ui_row(ui, { id = "topbar", width = ui_grow(), height = ui_px(TOPBAR_H_PX), pad_px = { 10, 0 }, gap_px = 10, cross_align = .Center }) {
+        kit_mono(k, "haze", .Primary, 13.0)
 
         // Sunken workspace switcher well with all 9 templates from assets/workspaces.json
         ws_well_style := style_well(t)
         ws_well_style.radii_px = radii_all(7)
-        {
-            ui_row(ui, "ws_well", pad = { 2, 2 }, gap = 2, cross_align = .Center, style = ws_well_style)
+        if ui_row(ui, { id = "ws_well", pad_px = { 2, 2 }, gap_px = 2, cross_align = .Center, style = ws_well_style }) {
             for wi in 0 ..< app.dock.template_count {
                 ws := &app.dock.templates[wi]
-                if widget_workspace_tab(ui, t, ws.name, wi == app.dock.active_workspace).clicked {
+                if kit_workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
                     dock_select_workspace(&app.dock, wi)
                     app.os.needs_redraw = true
                 }
@@ -113,11 +112,10 @@ build_demo_scene :: proc(app: ^App_State) {
         }
 
         ui_spacer(ui)
-        if widget_button(ui, t, "Tactile###style" if app.flat_style else "Flat###style").clicked {
-            app.flat_style      = !app.flat_style
+        if kit_switch(k, "Flat###flat_sw", &app.flat_style).clicked {
             app.os.needs_redraw = true
         }
-        if widget_button(ui, t, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
+        if kit_button(k, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
             app.theme_kind      = .Light if app.theme_kind == .Dark else .Dark
             app.os.needs_redraw = true
         }
@@ -140,19 +138,18 @@ build_demo_scene :: proc(app: ^App_State) {
 
     for i in 0 ..< DOCK_NODE_CAPACITY {
         if app.dock.active_tree.nodes[i].kind == .Group {
-            if widget_dock_group(ui, t, &app.dock, i32(i)) {
+            if kit_dock_group(k, &app.dock, i32(i)) {
                 app.os.needs_redraw = true
             }
         }
     }
 
     // 3. Bottom status bar
-    {
-        ui_row(ui, "status", width = ui_grow(), height = ui_px(STATUSBAR_H_PX), pad = { 12, 0 }, gap = 16, cross_align = .Center)
+    if ui_row(ui, { id = "status", width = ui_grow(), height = ui_px(STATUSBAR_H_PX), pad_px = { 12, 0 }, gap_px = 16, cross_align = .Center }) {
         ws_name := app.dock.templates[app.dock.active_workspace].name
-        widget_label(ui, t, fmt.tprintf("Workspace: %s", ws_name), font_size_px = 11.5, tone = .Secondary)
-        widget_label(ui, t, fmt.tprintf("Splitters: %d", app.dock.active_tree.splitter_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
+        kit_label(k, fmt.tprintf("Workspace: %s", ws_name), .Secondary)
+        kit_mono(k, fmt.tprintf("Splitters: %d", app.dock.active_tree.splitter_count))
         ui_spacer(ui)
-        widget_label(ui, t, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
+        kit_mono(k, fmt.tprintf("Boxes: %d", ui.box_count))
     }
 }

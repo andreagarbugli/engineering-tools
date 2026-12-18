@@ -1,0 +1,634 @@
+{
+ "about": "The workspace templates of the engineering app sketch. A node is a split (t \"s\", d \"r\" side by side or \"c\" stacked, w its share of the parent, k its children) or a tab group (t \"g\", w its share, tabs the view ids, on the open tab). A workspace is a template over one docking model: Reset returns to it, a changed layout can be saved under a new name.",
+ "workspaces": {
+  "Design": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 17,
+     "tabs": [
+      "project",
+      "library"
+     ],
+     "on": "project"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 58,
+     "k": [
+      {
+       "t": "g",
+       "w": 66,
+       "tabs": [
+        "cell",
+        "line"
+       ],
+       "on": "cell"
+      },
+      {
+       "t": "g",
+       "w": 34,
+       "tabs": [
+        "streams",
+        "problems",
+        "log"
+       ],
+       "on": "streams"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 25,
+     "k": [
+      {
+       "t": "g",
+       "w": 62,
+       "tabs": [
+        "props"
+       ],
+       "on": "props"
+      },
+      {
+       "t": "g",
+       "w": 38,
+       "tabs": [
+        "checks",
+        "runs"
+       ],
+       "on": "checks"
+      }
+     ]
+    }
+   ]
+  },
+  "Network": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 15,
+     "tabs": [
+      "project"
+     ],
+     "on": "project"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 61,
+     "k": [
+      {
+       "t": "s",
+       "d": "r",
+       "w": 56,
+       "k": [
+        {
+         "t": "g",
+         "w": 46,
+         "tabs": [
+          "ports",
+          "cell"
+         ],
+         "on": "ports"
+        },
+        {
+         "t": "g",
+         "w": 54,
+         "tabs": [
+          "vlan"
+         ],
+         "on": "vlan"
+        }
+       ]
+      },
+      {
+       "t": "g",
+       "w": 44,
+       "tabs": [
+        "budget",
+        "streams",
+        "facts"
+       ],
+       "on": "budget"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 24,
+     "k": [
+      {
+       "t": "g",
+       "w": 62,
+       "tabs": [
+        "props"
+       ],
+       "on": "props"
+      },
+      {
+       "t": "g",
+       "w": 38,
+       "tabs": [
+        "checks"
+       ],
+       "on": "checks"
+      }
+     ]
+    }
+   ]
+  },
+  "Timing": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "s",
+     "d": "c",
+     "w": 76,
+     "k": [
+      {
+       "t": "g",
+       "w": 33,
+       "tabs": [
+        "timeline"
+       ],
+       "on": "timeline"
+      },
+      {
+       "t": "s",
+       "d": "r",
+       "w": 37,
+       "k": [
+        {
+         "t": "g",
+         "w": 50,
+         "tabs": [
+          "latency"
+         ],
+         "on": "latency"
+        },
+        {
+         "t": "g",
+         "w": 50,
+         "tabs": [
+          "clock"
+         ],
+         "on": "clock"
+        }
+       ]
+      },
+      {
+       "t": "g",
+       "w": 30,
+       "tabs": [
+        "frames",
+        "streams"
+       ],
+       "on": "frames"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 24,
+     "k": [
+      {
+       "t": "g",
+       "w": 55,
+       "tabs": [
+        "props"
+       ],
+       "on": "props"
+      },
+      {
+       "t": "g",
+       "w": 45,
+       "tabs": [
+        "budget",
+        "checks"
+       ],
+       "on": "budget"
+      }
+     ]
+    }
+   ]
+  },
+  "Node": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 15,
+     "tabs": [
+      "nodes"
+     ],
+     "on": "nodes"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 57,
+     "k": [
+      {
+       "t": "g",
+       "w": 38,
+       "tabs": [
+        "cpus"
+       ],
+       "on": "cpus"
+      },
+      {
+       "t": "s",
+       "d": "r",
+       "w": 62,
+       "k": [
+        {
+         "t": "g",
+         "w": 52,
+         "tabs": [
+          "tasks"
+         ],
+         "on": "tasks"
+        },
+        {
+         "t": "g",
+         "w": 48,
+         "tabs": [
+          "jitter"
+         ],
+         "on": "jitter"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 28,
+     "k": [
+      {
+       "t": "g",
+       "w": 60,
+       "tabs": [
+        "tunables",
+        "props"
+       ],
+       "on": "tunables"
+      },
+      {
+       "t": "g",
+       "w": 40,
+       "tabs": [
+        "runs",
+        "agent",
+        "log"
+       ],
+       "on": "runs"
+      }
+     ]
+    }
+   ]
+  },
+  "Commission": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "s",
+     "d": "c",
+     "w": 29,
+     "k": [
+      {
+       "t": "g",
+       "w": 58,
+       "tabs": [
+        "checks"
+       ],
+       "on": "checks"
+      },
+      {
+       "t": "g",
+       "w": 42,
+       "tabs": [
+        "before"
+       ],
+       "on": "before"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 71,
+     "k": [
+      {
+       "t": "s",
+       "d": "r",
+       "w": 56,
+       "k": [
+        {
+         "t": "g",
+         "w": 58,
+         "tabs": [
+          "inventory",
+          "facts"
+         ],
+         "on": "inventory"
+        },
+        {
+         "t": "g",
+         "w": 42,
+         "tabs": [
+          "props"
+         ],
+         "on": "props"
+        }
+       ]
+      },
+      {
+       "t": "g",
+       "w": 44,
+       "tabs": [
+        "ports",
+        "terminal",
+        "frames",
+        "log"
+       ],
+       "on": "ports"
+      }
+     ]
+    }
+   ]
+  },
+  "Deploy": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 16,
+     "tabs": [
+      "project"
+     ],
+     "on": "project"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 58,
+     "k": [
+      {
+       "t": "g",
+       "w": 55,
+       "tabs": [
+        "plan",
+        "diff"
+       ],
+       "on": "plan"
+      },
+      {
+       "t": "g",
+       "w": 45,
+       "tabs": [
+        "rollout",
+        "log"
+       ],
+       "on": "rollout"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 26,
+     "k": [
+      {
+       "t": "g",
+       "w": 55,
+       "tabs": [
+        "before",
+        "props"
+       ],
+       "on": "before"
+      },
+      {
+       "t": "g",
+       "w": 45,
+       "tabs": [
+        "checks",
+        "agent"
+       ],
+       "on": "checks"
+      }
+     ]
+    }
+   ]
+  },
+  "Script": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 14,
+     "tabs": [
+      "files"
+     ],
+     "on": "files"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 52,
+     "k": [
+      {
+       "t": "g",
+       "w": 68,
+       "tabs": [
+        "script"
+       ],
+       "on": "script"
+      },
+      {
+       "t": "g",
+       "w": 32,
+       "tabs": [
+        "terminal",
+        "problems"
+       ],
+       "on": "terminal"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 34,
+     "k": [
+      {
+       "t": "g",
+       "w": 55,
+       "tabs": [
+        "cell"
+       ],
+       "on": "cell"
+      },
+      {
+       "t": "g",
+       "w": 45,
+       "tabs": [
+        "streams",
+        "diff"
+       ],
+       "on": "streams"
+      }
+     ]
+    }
+   ]
+  },
+  "Automation": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 24,
+     "tabs": [
+      "ua"
+     ],
+     "on": "ua"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 50,
+     "k": [
+      {
+       "t": "g",
+       "w": 56,
+       "tabs": [
+        "fx",
+        "cell"
+       ],
+       "on": "fx"
+      },
+      {
+       "t": "g",
+       "w": 44,
+       "tabs": [
+        "twin",
+        "line"
+       ],
+       "on": "twin"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 26,
+     "k": [
+      {
+       "t": "g",
+       "w": 60,
+       "tabs": [
+        "props"
+       ],
+       "on": "props"
+      },
+      {
+       "t": "g",
+       "w": 40,
+       "tabs": [
+        "checks",
+        "log"
+       ],
+       "on": "checks"
+      }
+     ]
+    }
+   ]
+  },
+  "Runs": {
+   "t": "s",
+   "d": "r",
+   "w": 1,
+   "k": [
+    {
+     "t": "g",
+     "w": 22,
+     "tabs": [
+      "runs"
+     ],
+     "on": "runs"
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 52,
+     "k": [
+      {
+       "t": "g",
+       "w": 52,
+       "tabs": [
+        "budget",
+        "timeline"
+       ],
+       "on": "budget"
+      },
+      {
+       "t": "g",
+       "w": 48,
+       "tabs": [
+        "latency",
+        "log"
+       ],
+       "on": "latency"
+      }
+     ]
+    },
+    {
+     "t": "s",
+     "d": "c",
+     "w": 26,
+     "k": [
+      {
+       "t": "g",
+       "w": 58,
+       "tabs": [
+        "agent"
+       ],
+       "on": "agent"
+      },
+      {
+       "t": "g",
+       "w": 42,
+       "tabs": [
+        "props"
+       ],
+       "on": "props"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,262 @@
+{
+ "about": "The views of the engineering app sketch, by group. doc: the view is a document (it takes the sheet tone) rather than a tool. icon: a Tabler Icons name.",
+ "groups": [
+  "Model",
+  "Network",
+  "Timing",
+  "Node",
+  "Commission",
+  "Deploy",
+  "Script",
+  "Agent",
+  "Automation",
+  "General"
+ ],
+ "views": [
+  {
+   "id": "project",
+   "title": "Project",
+   "icon": "folder",
+   "group": "Model",
+   "doc": false
+  },
+  {
+   "id": "library",
+   "title": "Library",
+   "icon": "books",
+   "group": "Model",
+   "doc": false
+  },
+  {
+   "id": "cell",
+   "title": "Cell",
+   "icon": "schema",
+   "group": "Model",
+   "doc": true
+  },
+  {
+   "id": "line",
+   "title": "Line",
+   "icon": "building-factory-2",
+   "group": "Model",
+   "doc": true
+  },
+  {
+   "id": "ports",
+   "title": "Ports",
+   "icon": "plug",
+   "group": "Network",
+   "doc": true
+  },
+  {
+   "id": "vlan",
+   "title": "VLANs",
+   "icon": "table",
+   "group": "Network",
+   "doc": true
+  },
+  {
+   "id": "streams",
+   "title": "Streams",
+   "icon": "route",
+   "group": "Network",
+   "doc": false
+  },
+  {
+   "id": "budget",
+   "title": "Path budget",
+   "icon": "chart-bar",
+   "group": "Network",
+   "doc": false
+  },
+  {
+   "id": "timeline",
+   "title": "Gates",
+   "icon": "timeline",
+   "group": "Timing",
+   "doc": true
+  },
+  {
+   "id": "latency",
+   "title": "Latency",
+   "icon": "chart-histogram",
+   "group": "Timing",
+   "doc": false
+  },
+  {
+   "id": "clock",
+   "title": "Clock",
+   "icon": "clock",
+   "group": "Timing",
+   "doc": false
+  },
+  {
+   "id": "frames",
+   "title": "Frames",
+   "icon": "list-details",
+   "group": "Timing",
+   "doc": false
+  },
+  {
+   "id": "nodes",
+   "title": "Nodes",
+   "icon": "server",
+   "group": "Node",
+   "doc": false
+  },
+  {
+   "id": "cpus",
+   "title": "CPUs",
+   "icon": "cpu",
+   "group": "Node",
+   "doc": true
+  },
+  {
+   "id": "tasks",
+   "title": "Tasks",
+   "icon": "activity",
+   "group": "Node",
+   "doc": false
+  },
+  {
+   "id": "jitter",
+   "title": "Jitter",
+   "icon": "wave-sine",
+   "group": "Node",
+   "doc": false
+  },
+  {
+   "id": "tunables",
+   "title": "Tunables",
+   "icon": "gauge",
+   "group": "Node",
+   "doc": false
+  },
+  {
+   "id": "inventory",
+   "title": "Inventory",
+   "icon": "clipboard-list",
+   "group": "Commission",
+   "doc": true
+  },
+  {
+   "id": "facts",
+   "title": "Switch facts",
+   "icon": "notes",
+   "group": "Commission",
+   "doc": false
+  },
+  {
+   "id": "checks",
+   "title": "Checks",
+   "icon": "circle-check",
+   "group": "Commission",
+   "doc": false
+  },
+  {
+   "id": "before",
+   "title": "Before you deploy",
+   "icon": "checklist",
+   "group": "Commission",
+   "doc": false
+  },
+  {
+   "id": "plan",
+   "title": "Plan",
+   "icon": "list-check",
+   "group": "Deploy",
+   "doc": true
+  },
+  {
+   "id": "diff",
+   "title": "Changes",
+   "icon": "git-compare",
+   "group": "Deploy",
+   "doc": true
+  },
+  {
+   "id": "rollout",
+   "title": "Rollout",
+   "icon": "rocket",
+   "group": "Deploy",
+   "doc": false
+  },
+  {
+   "id": "files",
+   "title": "Files",
+   "icon": "files",
+   "group": "Script",
+   "doc": false
+  },
+  {
+   "id": "script",
+   "title": "pilot.lua",
+   "icon": "file-code",
+   "group": "Script",
+   "doc": true
+  },
+  {
+   "id": "terminal",
+   "title": "Terminal",
+   "icon": "terminal-2",
+   "group": "Script",
+   "doc": false
+  },
+  {
+   "id": "problems",
+   "title": "Problems",
+   "icon": "alert-triangle",
+   "group": "Script",
+   "doc": false
+  },
+  {
+   "id": "runs",
+   "title": "Runs",
+   "icon": "robot",
+   "group": "Agent",
+   "doc": false
+  },
+  {
+   "id": "agent",
+   "title": "Proposal",
+   "icon": "bulb",
+   "group": "Agent",
+   "doc": false
+  },
+  {
+   "id": "fx",
+   "title": "FX connections",
+   "icon": "schema",
+   "group": "Automation",
+   "doc": true
+  },
+  {
+   "id": "ua",
+   "title": "Address space",
+   "icon": "list-details",
+   "group": "Automation",
+   "doc": false
+  },
+  {
+   "id": "twin",
+   "title": "Plant",
+   "icon": "building-factory-2",
+   "group": "Automation",
+   "doc": true
+  },
+  {
+   "id": "props",
+   "title": "Inspector",
+   "icon": "info-circle",
+   "group": "General",
+   "doc": false
+  },
+  {
+   "id": "log",
+   "title": "Log",
+   "icon": "history",
+   "group": "General",
+   "doc": false
+  }
+ ]
+}
