@@ -33,9 +33,9 @@ App_State :: struct {
     input:             Input_State,
     ui:                UI_State,
     theme:             UI_Theme,
+    dock:              Dock_State,
     main_window:       OS_Window_Handle,
     cpu_last_duration: time.Duration,
-    click_count:       int,
     theme_kind:        Theme_Kind,
     flat_style:        bool,
 }
@@ -119,6 +119,9 @@ main :: proc() {
 
     text_init()
     defer text_shutdown()
+
+    dock_init(&app.dock)
+    defer dock_shutdown(&app.dock)
 
     // Register modal border-drag redraw callback now that RHI & text are ready.
     app.os.on_live_resize      = app_on_live_resize

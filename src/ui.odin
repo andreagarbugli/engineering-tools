@@ -98,6 +98,8 @@ UI_Box :: struct {
     pad_px:           [2]f32, // Logical { horiz, vert }
     gap_px:           f32,    // Logical gap between children
     clip_children:    bool,
+    floating:         bool,    // Positioned directly at floating_rect (skips parent flow)
+    floating_rect:    UI_Rect, // Physical px
 
     style:            UI_Box_Style,
     text:             string,
@@ -416,6 +418,33 @@ ui_col :: proc(
     return UI_Scope{ ui = ui }
 }
 
+@(deferred_out = ui_pop_parent)
+ui_floating_col :: proc(
+    ui:          ^UI_State,
+    id:          string       = "",
+    rect_px:     UI_Rect      = {},
+    pad:         [2]f32       = {},
+    gap:         f32          = 0,
+    cross_align: UI_Align     = .Start,
+    style:       UI_Box_Style = {},
+    clip:        bool         = false,
+    loc          := #caller_location,
+) -> UI_Scope {
+    box_idx := ui_push_box(ui, UI_Box{
+        id            = ui_id_from_string(ui, id, loc),
+        axis          = .Col,
+        cross_align   = cross_align,
+        pad_px        = pad,
+        gap_px        = gap,
+        style         = style,
+        clip_children = clip,
+        floating      = true,
+        floating_rect = rect_px,
+    })
+    ui_push_parent(ui, box_idx)
+    return UI_Scope{ ui = ui }
+}
+
 ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
     _ = ui_push_box(ui, UI_Box{
         id   = ui_id_from_string(ui, "", loc),
@@ -499,6 +528,10 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     // Pass 1 (Bottom-Up): Pre-order array walked backwards visits every child before its parent.
     for i := ui.box_count - 1; i >= 1; i -= 1 {
         b := &ui.boxes[i]
+        if b.floating {
+            b.computed_size_px = { b.floating_rect.width_px, b.floating_rect.height_px }
+            continue
+        }
 
         text_size_px: [2]f32
         if len(b.text) > 0 && b.style.font_size_px > 0 {
@@ -509,15 +542,18 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         cross_axis := 1 - main_axis
 
         children_size_px: [2]f32
+        flow_child_count: u32 = 0
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
+            if child.floating do continue
+            flow_child_count += 1
             children_size_px[main_axis] += child.computed_size_px[main_axis]
             if child.computed_size_px[cross_axis] > children_size_px[cross_axis] {
                 children_size_px[cross_axis] = child.computed_size_px[cross_axis]
             }
         }
-        if b.child_count > 1 {
-            children_size_px[main_axis] += b.gap_px * scale * f32(b.child_count - 1)
+        if flow_child_count > 1 {
+            children_size_px[main_axis] += b.gap_px * scale * f32(flow_child_count - 1)
         }
 
         pad_x_px := b.pad_px.x * scale
@@ -576,8 +612,15 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 
         used_non_grow_px: f32 = 0
         grow_weight_sum:  f32 = 0
+        flow_child_count: i32 = 0
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
+            if child.floating {
+                child.rect    = child.floating_rect
+                child.clip_px = child_clip
+                continue
+            }
+            flow_child_count += 1
 
             switch child.size[cross_axis].kind {
             case .Percent:
@@ -598,12 +641,13 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
         }
 
-        total_gaps_px := gap_px * f32(max(i32(b.child_count) - 1, 0))
+        total_gaps_px := gap_px * f32(max(flow_child_count - 1, 0))
         remaining_px  := max(inner_size[main_axis] - used_non_grow_px - total_gaps_px, 0)
 
         cursor_main_px := inner_pos[main_axis]
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
+            if child.floating do continue
             if child.size[main_axis].kind == .Grow && grow_weight_sum > 0 {
                 share := max(child.size[main_axis].value, 0.0001) / grow_weight_sum
                 child.computed_size_px[main_axis] = max(child.min_size_px[main_axis] * scale, remaining_px * share)

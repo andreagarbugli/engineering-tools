@@ -86,13 +86,32 @@ build_demo_scene :: proc(app: ^App_State) {
     frame_primitives_count = 0
     app_sync_theme(app)
 
-    ui := &app.ui
-    t  := &app.theme
+    ui    := &app.ui
+    t     := &app.theme
+    scale := ui.dpi_scale
 
-    // Top bar
+    TOPBAR_H_PX    :: f32(36)
+    STATUSBAR_H_PX :: f32(24)
+
+    // 1. Title / workspace bar (matches spec/sketch/index.html .title + .ws)
     {
-        ui_row(ui, "topbar", width = ui_grow(), height = ui_px(36), pad = { 10, 0 }, gap = 8, cross_align = .Center)
-        widget_label(ui, t, "haze-studio", font_size_px = 13.0, font = .Sans_600)
+        ui_row(ui, "topbar", width = ui_grow(), height = ui_px(TOPBAR_H_PX), pad = { 10, 0 }, gap = 10, cross_align = .Center)
+        widget_label(ui, t, "haze", font_size_px = 13.0, font = .Mono_600)
+
+        // Sunken workspace switcher well with all 9 templates from assets/workspaces.json
+        ws_well_style := style_well(t)
+        ws_well_style.radii_px = radii_all(7)
+        {
+            ui_row(ui, "ws_well", pad = { 2, 2 }, gap = 2, cross_align = .Center, style = ws_well_style)
+            for wi in 0 ..< app.dock.template_count {
+                ws := &app.dock.templates[wi]
+                if widget_workspace_tab(ui, t, ws.name, wi == app.dock.active_workspace).clicked {
+                    dock_select_workspace(&app.dock, wi)
+                    app.os.needs_redraw = true
+                }
+            }
+        }
+
         ui_spacer(ui)
         if widget_button(ui, t, "Tactile###style" if app.flat_style else "Flat###style").clicked {
             app.flat_style      = !app.flat_style
@@ -104,45 +123,36 @@ build_demo_scene :: proc(app: ^App_State) {
         }
     }
 
-    // Workspace: sidebar island + main sheet
-    {
-        ui_row(ui, "workspace", width = ui_grow(), height = ui_grow(), pad = { t.gap_px, 0 }, gap = t.gap_px)
+    // 2. Solve headless Dock_Tree into exact viewport bounds and render every docked group
+    gap_phys_px := t.gap_px * scale
+    dock_top_px := TOPBAR_H_PX * scale
+    dock_bot_px := STATUSBAR_H_PX * scale
+    dock_bounds := UI_Rect{
+        x_px      = gap_phys_px,
+        y_px      = dock_top_px,
+        width_px  = max(ui.viewport_size_px.x - gap_phys_px * 2, 0),
+        height_px = max(ui.viewport_size_px.y - dock_top_px - dock_bot_px - gap_phys_px, 0),
+    }
+    dock_solve_rects(&app.dock.active_tree, dock_bounds, gap_phys_px)
 
-        {
-            ui_col(ui, "sidebar", width = ui_px(220), height = ui_grow(), pad = { 12, 10 }, gap = 6, style = style_island(t), clip = true)
-            widget_label(ui, t, "Streams", font_size_px = 12.5, font = .Sans_600)
-            widget_label(ui, t, "s1  100 · 6  2 ms", font_size_px = 11.5, tone = .Accent, font = .Mono_500)
-            widget_label(ui, t, "s2  300 · 0  -", font_size_px = 11.5, tone = .Secondary, font = .Mono_400)
-        }
+    // Reserve flow space for the dock area so the bottom status bar sits at the bottom edge.
+    ui_spacer(ui)
 
-        {
-            ui_col(ui, "document", width = ui_grow(), height = ui_grow(), pad = { 16, 14 }, gap = 10, style = style_sheet(t), clip = true)
-            widget_label(ui, t, "Generic UI_Box_Style + Widget Kit", font_size_px = 14.0, font = .Sans_600)
-
-            {
-                ui_row(ui, "well", width = ui_grow(), pad = { 10, 6 }, gap = 14, cross_align = .Center, style = style_well(t))
-                widget_label(ui, t, fmt.tprintf("Clicks: %d", app.click_count), font_size_px = 12.0, tone = .Accent, font = .Mono_500)
-                widget_label(ui, t, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
-            }
-
-            {
-                ui_row(ui, "actions", width = ui_grow(), gap = 8, cross_align = .Center)
-                if widget_button(ui, t, "Count +1###count").clicked {
-                    app.click_count    += 1
-                    app.os.needs_redraw = true
-                }
-                ui_spacer(ui)
-                if widget_button(ui, t, "Reset###reset", primary = true).clicked {
-                    app.click_count     = 0
-                    app.os.needs_redraw = true
-                }
+    for i in 0 ..< DOCK_NODE_CAPACITY {
+        if app.dock.active_tree.nodes[i].kind == .Group {
+            if widget_dock_group(ui, t, &app.dock, i32(i)) {
+                app.os.needs_redraw = true
             }
         }
     }
 
-    // Bottom status bar
+    // 3. Bottom status bar
     {
-        ui_row(ui, "status", width = ui_grow(), height = ui_px(24), pad = { 10, 0 }, cross_align = .Center)
-        widget_label(ui, t, "Ready", font_size_px = 11.5, tone = .Dim)
+        ui_row(ui, "status", width = ui_grow(), height = ui_px(STATUSBAR_H_PX), pad = { 12, 0 }, gap = 16, cross_align = .Center)
+        ws_name := app.dock.templates[app.dock.active_workspace].name
+        widget_label(ui, t, fmt.tprintf("Workspace: %s", ws_name), font_size_px = 11.5, tone = .Secondary)
+        widget_label(ui, t, fmt.tprintf("Splitters: %d", app.dock.active_tree.splitter_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
+        ui_spacer(ui)
+        widget_label(ui, t, fmt.tprintf("Boxes: %d", ui.box_count), font_size_px = 11.5, tone = .Dim, font = .Mono_400)
     }
 }
