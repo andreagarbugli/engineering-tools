@@ -61,11 +61,8 @@ main :: proc() {
 						if fw.ui_row(k.ui, {id = "actions", gap_px = 10, cross_align = .Center}) {
 							if fw.kit_button(k, fmt.tprintf("Clicked %d###btn", clicks), true).clicked {
 								clicks += 1
-								fw.app_request_redraw(&app)
 							}
-							if fw.kit_switch(k, "Dark Theme###dark_sw", &dark_mode).clicked {
-								fw.app_request_redraw(&app)
-							}
+							_ = fw.kit_switch(k, "Dark Theme###dark_sw", &dark_mode)
 						}
 					}
 				}

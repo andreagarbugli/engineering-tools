@@ -149,19 +149,19 @@ import fw "../../framework"
 // =================================================================================================
 
 Alloc_Counter :: struct {
-    backing:           mem.Allocator,
-    alloc_frame_count: int,
-    alloc_total_count: int,
-    in_frame:          bool,
+	backing:           mem.Allocator,
+	alloc_frame_count: int,
+	alloc_total_count: int,
+	in_frame:          bool,
 }
 
 App_State :: struct {
-    host:          fw.App,
-    dock:          fw.Dock_State,
-    sample_stream: TSN_Stream_Demo,
-    theme_kind:    fw.Theme_Kind,
-    flat_style:    bool,
-    show_hud:      bool,
+	host:          fw.App,
+	dock:          fw.Dock_State,
+	sample_stream: TSN_Stream_Demo,
+	theme_kind:    fw.Theme_Kind,
+	flat_style:    bool,
+	show_hud:      bool,
 }
 
 alloc_counter: Alloc_Counter
@@ -171,140 +171,162 @@ alloc_counter: Alloc_Counter
 // =================================================================================================
 
 counting_allocation_proc :: proc(
-    allocator_data: rawptr,
-    mode:           mem.Allocator_Mode,
-    size_bytes:     int,
-    alignment:      int,
-    old_memory:     rawptr,
-    old_size_bytes: int,
-    loc := #caller_location,
-) -> ([]byte, mem.Allocator_Error) {
-    counter := cast(^Alloc_Counter)allocator_data
-    #partial switch mode {
-    case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-        counter.alloc_frame_count += 1
-        counter.alloc_total_count += 1
-        if counter.in_frame {
-            fmt.eprintfln("HEAP ALLOC IN FRAME: %v (%d bytes)", loc, size_bytes)
-        }
-    }
+	allocator_data: rawptr,
+	mode: mem.Allocator_Mode,
+	size_bytes: int,
+	alignment: int,
+	old_memory: rawptr,
+	old_size_bytes: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	counter := cast(^Alloc_Counter)allocator_data
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		counter.alloc_frame_count += 1
+		counter.alloc_total_count += 1
+		if counter.in_frame {
+			fmt.eprintfln("HEAP ALLOC IN FRAME: %v (%d bytes)", loc, size_bytes)
+		}
+	}
 
-    return counter.backing.procedure(
-        counter.backing.data, mode, size_bytes, alignment, old_memory, old_size_bytes, loc,
-    )
+	return counter.backing.procedure(
+		counter.backing.data,
+		mode,
+		size_bytes,
+		alignment,
+		old_memory,
+		old_size_bytes,
+		loc,
+	)
 }
 
 // =================================================================================================
 // Entry Point, Unified Shortcuts, & Frame Loop
 // =================================================================================================
 
-studio_on_live_resize :: proc(host: ^fw.App, user_data: rawptr) {
-    _ = host
-    studio_build_scene(cast(^App_State)user_data)
-}
+main :: proc() {
+	alloc_counter.backing = context.allocator
+	context.allocator = mem.Allocator {
+		procedure = counting_allocation_proc,
+		data      = &alloc_counter,
+	}
 
-studio_update_title :: proc(app: ^App_State) {
-    win := fw.os_window_get(&app.host.os, app.host.window)
-    draws, instances := fw.rhi_frame_stats()
-    title := fmt.tprintf(
-        "%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
-        win.client_width_px, win.client_height_px, win.dpi_scale * 100,
-        app.host.cpu_last_duration,
-        draws, instances, alloc_counter.alloc_frame_count,
-    )
-    fw.os_window_set_title(&app.host.os, app.host.window, title)
+	startup_start_tick := time.tick_now()
+
+	app := new(App_State)
+	defer free(app)
+	app.theme_kind = .Dark
+	studio_init_sample_stream(&app.sample_stream)
+
+	if fw.app_init(
+		&app.host,
+		{
+			width_px = 1280,
+			height_px = 720,
+			title = "Engineering Tools",
+			theme_kind = app.theme_kind,
+		},
+	) {
+		defer fw.app_shutdown(&app.host)
+
+		fw.dock_init(
+			&app.dock,
+			STUDIO_VIEWS_JSON,
+			STUDIO_WORKSPACES_JSON,
+			STUDIO_WORKSPACE_ORDER[:],
+		)
+		defer fw.dock_shutdown(&app.dock)
+
+		fw.app_set_live_resize(&app.host, proc(host: ^fw.App, user_data: rawptr) {
+			_ = host
+			studio_build_scene(cast(^App_State)user_data)
+		}, app)
+		defer fw.app_set_live_resize(&app.host, nil, nil)
+
+		first_frame_done := false
+		defer {alloc_counter.in_frame = false}
+
+		for fw.app_step(&app.host) {
+			alloc_counter.alloc_frame_count = 0
+			app_handle_shortcuts(app)
+			if fw.os_should_quit(&app.host.os) do break
+
+			if fw.app_begin_frame(&app.host) {
+				studio_build_scene(app)
+				fw.app_end_frame(&app.host)
+				studio_update_title(app)
+
+				if !first_frame_done {
+					first_frame_done = true
+					first_frame_ms := time.tick_diff(startup_start_tick, time.tick_now())
+					fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
+					alloc_counter.in_frame = true
+				}
+			}
+		}
+	}
 }
 
 app_handle_shortcuts :: proc(app: ^App_State) {
-    host := &app.host
-    has_modal := app.dock.drag.active || app.dock.add_popup_group >= 0 || host.ui.text_edit.id != fw.UI_ID_NONE
-    if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
-        host.os.should_quit = true
-        return
-    }
+	host := &app.host
+	has_modal :=
+		app.dock.drag.active ||
+		app.dock.add_popup_group >= 0 ||
+		host.ui.text_edit.id != fw.UI_ID_NIL
+	if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
+		host.os.should_quit = true
+		return
+	}
 
-    if fw.input_consume_key_press(&host.os.events, .F11) {
-        fw.os_window_toggle_fullscreen(&host.os, host.window)
-        fw.app_request_redraw(host)
-    }
-    if fw.input_consume_key_press(&host.os.events, .F3) {
-        app.show_hud = !app.show_hud
-        fw.app_request_redraw(host)
-    }
+	if fw.input_consume_key_press(&host.os.events, .F11) {
+		fw.os_window_toggle_fullscreen(&host.os, host.window)
+		fw.app_request_redraw(host)
+	}
+	if fw.input_consume_key_press(&host.os.events, .F3) {
+		app.show_hud = !app.show_hud
+		fw.app_request_redraw(host)
+	}
 
-    ctrl := fw.Key_Modifier_Set{ .Ctrl }
-    new_zoom := host.ui_zoom
-    if fw.input_consume_key_press(&host.os.events, .Plus, ctrl, true) ||
-       fw.input_consume_key_press(&host.os.events, .Plus, { .Ctrl, .Shift }, true) {
-        new_zoom = min(host.ui_zoom + 0.125, 4.0)
-    } else if fw.input_consume_key_press(&host.os.events, .Minus, ctrl, true) {
-        new_zoom = max(host.ui_zoom - 0.125, 0.75)
-    } else if fw.input_consume_key_press(&host.os.events, .Digit_0, ctrl) {
-        new_zoom = 1.0
-    }
-    if new_zoom != host.ui_zoom {
-        host.ui_zoom = new_zoom
-        fw.app_request_redraw(host)
-    }
+	ctrl := fw.Key_Modifier_Set{.Ctrl}
+	new_zoom := host.ui_zoom
+	if fw.input_consume_key_press(&host.os.events, .Plus, ctrl, true) ||
+	   fw.input_consume_key_press(&host.os.events, .Plus, {.Ctrl, .Shift}, true) {
+		new_zoom = min(host.ui_zoom + 0.125, 4.0)
+	} else if fw.input_consume_key_press(&host.os.events, .Minus, ctrl, true) {
+		new_zoom = max(host.ui_zoom - 0.125, 0.75)
+	} else if fw.input_consume_key_press(&host.os.events, .Digit_0, ctrl) {
+		new_zoom = 1.0
+	}
+	if new_zoom != host.ui_zoom {
+		host.ui_zoom = new_zoom
+		fw.app_request_redraw(host)
+	}
 
-    for i in 0 ..< min(app.dock.template_count, 9) {
-        digit_key := fw.Key_Code(int(fw.Key_Code.Digit_1) + i)
-        if fw.input_consume_key_press(&host.os.events, digit_key, { .Alt }) {
-            fw.dock_select_workspace(&app.dock, i)
-            fw.app_request_redraw(host)
-            break
-        }
-    }
+	for i in 0 ..< min(app.dock.template_count, 9) {
+		digit_key := fw.Key_Code(int(fw.Key_Code.Digit_1) + i)
+		if fw.input_consume_key_press(&host.os.events, digit_key, {.Alt}) {
+			fw.dock_select_workspace(&app.dock, i)
+			fw.app_request_redraw(host)
+			break
+		}
+	}
 }
 
-main :: proc() {
-    alloc_counter.backing = context.allocator
-    context.allocator = mem.Allocator{
-        procedure = counting_allocation_proc,
-        data      = &alloc_counter,
-    }
-
-    startup_start_tick := time.tick_now()
-
-    app := new(App_State)
-    defer free(app)
-    app.theme_kind = .Dark
-    studio_init_sample_stream(&app.sample_stream)
-
-    if fw.app_init(&app.host, {
-        width_px   = 1280,
-        height_px  = 720,
-        title      = "Engineering Tools",
-        theme_kind = app.theme_kind,
-    }) {
-        defer fw.app_shutdown(&app.host)
-
-        fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
-        defer fw.dock_shutdown(&app.dock)
-
-        fw.app_set_live_resize(&app.host, studio_on_live_resize, app)
-        defer fw.app_set_live_resize(&app.host, nil, nil)
-
-        first_frame_done := false
-        defer { alloc_counter.in_frame = false }
-
-        for fw.app_step(&app.host) {
-            alloc_counter.alloc_frame_count = 0
-            app_handle_shortcuts(app)
-            if fw.os_should_quit(&app.host.os) do break
-
-            if fw.app_begin_frame(&app.host) {
-                studio_build_scene(app)
-                fw.app_end_frame(&app.host)
-                studio_update_title(app)
-
-                if !first_frame_done {
-                    first_frame_done = true
-                    first_frame_ms := time.tick_diff(startup_start_tick, time.tick_now())
-                    fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
-                    alloc_counter.in_frame = true
-                }
-            }
-        }
-    }
+studio_update_title :: proc(app: ^App_State) {
+	win := fw.os_window_get(&app.host.os, app.host.window)
+	draws, instances := fw.rhi_frame_stats()
+	title := fmt.tprintf(
+		"%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
+		win.client_width_px,
+		win.client_height_px,
+		win.dpi_scale * 100,
+		app.host.cpu_last_duration,
+		draws,
+		instances,
+		alloc_counter.alloc_frame_count,
+	)
+	fw.os_window_set_title(&app.host.os, app.host.window, title)
 }

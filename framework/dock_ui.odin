@@ -253,6 +253,9 @@ kit_dock_group :: proc(
         changed = true
     }
 
+    if changed {
+        ui_request_redraw(k.ui)
+    }
     return changed
 }
 
@@ -642,5 +645,8 @@ kit_dock_workspace :: proc(
         }
     }
 
+    if changed {
+        ui_request_redraw(k.ui)
+    }
     return changed
 }

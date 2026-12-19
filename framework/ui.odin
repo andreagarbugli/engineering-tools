@@ -27,7 +27,7 @@ UI_Desc :: struct {
 }
 
 UI_Id :: distinct u64
-UI_ID_NONE :: UI_Id(0)
+UI_ID_NIL :: UI_Id(0)
 
 UI_Rect :: struct {
     x_px:      f32,
@@ -170,7 +170,7 @@ UI_Scroll_Entry :: struct {
 }
 
 UI_Text_Edit_State :: struct {
-    id:          UI_Id, // UI_ID_NONE when no text field is actively being edited
+    id:          UI_Id, // UI_ID_NIL when no text field is actively being edited
     buf:         [UI_TEXT_EDIT_CAPACITY]u8,
     len:         int,
     cursor:      int,   // Byte offset into buf[0..<len]
@@ -195,10 +195,13 @@ UI_State :: struct {
     dpi_scale:            f32,
     dt_s:                 f32,
     animating:            bool,
+    needs_redraw:         bool,
     desired_cursor:       OS_Cursor,
 
     hot_id:               UI_Id,
+    frame_start_hot:      UI_Id,
     active_id:            UI_Id,
+    frame_start_active:   UI_Id,
     active_drag_start_px: [2]f32,
     focus_id:             UI_Id,
     frame_start_focus:    UI_Id,
@@ -285,7 +288,7 @@ ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) 
     parent_seed: u64 = 0xcbf29ce484222325
     if ui.parent_depth > 0 {
         parent_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
-        if parent_id != UI_ID_NONE {
+        if parent_id != UI_ID_NIL {
             parent_seed = u64(parent_id)
         }
     }
@@ -332,7 +335,7 @@ ui_cache_slot_hash :: proc(id: UI_Id) -> u64 {
 
 @(private = "file")
 ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
-    if id == UI_ID_NONE || len(ui.rect_cache) == 0 do return {}, false
+    if id == UI_ID_NIL || len(ui.rect_cache) == 0 do return {}, false
     cap  := len(ui.rect_cache)
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
@@ -347,7 +350,7 @@ ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
 
 @(private = "file")
 ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
-    if id == UI_ID_NONE do return
+    if id == UI_ID_NIL do return
     cap  := len(ui.rect_cache)
     assert(cap > 0, "ui_init must be called before ui_begin_frame")
     mask := u64(cap - 1)
@@ -455,16 +458,19 @@ ui_begin_frame :: proc(
     ui.viewport_size_px  = { f32(viewport_width), f32(viewport_height) }
     ui.dpi_scale         = dpi_scale
     ui.dt_s              = clamp(dt_s, 0.001, 0.05)
-    ui.animating         = false
-    ui.desired_cursor    = .Arrow
-    ui.hot_id            = UI_ID_NONE
-    ui.frame_start_focus = ui.focus_id
+    ui.animating          = false
+    ui.needs_redraw       = false
+    ui.desired_cursor     = .Arrow
+    ui.frame_start_hot    = ui.hot_id
+    ui.frame_start_active = ui.active_id
+    ui.frame_start_focus  = ui.focus_id
+    ui.hot_id             = UI_ID_NIL
 
     ui.focus_step        = 0
     ui.focus_next_widget = false
-    ui.first_focus_id    = UI_ID_NONE
-    ui.last_focus_id     = UI_ID_NONE
-    ui.prev_focus_id     = UI_ID_NONE
+    ui.first_focus_id    = UI_ID_NIL
+    ui.last_focus_id     = UI_ID_NIL
+    ui.prev_focus_id     = UI_ID_NIL
 
     if input_consume_key_press(events, .Tab, { .Shift }) {
         ui.focus_step = -1
@@ -488,34 +494,42 @@ ui_begin_frame :: proc(
     }
 }
 
+ui_request_redraw :: proc(ui: ^UI_State) {
+    ui.needs_redraw = true
+}
+
 @(require_results)
 ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
     assert(ui != nil)
     assert(ui.parent_depth == 1, "unbalanced UI container push/pop")
 
     if ui.focus_step == +1 {
-        if ui.focus_next_widget || ui.focus_id == UI_ID_NONE {
+        if ui.focus_next_widget || ui.focus_id == UI_ID_NIL {
             ui.focus_id = ui.first_focus_id
         }
-    } else if ui.focus_step == -1 && ui.focus_id == UI_ID_NONE {
+    } else if ui.focus_step == -1 && ui.focus_id == UI_ID_NIL {
         ui.focus_id = ui.last_focus_id
     }
 
     if .Left not_in ui.input.mouse_down {
-        ui.active_id = UI_ID_NONE
+        ui.active_id = UI_ID_NIL
     }
 
     // Clicking empty non-focusable space unfocuses an active text field cleanly.
-    if ui.text_edit.id != UI_ID_NONE && ui.focus_id == ui.text_edit.id {
+    if ui.text_edit.id != UI_ID_NIL && ui.focus_id == ui.text_edit.id {
         if _, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
-            ui.focus_id = UI_ID_NONE
+            ui.focus_id = UI_ID_NIL
         }
     }
 
     ui_layout_solve(ui)
     ui_draw_boxes(ui)
 
-    return (ui.focus_id != ui.frame_start_focus) || ui.animating
+    return ui.needs_redraw ||
+           ui.animating ||
+           (ui.focus_id  != ui.frame_start_focus) ||
+           (ui.active_id != ui.frame_start_active) ||
+           (ui.hot_id    != ui.frame_start_hot)
 }
 
 // =================================================================================================
@@ -610,6 +624,7 @@ ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_loca
     id    := ui_id_from_string(ui, desc.id, loc)
     entry := ui_scroll_get_or_create(ui, id)
 
+    prev_scroll := entry.scroll_y_px
     if last_rect, ok := ui_cache_get(ui, id); ok {
         if ui.input.mouse_window == ui.window && ui_rect_contains(last_rect, ui.input.mouse_pos_px) && ui.input.wheel_delta != 0 {
             entry.scroll_y_px -= ui.input.wheel_delta * 36.0 * ui.dpi_scale
@@ -617,6 +632,9 @@ ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_loca
     }
     max_scroll := max(entry.content_h_px - entry.view_h_px, 0)
     entry.scroll_y_px = clamp(entry.scroll_y_px, 0, max_scroll)
+    if entry.scroll_y_px != prev_scroll {
+        ui.needs_redraw = true
+    }
 
     box_idx := ui_push_box(ui, UI_Box{
         id            = id,
@@ -637,7 +655,11 @@ ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_loca
 
 ui_scroll_set :: proc(ui: ^UI_State, id: UI_Id, scroll_y_px: f32) {
     entry := ui_scroll_get_or_create(ui, id)
+    prev_scroll := entry.scroll_y_px
     entry.scroll_y_px = clamp(scroll_y_px, 0, max(entry.content_h_px - entry.view_h_px, 0))
+    if entry.scroll_y_px != prev_scroll {
+        ui.needs_redraw = true
+    }
 }
 
 
@@ -656,7 +678,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
 
     focusable := .Focusable in flags
     if focusable {
-        if ui.first_focus_id == UI_ID_NONE {
+        if ui.first_focus_id == UI_ID_NIL {
             ui.first_focus_id = id
         }
 
@@ -678,12 +700,12 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
     pointer_interactive := .Clickable in flags || .Draggable in flags
     if has_rect && pointer_interactive {
         pointer_inside := ui.input.mouse_window == ui.window && ui_rect_contains(rect, ui.input.mouse_pos_px)
-        if pointer_inside && (ui.active_id == UI_ID_NONE || ui.active_id == id) {
+        if pointer_inside && (ui.active_id == UI_ID_NIL || ui.active_id == id) {
             ui.hot_id   = id
             sig.hovered = true
         }
 
-        if ui.active_id == UI_ID_NONE {
+        if ui.active_id == UI_ID_NIL {
             min_px := [2]f32{ rect.x_px, rect.y_px }
             max_px := [2]f32{ rect.x_px + rect.width_px, rect.y_px + rect.height_px }
             if down_pos_px, _, ok := input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, true, min_px, max_px); ok {
@@ -703,7 +725,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
                 sig.drag_total_px = ui.input.mouse_pos_px - ui.active_drag_start_px
             }
             if up_pos_px, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, false); ok {
-                ui.active_id = UI_ID_NONE
+                ui.active_id = UI_ID_NIL
                 sig.active   = false
                 sig.dragging = false
                 if .Clickable in flags && ui_rect_contains(rect, up_pos_px) {
@@ -721,6 +743,10 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
         if input_consume_key_press(ui.events, .Space) || input_consume_key_press(ui.events, .Enter) {
             sig.clicked = true
         }
+    }
+
+    if sig.clicked || sig.pressed || (sig.dragging && (sig.drag_delta_px.x != 0 || sig.drag_delta_px.y != 0)) {
+        ui.needs_redraw = true
     }
 
     return sig
@@ -815,6 +841,9 @@ ui_text_edit_step :: proc(
     font_size_px: f32,
     font_id:      Font_Id,
 ) -> (res: UI_Text_Edit_Result) {
+    defer if res.changed || res.committed || res.cancelled {
+        ui.needs_redraw = true
+    }
     ed      := &ui.text_edit
     scale   := ui.dpi_scale
     font_px := font_size_px * scale
@@ -822,7 +851,7 @@ ui_text_edit_step :: proc(
     // Lost focus while this widget owned `text_edit` -> commit & release.
     if ed.id == id && !sig.focused {
         res.committed = true
-        ed.id         = UI_ID_NONE
+        ed.id         = UI_ID_NIL
         ed.invalid    = false
         return res
     }
@@ -965,16 +994,16 @@ ui_text_edit_step :: proc(
     if input_consume_key_press(ui.events, .Enter) {
         res.committed = true
         res.editing   = false
-        ui.focus_id   = UI_ID_NONE
-        ed.id         = UI_ID_NONE
+        ui.focus_id   = UI_ID_NIL
+        ed.id         = UI_ID_NIL
         ed.invalid    = false
         return res
     }
     if input_consume_key_press(ui.events, .Escape) {
         res.cancelled = true
         res.editing   = false
-        ui.focus_id   = UI_ID_NONE
-        ed.id         = UI_ID_NONE
+        ui.focus_id   = UI_ID_NIL
+        ed.id         = UI_ID_NIL
         ed.invalid    = false
         return res
     }

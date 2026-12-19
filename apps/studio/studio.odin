@@ -126,7 +126,6 @@ studio_build_scene :: proc(app: ^App_State) {
                 ws := &app.dock.templates[wi]
                 if fw.kit_workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
                     fw.dock_select_workspace(&app.dock, wi)
-                    fw.app_request_redraw(&app.host)
                 }
             }
         }
@@ -134,14 +133,10 @@ studio_build_scene :: proc(app: ^App_State) {
         fw.ui_spacer(ui)
         if fw.kit_button(k, "Reset###ws_reset").clicked {
             fw.dock_select_workspace(&app.dock, app.dock.active_workspace)
-            fw.app_request_redraw(&app.host)
         }
-        if fw.kit_switch(k, "Flat###flat_sw", &app.flat_style).clicked {
-            fw.app_request_redraw(&app.host)
-        }
+        _ = fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
         if fw.kit_button(k, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
             app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
-            fw.app_request_redraw(&app.host)
         }
     }
 
@@ -157,9 +152,7 @@ studio_build_scene :: proc(app: ^App_State) {
     }
     fw.ui_spacer(ui)
 
-    if fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app) {
-        fw.app_request_redraw(&app.host)
-    }
+    _ = fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app)
 
     // 3. Bottom status bar
     if fw.ui_row(ui, { id = "status", width = fw.ui_grow(), height = fw.ui_px(STATUSBAR_H_PX), pad_px = { 12, 0 }, gap_px = 16, cross_align = .Center }) {
