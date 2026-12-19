@@ -16,7 +16,7 @@ if /i "%APP%"=="studio" (
     set "APP_DIR=apps\minimal"
     set "OUT_EXE=build\minimal.exe"
 ) else (
-    echo Usage: build.bat [debug^|release^|gui^|dgui] [studio^|minimal]
+    echo Usage: build.bat [debug^|release] [studio^|minimal]
     exit /b 1
 )
 
@@ -39,12 +39,8 @@ if /i "%MODE%"=="debug" (
     set "FXC_FLAGS=/nologo /Zi /Od"
 ) else if /i "%MODE%"=="release" (
     set "FXC_FLAGS=/nologo /O3"
-) else if /i "%MODE%"=="gui" (
-    set "FXC_FLAGS=/nologo /O3"
-) else if /i "%MODE%"=="dgui" (
-    set "FXC_FLAGS=/nologo /Zi"
 ) else (
-    echo Usage: build.bat [debug^|release^|gui^|dgui] [studio^|minimal]
+    echo Usage: build.bat [debug^|release] [studio^|minimal]
     exit /b 1
 )
 
@@ -54,13 +50,9 @@ if /i "%MODE%"=="debug" (
 set "COMMON=-out:%OUT_EXE% -vet"
 
 if /i "%MODE%"=="debug" (
-    odin build %APP_DIR% %COMMON% -debug -subsystem:console
-) else if /i "%MODE%"=="release" (
-    odin build %APP_DIR% %COMMON% -o:speed -subsystem:console
-) else if /i "%MODE%"=="gui" (
-    odin build %APP_DIR% %COMMON% -o:speed -subsystem:windows
-) else if /i "%MODE%"=="dgui" (
     odin build %APP_DIR% %COMMON% -debug -subsystem:windows
+) else if /i "%MODE%"=="release" (
+    odin build %APP_DIR% %COMMON% -o:speed -subsystem:windows
 )
 
 exit /b %ERRORLEVEL%

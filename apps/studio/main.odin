@@ -294,6 +294,9 @@ main :: proc() {
     fw.text_init()
     defer fw.text_shutdown()
 
+    fw.ui_init(&app.ui)
+    defer fw.ui_shutdown(&app.ui)
+
     fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
     defer fw.dock_shutdown(&app.dock)
 
@@ -366,7 +369,7 @@ render_frame :: proc(app: ^App_State, sync_interval: u32) {
             app.os.needs_redraw = true
         }
         fw.os_set_cursor(&app.os, app.ui.desired_cursor)
-        fw.draw_scene(win.client_width_px, win.client_height_px)
+        fw.rhi_submit_frame(win.client_width_px, win.client_height_px)
     }
     frame_end_tick := time.tick_now()
     app.cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)

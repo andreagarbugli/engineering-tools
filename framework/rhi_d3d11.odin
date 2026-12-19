@@ -284,7 +284,7 @@ rhi_glyph_atlas_upload_rect :: proc(
 }
 
 
-draw_scene :: proc(width_px, height_px: i32) {
+rhi_submit_frame :: proc(width_px, height_px: i32) {
     rtv := swapchain_rtv
 
     assert(rtv != nil)

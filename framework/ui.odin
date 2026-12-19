@@ -11,14 +11,20 @@ import "core:unicode/utf8"
 // (Zero theme/design-system coupling — widgets & themes compose on top via UI_Box_Style.)
 // =================================================================================================
 
-UI_BOX_CAPACITY          :: 2048
-UI_CACHE_CAPACITY        :: 4096 // Power of 2 for bitmask probing
-UI_SCROLL_CACHE_CAPACITY :: 128  // Power of 2 for persistent per-container scroll offsets
-UI_PARENT_STACK_CAPACITY :: 32
-UI_TEXT_EDIT_CAPACITY    :: 256  // Single active text-field scratch buffer (0 heap allocs)
+UI_BOX_CAPACITY_DEFAULT          :: 2048
+UI_CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2 for bitmask probing
+UI_SCROLL_CACHE_CAPACITY_DEFAULT :: 128  // Power of 2 for persistent per-container scroll offsets
+UI_PARENT_STACK_CAPACITY         :: 32
+UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buffer (0 heap allocs)
 
-#assert((UI_CACHE_CAPACITY & (UI_CACHE_CAPACITY - 1)) == 0)
-#assert((UI_SCROLL_CACHE_CAPACITY & (UI_SCROLL_CACHE_CAPACITY - 1)) == 0)
+#assert((UI_CACHE_CAPACITY_DEFAULT & (UI_CACHE_CAPACITY_DEFAULT - 1)) == 0)
+#assert((UI_SCROLL_CACHE_CAPACITY_DEFAULT & (UI_SCROLL_CACHE_CAPACITY_DEFAULT - 1)) == 0)
+
+UI_Desc :: struct {
+    box_capacity:    int, // 0 -> UI_BOX_CAPACITY_DEFAULT
+    cache_capacity:  int, // 0 -> UI_CACHE_CAPACITY_DEFAULT (must be power of 2)
+    scroll_capacity: int, // 0 -> UI_SCROLL_CACHE_CAPACITY_DEFAULT (must be power of 2)
+}
 
 UI_Id :: distinct u64
 UI_ID_NONE :: UI_Id(0)
@@ -205,15 +211,42 @@ UI_State :: struct {
     last_focus_id:        UI_Id,
     prev_focus_id:        UI_Id,
 
-    // Flat pre-order per-frame box tree (zero heap allocs, zero recursion)
-    boxes:                [UI_BOX_CAPACITY]UI_Box,
+    // Startup-allocated fixed buffers (0 steady-state heap allocs, keeps UI_State small & stack-safe)
+    allocator:            mem.Allocator,
+    boxes:                []UI_Box,
     box_count:            int,
     parent_stack:         [UI_PARENT_STACK_CAPACITY]i32,
     parent_depth:         int,
 
     // Last-frame solved rects keyed by UI_Id for inline immediate-mode hit testing
-    rect_cache:           [UI_CACHE_CAPACITY]UI_Rect_Cache_Entry,
-    scroll_cache:         [UI_SCROLL_CACHE_CAPACITY]UI_Scroll_Entry,
+    rect_cache:           []UI_Rect_Cache_Entry,
+    scroll_cache:         []UI_Scroll_Entry,
+}
+
+ui_init :: proc(ui: ^UI_State, desc: UI_Desc = {}, allocator := context.allocator) {
+    assert(ui != nil)
+    ui^ = {}
+    ui.allocator = allocator
+
+    box_cap    := desc.box_capacity    if desc.box_capacity    > 0 else UI_BOX_CAPACITY_DEFAULT
+    cache_cap  := desc.cache_capacity  if desc.cache_capacity  > 0 else UI_CACHE_CAPACITY_DEFAULT
+    scroll_cap := desc.scroll_capacity if desc.scroll_capacity > 0 else UI_SCROLL_CACHE_CAPACITY_DEFAULT
+
+    assert(box_cap > 0)
+    assert(cache_cap > 0 && (cache_cap & (cache_cap - 1)) == 0, "UI cache_capacity must be a power of 2")
+    assert(scroll_cap > 0 && (scroll_cap & (scroll_cap - 1)) == 0, "UI scroll_capacity must be a power of 2")
+
+    ui.boxes        = make([]UI_Box, box_cap, allocator)
+    ui.rect_cache   = make([]UI_Rect_Cache_Entry, cache_cap, allocator)
+    ui.scroll_cache = make([]UI_Scroll_Entry, scroll_cap, allocator)
+}
+
+ui_shutdown :: proc(ui: ^UI_State) {
+    assert(ui != nil)
+    delete(ui.boxes, ui.allocator)
+    delete(ui.rect_cache, ui.allocator)
+    delete(ui.scroll_cache, ui.allocator)
+    ui^ = {}
 }
 
 // =================================================================================================
@@ -299,10 +332,11 @@ ui_cache_slot_hash :: proc(id: UI_Id) -> u64 {
 
 @(private = "file")
 ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
-    if id == UI_ID_NONE do return {}, false
-    mask := u64(UI_CACHE_CAPACITY - 1)
+    if id == UI_ID_NONE || len(ui.rect_cache) == 0 do return {}, false
+    cap  := len(ui.rect_cache)
+    mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
-    for _ in 0 ..< UI_CACHE_CAPACITY {
+    for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
         if !entry.occupied do return {}, false
         if entry.id == id  do return entry.rect, true
@@ -314,9 +348,11 @@ ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
 @(private = "file")
 ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
     if id == UI_ID_NONE do return
-    mask := u64(UI_CACHE_CAPACITY - 1)
+    cap  := len(ui.rect_cache)
+    assert(cap > 0, "ui_init must be called before ui_begin_frame")
+    mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
-    for _ in 0 ..< UI_CACHE_CAPACITY {
+    for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
         if !entry.occupied || entry.id == id {
             entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, occupied = true }
@@ -334,9 +370,11 @@ ui_last_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
 
 @(private = "file")
 ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
-    mask := u64(UI_SCROLL_CACHE_CAPACITY - 1)
+    cap  := len(ui.scroll_cache)
+    assert(cap > 0, "ui_init must be called before ui_begin_frame")
+    mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
-    for _ in 0 ..< UI_SCROLL_CACHE_CAPACITY {
+    for _ in 0 ..< cap {
         e := &ui.scroll_cache[slot]
         if !e.occupied {
             e^ = UI_Scroll_Entry{ id = id, occupied = true }
@@ -346,7 +384,7 @@ ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
         slot = (slot + 1) & mask
     }
     // Reset on overflow (never panics on long-running sessions with dynamic scroll IDs).
-    ui.scroll_cache = {}
+    mem.zero_slice(ui.scroll_cache)
     e := &ui.scroll_cache[ui_cache_slot_hash(id) & mask]
     e^ = UI_Scroll_Entry{ id = id, occupied = true }
     return e
@@ -354,9 +392,11 @@ ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
 
 @(require_results)
 ui_scroll_info :: proc(ui: ^UI_State, id: UI_Id) -> (scroll_y_px, content_h_px, view_h_px: f32, ok: bool) {
-    mask := u64(UI_SCROLL_CACHE_CAPACITY - 1)
+    cap := len(ui.scroll_cache)
+    if cap == 0 do return 0, 0, 0, false
+    mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
-    for _ in 0 ..< UI_SCROLL_CACHE_CAPACITY {
+    for _ in 0 ..< cap {
         e := &ui.scroll_cache[slot]
         if !e.occupied do return 0, 0, 0, false
         if e.id == id  do return e.scroll_y_px, e.content_h_px, e.view_h_px, true
@@ -403,6 +443,7 @@ ui_begin_frame :: proc(
     dt_s:            f32 = 1.0 / 60.0,
 ) {
     assert(ui != nil)
+    assert(len(ui.boxes) > 0, "ui_init must be called before ui_begin_frame")
     assert(os != nil)
     assert(input != nil)
     assert(events != nil)
@@ -482,7 +523,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
 // =================================================================================================
 
 ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
-    assert(ui.box_count < UI_BOX_CAPACITY, "UI_BOX_CAPACITY exceeded")
+    assert(ui.box_count < len(ui.boxes), "UI box capacity exceeded")
     assert(ui.parent_depth > 0)
 
     idx        := i32(ui.box_count)
@@ -1011,6 +1052,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     }
 
     // Pass 2 (Top-Down): Resolve Percent & Grow, place children, propagate clip_px, cache rects.
+    mem.zero_slice(ui.rect_cache)
     for i := 0; i < ui.box_count; i += 1 {
         b := &ui.boxes[i]
         ui_cache_put(ui, b.id, b.rect)

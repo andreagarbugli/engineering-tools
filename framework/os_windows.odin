@@ -464,7 +464,14 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         fmt.eprintfln("cannot create window: %v", w32.GetLastError())
         return {}, false
     }
+
     slot.hwnd = hwnd
+
+    client_rect: w32.RECT
+    if w32.GetClientRect(hwnd, &client_rect) {
+        slot.client_width_px  = client_rect.right  - client_rect.left
+        slot.client_height_px = client_rect.bottom - client_rect.top
+    }
 
     actual_dpi := w32.GetDpiForWindow(hwnd)
     if actual_dpi != 0 {
