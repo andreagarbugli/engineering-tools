@@ -120,9 +120,12 @@ Dock_State :: struct {
     active_workspace:    int,
     active_tree:         Dock_Tree,
     active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Stored once (not in templates!)
-    drag:                Dock_Drag_State,
-    add_popup_group:     i32, // -1 = closed
-    add_popup_anchor_px: [2]f32,
+    drag:                     Dock_Drag_State,
+    add_popup_group:          i32, // -1 = closed
+    add_popup_anchor_px:      [2]f32,
+    overflow_popup_group:     i32, // -1 = closed
+    overflow_popup_anchor_px: [2]f32,
+    pending_reveal_group:     i32, // -1 = none; auto-scrolls active tab into view on next frame
 
     // Startup arena for strings cloned out of parsed JSON (freed once on shutdown)
     string_mem:          []byte,
@@ -149,7 +152,9 @@ dock_init :: proc(
     dock_load_workspaces_json(dock, workspaces_json, workspace_order, str_alloc)
 
     assert(dock.template_count > 0)
-    dock.add_popup_group = -1
+    dock.add_popup_group      = -1
+    dock.overflow_popup_group = -1
+    dock.pending_reveal_group = -1
     dock_select_workspace(dock, 0)
 }
 
@@ -164,8 +169,10 @@ dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     dock.active_workspace = workspace_index
     dock.active_tree      = dock.templates[workspace_index].tree
     dock.active_tab_rects = {}
-    dock.drag             = {}
-    dock.add_popup_group  = -1
+    dock.drag                 = {}
+    dock.add_popup_group      = -1
+    dock.overflow_popup_group = -1
+    dock.pending_reveal_group = -1
 }
 
 @(require_results)

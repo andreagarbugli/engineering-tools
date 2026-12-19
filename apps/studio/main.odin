@@ -94,15 +94,24 @@
   [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (current pause)]
   - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `UI_State` (~13 KB App),
         automatic UI redraw tracking, `UI_ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
-        `kit_*_f` formatting helpers, `kit_row/col/card/well`, `size_px/grow/fit/percent`.
-  - [ ] Layer 2 (Docking & Overlays): Study `dock.odin` + `dock_ui.odin` -> tab strip overflow.
-  - [ ] Layer 3 (UI Core & Text): Study 2-pass flexbox + rect-cache signals -> generic modal/overlay
-        hit occlusion in `framework/ui.odin` + evaluate `UI_Signal_Flags` when signals grow >15 +
-        study `text.odin` + `packer.odin`.
-  - [ ] Layer 4 (RHI, Shaders, OS & Bench): Study `prim.hlsl` + `rhi_d3d11.odin` -> refactor RHI
-        globals into `RHI_State` (`using impl: _RHI_D3D11_State`), restore `--bench`/`--shot` & GPU
-        timestamps, widen `Key_Set` when >128 keys, and plan Eskil-style unified multi-pointer
-        (`Pointer_Id` / mouse + touch + pen via `WM_POINTER*`) & autonomic/API test/agent driver.
+        `kit_*_f` formatting helpers (with explicit allocator), `kit_row/col/card/well`, `size_*`.
+  - [x] Layer 2 (Docking & Overlays): Axis-agnostic `.Scroll_X`/`.Scroll_Y`, `ui_scroll_row`,
+        pinned tab-strip actions, edge overflow ticks, `▾` overflow tab-list popover, `<`/`>` scroll
+        buttons, auto-reveal active tab, `Dock_UI_Desc` (`tab_overflow`, `tab_close_mode`,
+        `tab_style`, `splitter_style` pill/cursor/dots/inset, `Dock_UI_Flags`).
+  - [ ] Layer 3 (UI Core & Text): Study 2-pass flexbox + rect-cache signals ->
+        * Generic modal/overlay hit occlusion + clipped hit rects in `rect_cache` (drop `allow_bg`)
+        * Clay-style split X/Y multi-pass layout (fit/shrink X -> wrap text -> fit/shrink Y -> place)
+        * Text input polish (`Ctrl+Arrow` / `Ctrl+Shift+Arrow` word nav/select, `Ctrl+Backspace/Del`,
+          double/triple-click word/all selection)
+        * Evaluate `UI_Signal_Flags` (`bit_set`) when signals grow >15 + study `text.odin`/`packer.odin`.
+  - [ ] Layer 4 (RHI, Shaders, OS & Bench): Study `prim.hlsl` + `rhi_d3d11.odin` ->
+        * Refactor RHI globals into `RHI_State` (`using impl: _RHI_D3D11_State`)
+        * Restore `--bench`, `--shot`, and GPU timestamps to verify release budgets & goldens
+        * Widen `Key_Set` beyond `u128` when `Key_Code` > 128 keys
+        * Optional Win32 fiber message pump (`CreateFiber`/`SwitchToFiber`) for callback-free live resize
+        * Eskil Steenberg (Betray/Seduce) unified multi-pointer input (`Pointer_Id` table unifying
+          mouse + multi-touch + pen pressure/tilt via `WM_POINTER*`).
 
   [P1 — CORE GENERIC WIDGETS & DOCUMENT ARCHITECTURE]
   - [ ] Virtualized Table (10k+ rows in O(visible rows), sticky headers, column resize/sort,
@@ -127,7 +136,14 @@
   - [ ] OpenGL 4.5 / WGL backend behind the same `RHI_State` interface on the same Win32 window.
   - [ ] Verify `--shot` parity and `--bench` numbers across D3D11 and OpenGL.
 
-  [POST-MVP / EXPLORATIONS]
+  [POST-MVP / STUDY & EXPLORATIONS]
+  - [ ] Autonomic / API-driven & Intelligent UI (OpenAI Intelligent UI pattern):
+        * Local test/agent control seam (`query_state`, `dispatch_command`, `inspect_ui_tree`, `--shot`)
+        * Constrained declarative UI DSL streamed by AI -> compiled to native `framework/` widgets with
+          local 60+ fps interactivity and live bindings to `model`.
+  - [ ] Rive-inspired motion & GPU vector UI:
+        * Data-driven animation state machines + springs/easing curves (`Idle/Hover/Press/Active`)
+        * ViewModel data binding + resolution-independent GPU vector icons/gauges/schematics.
   - [ ] Custom low-noise tree/config format (Metadesk/KDL-like: comments, unquoted identifiers,
         `*` delta/override patches against defaults) for human-edited themes/workspaces/keymaps.
   - [ ] Alternative GPU text/UI experiments: Slug-like GPU Bezier text, tiled/binned 1-triangle
@@ -279,6 +295,7 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	has_modal :=
 		app.dock.drag.active ||
 		app.dock.add_popup_group >= 0 ||
+		app.dock.overflow_popup_group >= 0 ||
 		host.ui.text_edit.id != fw.UI_ID_NIL
 	if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
 		host.os.should_quit = true
