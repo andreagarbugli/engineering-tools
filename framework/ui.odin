@@ -256,10 +256,10 @@ ui_shutdown :: proc(ui: ^UI_State) {
 // Sizing Helpers, Draw Flag Inference, & ID Hashing
 // =================================================================================================
 
-ui_fit  :: proc() -> UI_Size                 { return { .Fit, 0 } }
-ui_px   :: proc(value_px: f32) -> UI_Size    { return { .Fixed_Px, value_px } }
-ui_grow :: proc(weight: f32 = 1.0) -> UI_Size { return { .Grow, weight } }
-ui_pct  :: proc(fraction: f32) -> UI_Size    { return { .Percent, fraction } }
+size_fit     :: proc() -> UI_Size                 { return { .Fit, 0 } }
+size_px      :: proc(value_px: f32) -> UI_Size    { return { .Fixed_Px, value_px } }
+size_grow    :: proc(weight: f32 = 1.0) -> UI_Size { return { .Grow, weight } }
+size_percent :: proc(fraction: f32) -> UI_Size    { return { .Percent, fraction } }
 
 @(require_results)
 ui_draw_flags_from_style :: proc(s: UI_Box_Style, has_text := false) -> UI_Box_Flags {
@@ -570,7 +570,13 @@ ui_push_parent :: proc(ui: ^UI_State, box_idx: i32) {
     ui.parent_depth += 1
 }
 
-@(private = "file")
+@(private)
+ui_pop_parent :: proc(ui: ^UI_State) {
+    assert(ui.parent_depth > 1, "UI parent stack underflow")
+    ui.parent_depth -= 1
+}
+
+@(private)
 ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
     box_idx := ui_push_box(ui, UI_Box{
         id            = ui_id_from_string(ui, desc.id, loc),
@@ -590,10 +596,7 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: 
 
 @(private = "file")
 ui_pop_container :: proc(ui: ^UI_State, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
-    if entered {
-        assert(ui.parent_depth > 1, "UI parent stack underflow")
-        ui.parent_depth -= 1
-    }
+    if entered do ui_pop_parent(ui)
 }
 
 @(deferred_in_out = ui_pop_container)
@@ -618,9 +621,8 @@ ui_floating_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_lo
     return ui_push_container(ui, .Col, d, loc)
 }
 
-// Vertically scrollable column container (mouse wheel + clamped scroll_y_px + Clip_Children).
-@(deferred_in_out = ui_pop_container)
-ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+@(private)
+ui_push_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
     id    := ui_id_from_string(ui, desc.id, loc)
     entry := ui_scroll_get_or_create(ui, id)
 
@@ -653,6 +655,12 @@ ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_loca
     return true
 }
 
+// Vertically scrollable column container (mouse wheel + clamped scroll_y_px + Clip_Children).
+@(deferred_in_out = ui_pop_container)
+ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_scroll_col(ui, desc, loc)
+}
+
 ui_scroll_set :: proc(ui: ^UI_State, id: UI_Id, scroll_y_px: f32) {
     entry := ui_scroll_get_or_create(ui, id)
     prev_scroll := entry.scroll_y_px
@@ -666,7 +674,7 @@ ui_scroll_set :: proc(ui: ^UI_State, id: UI_Id, scroll_y_px: f32) {
 ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
     _ = ui_push_box(ui, UI_Box{
         id   = ui_id_from_string(ui, "", loc),
-        size = { ui_grow(weight), ui_grow(weight) },
+        size = { size_grow(weight), size_grow(weight) },
     })
 }
 

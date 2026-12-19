@@ -46,7 +46,7 @@ kit_dock_group :: proc(
             borders_px   = { 0, 0, 1, 0 },
             border_color = t.hair,
         }
-        if ui_row(k.ui, { id = "tabs", width = ui_grow(), height = ui_px(30), pad_px = { 4, 0 }, gap_px = 2, cross_align = .Center, style = strip_style }) {
+        if ui_row(k.ui, { id = "tabs", width = size_grow(), height = size_px(30), pad_px = { 4, 0 }, gap_px = 2, cross_align = .Center, style = strip_style }) {
             for ti in 0 ..< group.tab_count {
                 view_id   := group.tabs[ti]
                 info      := dock_find_view(dock, view_id)
@@ -68,7 +68,7 @@ kit_dock_group :: proc(
                 // Outer tab frame holds sibling label + close button so click rects never overlap.
                 if ui_row(k.ui, {
                     id          = tab_row_id_str,
-                    height      = ui_px(30),
+                    height      = size_px(30),
                     pad_px      = { 2, 0 },
                     gap_px      = 2,
                     cross_align = .Center,
@@ -103,7 +103,7 @@ kit_dock_group :: proc(
                     _ = ui_push_box(k.ui, UI_Box{
                         id     = tab_id,
                         flags  = tab_flags,
-                        size   = { ui_fit(), ui_px(28) },
+                        size   = { size_fit(), size_px(28) },
                         pad_px = { 6, 0 },
                         style  = UI_Box_Style{
                             font_id       = .Sans_500 if is_active else .Sans_400,
@@ -137,7 +137,7 @@ kit_dock_group :: proc(
                         _ = ui_push_box(k.ui, UI_Box{
                             id    = close_id,
                             flags = close_flags,
-                            size  = { ui_px(18), ui_px(18) },
+                            size  = { size_px(18), size_px(18) },
                             style = close_style,
                             text  = "×",
                         })
@@ -176,7 +176,7 @@ kit_dock_group :: proc(
             _ = ui_push_box(k.ui, UI_Box{
                 id    = add_id,
                 flags = add_flags,
-                size  = { ui_px(22), ui_px(20) },
+                size  = { size_px(22), size_px(20) },
                 style = add_style,
                 text  = "+",
             })
@@ -196,8 +196,8 @@ kit_dock_group :: proc(
             }
             if ui_row(k.ui, {
                 id          = max_id_str,
-                width       = ui_px(22),
-                height      = ui_px(20),
+                width       = size_px(22),
+                height      = size_px(20),
                 pad_px      = { 6, 0 },
                 cross_align = .Center,
                 flags       = max_flags,
@@ -207,7 +207,7 @@ kit_dock_group :: proc(
                 _ = ui_push_box(k.ui, UI_Box{
                     id    = ui_id_from_string(k.ui, fmt.tprintf("dock_max_ico_%d", group_idx)),
                     flags = { .Draw_Border } | ({ .Draw_Background } if is_maximized else {}),
-                    size  = { ui_px(9), ui_px(9) },
+                    size  = { size_px(9), size_px(9) },
                     style = UI_Box_Style{
                         fill_color   = t.sel2 if is_maximized else 0,
                         border_color = icon_color,
@@ -220,7 +220,7 @@ kit_dock_group :: proc(
 
         // Scrollable pane body (dispatches to app's `on_draw_view`, falling back to metadata header).
         body_scroll_id := ui_id_from_string(k.ui, "body")
-        if ui_scroll_col(k.ui, { id = "body", width = ui_grow(), height = ui_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
+        if ui_scroll_col(k.ui, { id = "body", width = size_grow(), height = size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
             handled := false
             if on_draw_view != nil && len(active_view_id) > 0 {
                 view_changed: bool
@@ -591,9 +591,9 @@ kit_dock_workspace :: proc(
                 flags         = { .Clip_Children },
             }) {
                 kit_mono(k, "ADD VIEW TO PANE", .Dim, 10.5)
-                if ui_row(ui, { id = "add_cols", width = ui_grow(), gap_px = 4 }) {
+                if ui_row(ui, { id = "add_cols", width = size_grow(), gap_px = 4 }) {
                     for col in 0 ..< COLS {
-                        if ui_col(ui, { id = fmt.tprintf("add_c_%d", col), width = ui_grow(), gap_px = 1 }) {
+                        if ui_col(ui, { id = fmt.tprintf("add_c_%d", col), width = size_grow(), gap_px = 1 }) {
                             start := col * rows
                             end   := min(start + rows, dock.view_count)
                             for vi in start ..< end {
@@ -622,7 +622,7 @@ kit_dock_workspace :: proc(
                                 _ = ui_push_box(ui, UI_Box{
                                     id     = item_id,
                                     flags  = item_flags,
-                                    size   = { ui_grow(), ui_px(21) },
+                                    size   = { size_grow(), size_px(21) },
                                     pad_px = { 6, 3 },
                                     style  = item_style,
                                     text   = v.title,

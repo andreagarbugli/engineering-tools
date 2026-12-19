@@ -108,6 +108,11 @@ app_request_redraw :: proc(app: ^App) {
     app.os.needs_redraw = true
 }
 
+@(require_results)
+app_kit :: proc(app: ^App) -> UI_Kit {
+    return kit_make(&app.ui, &app.theme)
+}
+
 app_set_live_resize :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: rawptr = nil) {
     app.live_resize_proc = frame_proc
     app.live_resize_data = user_data

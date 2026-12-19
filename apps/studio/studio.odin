@@ -1,6 +1,5 @@
 package main
 
-import "core:fmt"
 import "core:time"
 
 import fw "../../framework"
@@ -32,25 +31,18 @@ TSN_Shaper_Kind :: enum u8 {
     ATS_802_1Qcr,
 }
 
-TSN_Stream_Name_Buf :: struct {
-    data: [64]u8,
-    len:  int,
-}
-
 TSN_Stream_Demo :: struct {
-    name:            TSN_Stream_Name_Buf `ui:"Stream Name"`,
-    period_us:       u32                 `ui:"Cycle Period,us,min=10,max=1000000"`,
-    max_frame_bytes: u32                 `ui:"Max Frame,B,min=64,max=1522"`,
-    pcp:             u32                 `ui:"Priority (PCP),min=0,max=7"`,
-    jitter_ms:       f32                 `ui:"Max Jitter,ms,min=0.001,max=10.0"`,
-    shaper:          TSN_Shaper_Kind     `ui:"Traffic Shaper"`,
-    enabled:         bool                `ui:"Schedule Enabled"`,
+    name:            fw.Text_Buf(64) `ui:"Stream Name"`,
+    period_us:       u32             `ui:"Cycle Period,us,min=10,max=1000000"`,
+    max_frame_bytes: u32             `ui:"Max Frame,B,min=64,max=1522"`,
+    pcp:             u32             `ui:"Priority (PCP),min=0,max=7"`,
+    jitter_ms:       f32             `ui:"Max Jitter,ms,min=0.001,max=10.0"`,
+    shaper:          TSN_Shaper_Kind `ui:"Traffic Shaper"`,
+    enabled:         bool            `ui:"Schedule Enabled"`,
 }
 
 studio_init_sample_stream :: proc(stream: ^TSN_Stream_Demo) {
-    default_name := "PLC_Axis_01_Cyclic"
-    copy(stream.name.data[:], default_name)
-    stream.name.len        = len(default_name)
+    stream.name            = fw.text_buf_make(64, "PLC_Axis_01_Cyclic")
     stream.period_us       = 1000
     stream.max_frame_bytes = 256
     stream.pcp             = 6
@@ -107,7 +99,7 @@ studio_draw_dock_view :: proc(user_data: rawptr, k: fw.UI_Kit, view_id: string, 
 studio_build_scene :: proc(app: ^App_State) {
     studio_sync_theme(app)
 
-    k     := fw.kit_make(&app.host.ui, &app.host.theme)
+    k     := fw.app_kit(&app.host)
     ui    := k.ui
     t     := k.theme
     scale := ui.dpi_scale
@@ -116,12 +108,12 @@ studio_build_scene :: proc(app: ^App_State) {
     STATUSBAR_H_PX :: f32(24)
 
     // 1. Title / workspace bar
-    if fw.ui_row(ui, { id = "topbar", width = fw.ui_grow(), height = fw.ui_px(TOPBAR_H_PX), pad_px = { 10, 0 }, gap_px = 10, cross_align = .Center }) {
+    if fw.kit_row(k, { id = "topbar", width = fw.size_grow(), height = fw.size_px(TOPBAR_H_PX), pad_px = { 10, 0 }, gap_px = 10, cross_align = .Center }) {
         fw.kit_mono(k, "haze", .Primary, 13.0)
 
         ws_well_style := fw.style_well(t)
         ws_well_style.radii_px = fw.radii_all(7)
-        if fw.ui_row(ui, { id = "ws_well", pad_px = { 2, 2 }, gap_px = 2, cross_align = .Center, style = ws_well_style }) {
+        if fw.kit_row(k, { id = "ws_well", pad_px = { 2, 2 }, gap_px = 2, cross_align = .Center, style = ws_well_style }) {
             for wi in 0 ..< app.dock.template_count {
                 ws := &app.dock.templates[wi]
                 if fw.kit_workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
@@ -130,11 +122,11 @@ studio_build_scene :: proc(app: ^App_State) {
             }
         }
 
-        fw.ui_spacer(ui)
+        fw.kit_spacer(k)
         if fw.kit_button(k, "Reset###ws_reset").clicked {
             fw.dock_select_workspace(&app.dock, app.dock.active_workspace)
         }
-        _ = fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
+        fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
         if fw.kit_button(k, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
             app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
         }
@@ -150,17 +142,17 @@ studio_build_scene :: proc(app: ^App_State) {
         width_px  = max(ui.viewport_size_px.x - gap_phys_px * 2, 0),
         height_px = max(ui.viewport_size_px.y - dock_top_px - dock_bot_px - gap_phys_px, 0),
     }
-    fw.ui_spacer(ui)
+    fw.kit_spacer(k)
 
-    _ = fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app)
+    fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app)
 
     // 3. Bottom status bar
-    if fw.ui_row(ui, { id = "status", width = fw.ui_grow(), height = fw.ui_px(STATUSBAR_H_PX), pad_px = { 12, 0 }, gap_px = 16, cross_align = .Center }) {
+    if fw.kit_row(k, { id = "status", width = fw.size_grow(), height = fw.size_px(STATUSBAR_H_PX), pad_px = { 12, 0 }, gap_px = 16, cross_align = .Center }) {
         ws_name := app.dock.templates[app.dock.active_workspace].name
-        fw.kit_label(k, fmt.tprintf("Workspace: %s", ws_name), .Secondary)
-        fw.kit_mono(k, fmt.tprintf("Splitters: %d", app.dock.active_tree.splitter_count))
-        fw.ui_spacer(ui)
-        fw.kit_mono(k, fmt.tprintf("Boxes: %d", ui.box_count))
+        fw.kit_label_f(k, "Workspace: %s", ws_name, tone = .Secondary)
+        fw.kit_mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
+        fw.kit_spacer(k)
+        fw.kit_mono_f(k, "Boxes: %d", ui.box_count)
     }
 
     // 4. Optional floating performance HUD (toggled with F3)
@@ -184,13 +176,15 @@ studio_build_scene :: proc(app: ^App_State) {
             shadow_blur_px   = 16,
         }
         if fw.ui_floating_col(ui, { id = "perf_hud", floating_rect = hud_rect, pad_px = { 10, 6 }, style = hud_style }) {
-            hud_text := fmt.tprintf(
+            fw.kit_mono_f(
+                k,
                 "cpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",
                 time.duration_milliseconds(app.host.cpu_last_duration),
                 draws, instances,
                 app.host.ui_zoom * 100.0, alloc_counter.alloc_frame_count,
+                tone = .Primary,
+                size_px = 11.0,
             )
-            fw.kit_mono(k, hud_text, .Primary, 11.0)
         }
     }
 }

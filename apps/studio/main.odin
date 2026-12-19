@@ -91,14 +91,18 @@
             200-random-moves `@(test)` invariant fuzzer).
   - [x] Clean separation: `framework/` reusable package + `apps/studio/` + `apps/minimal/`.
 
-  [P0 — STUDY DEEP-DIVES & STRUCTURAL TIGHTENING (current pause)]
-  - [ ] Track 1 (GPU & RHI): Study `prim.hlsl` + D3D11 pipeline -> refactor `rhi_d3d11.odin`
-        globals into `RHI_State` (`using impl: _RHI_D3D11_State`).
-  - [ ] Track 2 (UI Core): Study 2-pass flexbox + 1-frame rect-cache signals -> generic modal /
-        overlay hit occlusion in `framework/ui.odin` (replace ad-hoc `allow_bg` checks).
-  - [ ] Track 3 (Text, Dock & Bench): Study `text.odin` + `dock.odin` -> tab strip overflow +
-        restore `--bench`, `--shot`, and GPU timestamps to verify release budgets & goldens.
-  - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.
+  [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (current pause)]
+  - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `UI_State` (~13 KB App),
+        automatic UI redraw tracking, `UI_ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
+        `kit_*_f` formatting helpers, `kit_row/col/card/well`, `size_px/grow/fit/percent`.
+  - [ ] Layer 2 (Docking & Overlays): Study `dock.odin` + `dock_ui.odin` -> tab strip overflow.
+  - [ ] Layer 3 (UI Core & Text): Study 2-pass flexbox + rect-cache signals -> generic modal/overlay
+        hit occlusion in `framework/ui.odin` + evaluate `UI_Signal_Flags` when signals grow >15 +
+        study `text.odin` + `packer.odin`.
+  - [ ] Layer 4 (RHI, Shaders, OS & Bench): Study `prim.hlsl` + `rhi_d3d11.odin` -> refactor RHI
+        globals into `RHI_State` (`using impl: _RHI_D3D11_State`), restore `--bench`/`--shot` & GPU
+        timestamps, widen `Key_Set` when >128 keys, and plan Eskil-style unified multi-pointer
+        (`Pointer_Id` / mouse + touch + pen via `WM_POINTER*`) & autonomic/API test/agent driver.
 
   [P1 — CORE GENERIC WIDGETS & DOCUMENT ARCHITECTURE]
   - [ ] Virtualized Table (10k+ rows in O(visible rows), sticky headers, column resize/sort,

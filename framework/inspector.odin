@@ -112,7 +112,7 @@ kit_enum_picker_any :: proc(
     }
 
     btn_label := fmt.tprintf("%s###%s", cur_name, id_str)
-    sig       := kit_button(k, btn_label, false, width, 0, loc)
+    sig       := kit_button(k, btn_label, { width = width }, loc)
     if sig.clicked {
         step    := -1 if (.Shift in k.ui.input.modifiers) else 1
         next_i  := (cur_idx + step + len(ti_enum.values)) % len(ti_enum.values)
@@ -125,7 +125,7 @@ kit_enum_picker_any :: proc(
 @(private = "file")
 kit_readonly_value :: proc(k: UI_Kit, id_str: string, text: string, unit: string = "") {
     t := k.theme
-    if ui_row(k.ui, { id = fmt.tprintf("%s_ro", id_str), width = ui_grow(), gap_px = 6, cross_align = .Center }) {
+    if ui_row(k.ui, { id = fmt.tprintf("%s_ro", id_str), width = size_grow(), gap_px = 6, cross_align = .Center }) {
         style := style_well(t)
         style.font_id        = .Mono_400
         style.font_size_px   = 12.0
@@ -134,7 +134,7 @@ kit_readonly_value :: proc(k: UI_Kit, id_str: string, text: string, unit: string
         _ = ui_push_box(k.ui, UI_Box{
             id     = ui_id_from_string(k.ui, fmt.tprintf("%s_ro_box", id_str)),
             flags  = { .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children },
-            size   = { ui_grow(), ui_px(24) },
+            size   = { size_grow(), size_px(24) },
             pad_px = { 7, 0 },
             style  = style,
             text   = text,
@@ -182,7 +182,7 @@ kit_inspect_struct :: proc(
         case ^runtime.Type_Info_Boolean:
             b_ptr := cast(^bool)field_ptr
             if rule.read_only {
-                if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = ui_grow(), gap_px = 3 }) {
+                if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
                     kit_label(k, rule.label, .Dim)
                     kit_readonly_value(k, field_id, "true" if b_ptr^ else "false")
                 }
@@ -194,7 +194,7 @@ kit_inspect_struct :: proc(
             }
 
         case ^runtime.Type_Info_Enum:
-            if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = ui_grow(), gap_px = 3 }) {
+            if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
                 kit_label(k, rule.label, .Dim if rule.read_only else .Secondary)
                 if kit_enum_picker_any(k, field_id, field_ptr, v, rule.read_only) {
                     changed = true
@@ -206,7 +206,7 @@ kit_inspect_struct :: proc(
                 u_ptr  := cast(^u32)field_ptr
                 min_u  := u32(max(rule.min_f64, 0)) if rule.has_range else u32(0)
                 max_u  := u32(clamp(rule.max_f64, 0, f64(max(u32)))) if rule.has_range else max(u32)
-                if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = ui_grow(), gap_px = 3 }) {
+                if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
                     lbl := fmt.tprintf("%s (%d..%d)", rule.label, min_u, max_u) if rule.has_range else rule.label
                     kit_label(k, lbl, .Dim if rule.read_only else .Secondary)
                     if rule.read_only {
@@ -222,7 +222,7 @@ kit_inspect_struct :: proc(
                 f_ptr := cast(^f32)field_ptr
                 min_f := f32(rule.min_f64) if rule.has_range else f32(-1e9)
                 max_f := f32(rule.max_f64) if rule.has_range else f32(1e9)
-                if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = ui_grow(), gap_px = 3 }) {
+                if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
                     lbl := fmt.tprintf("%s (%g..%g)", rule.label, min_f, max_f) if rule.has_range else rule.label
                     kit_label(k, lbl, .Dim if rule.read_only else .Secondary)
                     if rule.read_only {
@@ -240,7 +240,7 @@ kit_inspect_struct :: proc(
                 if is_arr && arr_ti.elem == type_info_of(u8) && v.types[1] == type_info_of(int) {
                     buf_ptr := (cast([^]u8)(uintptr(field_ptr) + v.offsets[0]))[:arr_ti.count]
                     len_ptr := cast(^int)(uintptr(field_ptr) + v.offsets[1])
-                    if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = ui_grow(), gap_px = 3 }) {
+                    if ui_col(k.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
                         kit_label(k, rule.label, .Dim if rule.read_only else .Secondary)
                         if rule.read_only {
                             cur_len := clamp(len_ptr^, 0, len(buf_ptr))

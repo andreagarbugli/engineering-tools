@@ -1,7 +1,5 @@
 package main
 
-import "core:fmt"
-
 import fw "../../framework"
 
 // =================================================================================================
@@ -23,20 +21,21 @@ main :: proc() {
 	) {
 		defer fw.app_shutdown(&app)
 
+		name := fw.text_buf_make(64, "Odin")
 		dark_mode := false
 		clicks := 0
 
 		for fw.app_step(&app) {
 			if fw.app_begin_frame(&app) {
 				app.theme = fw.theme_make_dark() if dark_mode else fw.theme_make_light()
-				k := fw.kit_make(&app.ui, &app.theme)
+				k := fw.app_kit(&app)
 
-				if fw.ui_col(
-					k.ui,
+				if fw.kit_col(
+					k,
 					{
 						id = "root",
-						width = fw.ui_grow(),
-						height = fw.ui_grow(),
+						width = fw.size_grow(),
+						height = fw.size_grow(),
 						pad_px = {24, 24},
 						gap_px = 14,
 					},
@@ -48,21 +47,23 @@ main :: proc() {
 						.Secondary,
 					)
 
-					if fw.ui_col(
-						k.ui,
+					if fw.kit_card(
+						k,
 						{
 							id = "card",
-							width = fw.ui_px(360),
+							width = fw.size_px(360),
 							pad_px = {16, 14},
 							gap_px = 10,
-							style = fw.style_island(k.theme),
 						},
 					) {
-						if fw.ui_row(k.ui, {id = "actions", gap_px = 10, cross_align = .Center}) {
-							if fw.kit_button(k, fmt.tprintf("Clicked %d###btn", clicks), true).clicked {
+						fw.kit_label(k, "Your Name", .Secondary)
+						fw.kit_text_field(k, "name", &name, "Type something...")
+
+						if fw.kit_row(k, {id = "actions", gap_px = 10, cross_align = .Center}) {
+							if fw.kit_button_f(k, "Clicked %d###btn", clicks, desc = {variant = .Primary}).clicked {
 								clicks += 1
 							}
-							_ = fw.kit_switch(k, "Dark Theme###dark_sw", &dark_mode)
+							fw.kit_switch(k, "Dark Theme###dark_sw", &dark_mode)
 						}
 					}
 				}

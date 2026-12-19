@@ -1,5 +1,6 @@
 package framework
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:strconv"
@@ -21,6 +22,47 @@ Kit_Tone :: enum u8 {
     Secondary,
     Dim,
     Accent,
+}
+
+Kit_Button_Variant :: enum u8 {
+    Default, // Tactile neutral key
+    Primary, // Accent (--lime) action
+    Ghost,   // Transparent until hovered (toolbar / icon actions)
+    Danger,  // Destructive (--over) action
+}
+
+Kit_Size :: enum u8 {
+    Md, // 24 px default
+    Sm, // 20 px compact
+    Lg, // 30 px prominent
+}
+
+Kit_Button_Desc :: struct {
+    variant:      Kit_Button_Variant,
+    size:         Kit_Size,
+    width:        UI_Size, // zero value = .Fit
+    min_width_px: f32,
+    disabled:     bool,
+}
+
+// Fixed-capacity UTF-8 text buffer (0 heap allocs; works with kit_text_field & kit_inspect_struct).
+Text_Buf :: struct($N: int) {
+    data: [N]u8,
+    len:  int,
+}
+
+@(require_results)
+text_buf_make :: proc($N: int, initial: string = "") -> (b: Text_Buf(N)) {
+    n := min(len(initial), N)
+    if n > 0 do copy(b.data[:], initial[:n])
+    b.len = n
+    return b
+}
+
+@(require_results)
+text_buf_str :: proc(b: ^Text_Buf($N)) -> string {
+    assert(b != nil)
+    return string(b.data[:clamp(b.len, 0, N)])
 }
 
 @(require_results)
@@ -83,6 +125,48 @@ style_well :: proc(t: ^UI_Theme) -> UI_Box_Style {
 }
 
 // =================================================================================================
+// Kit Layout Containers (Single-Handle `k` Wrappers Over UI Core)
+// =================================================================================================
+
+@(private = "file")
+kit_pop_container :: proc(k: UI_Kit, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
+    if entered do ui_pop_parent(k.ui)
+}
+
+@(deferred_in_out = kit_pop_container)
+kit_row :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(k.ui, .Row, desc, loc)
+}
+
+@(deferred_in_out = kit_pop_container)
+kit_col :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(k.ui, .Col, desc, loc)
+}
+
+@(deferred_in_out = kit_pop_container)
+kit_card :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    d := desc
+    if d.style == {} do d.style = style_island(k.theme)
+    return ui_push_container(k.ui, .Col, d, loc)
+}
+
+@(deferred_in_out = kit_pop_container)
+kit_well :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    d := desc
+    if d.style == {} do d.style = style_well(k.theme)
+    return ui_push_container(k.ui, d.axis, d, loc)
+}
+
+@(deferred_in_out = kit_pop_container)
+kit_scroll_col :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_scroll_col(k.ui, desc, loc)
+}
+
+kit_spacer :: proc(k: UI_Kit, weight: f32 = 1.0, loc := #caller_location) {
+    ui_spacer(k.ui, weight, loc)
+}
+
+// =================================================================================================
 // Typography Shorthands
 // =================================================================================================
 
@@ -90,7 +174,7 @@ kit_label :: proc(k: UI_Kit, text: string, tone: Kit_Tone = .Primary, loc := #ca
     _ = ui_push_box(k.ui, UI_Box{
         id    = ui_id_from_string(k.ui, "", loc),
         flags = { .Draw_Text },
-        size  = { ui_fit(), ui_fit() },
+        size  = { size_fit(), size_fit() },
         text  = text,
         style = UI_Box_Style{
             text_color   = kit_tone_color(k.theme, tone),
@@ -100,11 +184,33 @@ kit_label :: proc(k: UI_Kit, text: string, tone: Kit_Tone = .Primary, loc := #ca
     })
 }
 
+kit_label_f :: proc(
+    k:         UI_Kit,
+    format:    string,
+    args:      ..any,
+    tone:      Kit_Tone = .Primary,
+    allocator  := context.temp_allocator,
+    loc        := #caller_location,
+) {
+    kit_label(k, fmt.aprintf(format, ..args, allocator = allocator), tone, loc)
+}
+
 kit_heading :: proc(k: UI_Kit, text: string, size_px: f32 = 13.0, loc := #caller_location) {
     h := k
     h.font         = .Sans_600
     h.font_size_px = size_px
     kit_label(h, text, .Primary, loc)
+}
+
+kit_heading_f :: proc(
+    k:         UI_Kit,
+    format:    string,
+    args:      ..any,
+    size_px:   f32 = 13.0,
+    allocator  := context.temp_allocator,
+    loc        := #caller_location,
+) {
+    kit_heading(k, fmt.aprintf(format, ..args, allocator = allocator), size_px, loc)
 }
 
 kit_mono :: proc(k: UI_Kit, text: string, tone: Kit_Tone = .Dim, size_px: f32 = 11.5, loc := #caller_location) {
@@ -114,25 +220,52 @@ kit_mono :: proc(k: UI_Kit, text: string, tone: Kit_Tone = .Dim, size_px: f32 = 
     kit_label(m, text, tone, loc)
 }
 
+kit_mono_f :: proc(
+    k:         UI_Kit,
+    format:    string,
+    args:      ..any,
+    tone:      Kit_Tone = .Dim,
+    size_px:   f32      = 11.5,
+    allocator  := context.temp_allocator,
+    loc        := #caller_location,
+) {
+    kit_mono(k, fmt.aprintf(format, ..args, allocator = allocator), tone, size_px, loc)
+}
+
 // =================================================================================================
 // Interactive Combinator Widgets (Buttons, Switches, Tabs)
 // =================================================================================================
 
 kit_button :: proc(
-    k:            UI_Kit,
-    label:        string,
-    primary       := false,
-    width:        UI_Size = { .Fit, 0 },
-    min_width_px: f32     = 0,
-    loc           := #caller_location,
+    k:     UI_Kit,
+    label: string,
+    desc:  Kit_Button_Desc = {},
+    loc    := #caller_location,
 ) -> UI_Signal {
     t     := k.theme
-    flags := UI_Box_Flags{ .Clickable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Text }
-    id    := ui_id_from_string(k.ui, label, loc)
-    sig   := ui_interact(k.ui, id, flags)
+    flags := UI_Box_Flags{ .Draw_Text }
+    if !desc.disabled {
+        flags += { .Clickable, .Focusable }
+    }
+    id  := ui_id_from_string(k.ui, label, loc)
+    sig := ui_interact(k.ui, id, flags)
 
-    if !sig.active && t.key_shadow_blur_px > 0 {
-        flags += { .Draw_Shadow }
+    height_px: f32 = 24
+    pad_px         := [2]f32{ 10, 4 }
+    font_px:   f32 = 12.0
+    switch desc.size {
+    case .Sm:
+        height_px = 20
+        pad_px    = { 7, 2 }
+        font_px   = 11.5
+    case .Md:
+        height_px = 24
+        pad_px    = { 10, 4 }
+        font_px   = 12.0
+    case .Lg:
+        height_px = 30
+        pad_px    = { 14, 6 }
+        font_px   = 13.0
     }
 
     style := UI_Box_Style{
@@ -143,12 +276,17 @@ kit_button :: proc(
         shadow_blur_px   = t.key_shadow_blur_px,
         inset_px         = t.key_inset_px,
         font_id          = .Sans_500,
-        font_size_px     = 12.0,
+        font_size_px     = font_px,
         text_centered    = true,
         text_offset_y_px = 1.0 if sig.active else 0,
     }
 
-    if primary {
+    switch desc.variant {
+    case .Primary:
+        flags += { .Draw_Background, .Draw_Border }
+        if !sig.active && !desc.disabled && t.key_shadow_blur_px > 0 {
+            flags += { .Draw_Shadow }
+        }
         style.fill_color     = t.key_primary1
         style.fill_color_mid = t.key_primary2
         style.fill_color_end = t.key_primary3
@@ -167,7 +305,12 @@ kit_button :: proc(
             style.fill_color_end = t.key_primary_active3
             style.inset_color    = t.key_active_inset
         }
-    } else {
+
+    case .Default:
+        flags += { .Draw_Background, .Draw_Border }
+        if !sig.active && !desc.disabled && t.key_shadow_blur_px > 0 {
+            flags += { .Draw_Shadow }
+        }
         style.fill_color     = t.key1
         style.fill_color_mid = t.key2
         style.fill_color_end = t.key3
@@ -187,23 +330,68 @@ kit_button :: proc(
             style.fill_color_end = t.key_active3
             style.inset_color    = t.key_active_inset
         }
+
+    case .Ghost:
+        style.inset_px   = 0
+        style.text_color = t.ink if (sig.hovered || sig.active) else t.ink2
+        if sig.hovered || sig.active {
+            flags += { .Draw_Background, .Draw_Border }
+            style.fill_color     = t.key_active1 if sig.active else t.sel1
+            style.fill_color_mid = style.fill_color
+            style.fill_color_end = style.fill_color
+            style.border_color   = t.lit if sig.hovered else t.edge2
+        }
+
+    case .Danger:
+        flags += { .Draw_Background, .Draw_Border }
+        if !sig.active && !desc.disabled && t.key_shadow_blur_px > 0 {
+            flags += { .Draw_Shadow }
+        }
+        style.fill_color     = t.over
+        style.fill_color_mid = t.over
+        style.fill_color_end = t.over
+        style.border_color   = t.over
+        style.shadow_color   = t.key_shadow
+        style.inset_color    = t.hi
+        style.text_color     = t.over_text
+        if sig.hovered {
+            style.border_color = t.lit
+        }
+        if sig.active {
+            style.inset_color = t.key_active_inset
+        }
     }
 
+    if desc.disabled {
+        style.text_color = t.dim
+    }
     if sig.focused {
+        flags += { .Draw_Border }
         style.border_color = t.lime_line
     }
 
     _ = ui_push_box(k.ui, UI_Box{
         id          = id,
         flags       = flags,
-        size        = { width, ui_px(24) },
-        min_size_px = { min_width_px, 24 },
-        pad_px      = { 10, 4 },
+        size        = { desc.width, size_px(height_px) },
+        min_size_px = { desc.min_width_px, height_px },
+        pad_px      = pad_px,
         style       = style,
         text        = ui_display_label(label),
     })
 
     return sig
+}
+
+kit_button_f :: proc(
+    k:         UI_Kit,
+    format:    string,
+    args:      ..any,
+    desc:      Kit_Button_Desc = {},
+    allocator  := context.temp_allocator,
+    loc        := #caller_location,
+) -> UI_Signal {
+    return kit_button(k, fmt.aprintf(format, ..args, allocator = allocator), desc, loc)
 }
 
 // Toggle switch composed purely from UI_Box_Flags (.Clickable | .Focusable) + a sunken track + knob.
@@ -219,7 +407,7 @@ kit_switch :: proc(k: UI_Kit, label: string, value: ^bool, loc := #caller_locati
 
     on := value^
     // Row container holds the pill track + text label; shares `id` for click/focus rect.
-    if ui_row(k.ui, { id = label, height = ui_px(24), pad_px = { 2, 0 }, gap_px = 6, cross_align = .Center, flags = flags }, loc) {
+    if ui_row(k.ui, { id = label, height = size_px(24), pad_px = { 2, 0 }, gap_px = 6, cross_align = .Center, flags = flags }, loc) {
         track_style := style_well(t)
         track_style.radii_px = radii_all(8)
         if on {
@@ -234,12 +422,12 @@ kit_switch :: proc(k: UI_Kit, label: string, value: ^bool, loc := #caller_locati
             track_style.border_color = t.lit
         }
 
-        if ui_row(k.ui, { id = "track", width = ui_px(28), height = ui_px(16), pad_px = { 2, 2 }, cross_align = .Center, style = track_style }) {
+        if ui_row(k.ui, { id = "track", width = size_px(28), height = size_px(16), pad_px = { 2, 2 }, cross_align = .Center, style = track_style }) {
             if on do ui_spacer(k.ui)
             _ = ui_push_box(k.ui, UI_Box{
                 id    = ui_id_from_string(k.ui, "knob"),
                 flags = { .Draw_Background },
-                size  = { ui_px(12), ui_px(12) },
+                size  = { size_px(12), size_px(12) },
                 style = UI_Box_Style{
                     fill_color = t.on_lime if on else t.ink2,
                     radii_px   = radii_all(6),
@@ -293,7 +481,7 @@ kit_workspace_tab :: proc(k: UI_Kit, label: string, selected: bool, loc := #call
     _ = ui_push_box(k.ui, UI_Box{
         id     = id,
         flags  = flags,
-        size   = { ui_fit(), ui_px(24) },
+        size   = { size_fit(), size_px(24) },
         pad_px = { 10, 0 },
         style  = style,
         text   = ui_display_label(label),
@@ -353,7 +541,7 @@ kit_text_field_raw :: proc(
     _ = ui_push_box(ui, UI_Box{
         id     = id,
         flags  = flags,
-        size   = { width, ui_px(24) },
+        size   = { width, size_px(24) },
         pad_px = { pad_x, 0 },
         style  = style,
         text   = placeholder if is_empty else shown_text,
@@ -404,7 +592,7 @@ kit_text_field_raw :: proc(
 }
 
 // Single-line text field editing a fixed byte buffer in place (0 heap allocs).
-kit_text_field :: proc(
+kit_text_field_slice :: proc(
     k:           UI_Kit,
     id_str:      string,
     buf:         []u8,
@@ -427,6 +615,23 @@ kit_text_field :: proc(
     return changed
 }
 
+kit_text_field_buf :: proc(
+    k:           UI_Kit,
+    id_str:      string,
+    buf:         ^Text_Buf($N),
+    placeholder: string  = "",
+    width:       UI_Size = { .Grow, 1.0 },
+    loc          := #caller_location,
+) -> bool {
+    assert(buf != nil)
+    return kit_text_field_slice(k, id_str, buf.data[:], &buf.len, placeholder, width, loc)
+}
+
+kit_text_field :: proc{
+    kit_text_field_buf,
+    kit_text_field_slice,
+}
+
 // Validated unsigned integer field (Mono font + live range check + optional unit suffix).
 kit_u32_field :: proc(
     k:       UI_Kit,
@@ -442,7 +647,7 @@ kit_u32_field :: proc(
     display := fmt.tprintf("%d", value^)
 
     if ui_row(k.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_px = 6, cross_align = .Center }, loc) {
-        res, _ := kit_text_field_raw(k, id_str, display, "0", .Mono_400, ui_grow(), false, loc)
+        res, _ := kit_text_field_raw(k, id_str, display, "0", .Mono_400, size_grow(), false, loc)
         if res.editing {
             raw := strings.trim_space(ui_text_edit_string(&k.ui.text_edit))
             parsed, ok := strconv.parse_u64(raw)
@@ -480,7 +685,7 @@ kit_f32_field :: proc(
     display := fmt.tprintf("%g", value^)
 
     if ui_row(k.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_px = 6, cross_align = .Center }, loc) {
-        res, _ := kit_text_field_raw(k, id_str, display, "0.0", .Mono_400, ui_grow(), false, loc)
+        res, _ := kit_text_field_raw(k, id_str, display, "0.0", .Mono_400, size_grow(), false, loc)
         if res.editing {
             raw := strings.trim_space(ui_text_edit_string(&k.ui.text_edit))
             parsed, ok := strconv.parse_f64(raw)
