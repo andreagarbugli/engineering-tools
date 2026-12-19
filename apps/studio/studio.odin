@@ -175,7 +175,7 @@ studio_build_scene :: proc(app: ^App_State) {
             shadow_offset_px = { 0, 6 },
             shadow_blur_px   = 16,
         }
-        if fw.ui_floating_col(ui, { id = "perf_hud", floating_rect = hud_rect, pad_px = { 10, 6 }, style = hud_style }) {
+        if fw.ui_overlay(ui, { id = "perf_hud", floating_rect = hud_rect, pad_px = { 10, 6 }, style = hud_style }) {
             fw.kit_mono_f(
                 k,
                 "cpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",

@@ -51,16 +51,6 @@ Dock_UI_Desc :: struct {
     flags:          Dock_UI_Flags,
 }
 
-@(private = "file")
-dock_clip_tab_rect :: proc(tab_rect, clip_rect: UI_Rect) -> UI_Rect {
-    x0 := max(tab_rect.x_px, clip_rect.x_px)
-    y0 := max(tab_rect.y_px, clip_rect.y_px)
-    x1 := min(tab_rect.x_px + tab_rect.width_px, clip_rect.x_px + clip_rect.width_px)
-    y1 := min(tab_rect.y_px + tab_rect.height_px, clip_rect.y_px + clip_rect.height_px)
-    if x1 <= x0 || y1 <= y0 do return {}
-    return UI_Rect{ x_px = x0, y_px = y0, width_px = x1 - x0, height_px = y1 - y0 }
-}
-
 // Renders one docked tab group (surface + 30 px tab strip + close × + '+' + maximize + scrollable body).
 kit_dock_group :: proc(
     k:            UI_Kit,
@@ -81,12 +71,11 @@ kit_dock_group :: proc(
     is_focused     := tree.focused_group == group_idx
     is_maximized   := tree.maximized_group == group_idx
     can_close      := dock_total_tab_count(tree) > 1 && desc.tab_close_mode != .Never
-    allow_bg       := dock.add_popup_group < 0 && dock.overflow_popup_group < 0
 
     pane_style := style_sheet(t) if is_doc else style_island(t)
     if is_focused && .Hide_Focus_Border not_in desc.flags {
         pane_style.border_color = t.lit
-    } else if .Highlight_Hover_Pane in desc.flags && allow_bg &&
+    } else if .Highlight_Hover_Pane in desc.flags && ui_pointer_allowed(k.ui) &&
               k.ui.input.mouse_window == k.ui.window &&
               ui_rect_contains(group.rect, k.ui.input.mouse_pos_px) {
         pane_style.border_color = t.edge2
@@ -110,7 +99,6 @@ kit_dock_group :: proc(
             is_overflowing   := has_scroll && content_w > view_w + 1.0
             can_scroll_left  := is_overflowing && scroll_off > 1.0
             can_scroll_right := is_overflowing && (scroll_off + view_w) < (content_w - 1.0)
-            allow_tab_hit    := allow_bg && (!has_clip || ui_rect_contains(tabs_clip_rect, k.ui.input.mouse_pos_px))
 
             // Left: clipped horizontally-scrollable tab strip (takes all remaining width; never crowds actions).
             if ui_scroll_row(k.ui, { id = "tabs_scroll", width = size_grow(), height = size_px(30), gap_px = 2, cross_align = .Center }) {
@@ -143,14 +131,12 @@ kit_dock_group :: proc(
                         }
                     }
 
-                    // Cache last-frame physical rect clipped to visible viewport for safe .Tab_Insert hit-testing.
+                    // Cache last-frame clipped hit rect for safe .Tab_Insert hit-testing (computed by ui_layout_solve).
                     tab_row_id_str := fmt.tprintf("tab_row_%d_%d_%s", group_idx, ti, view_id)
-                    tab_row_rect, has_tab_row := ui_last_rect(k.ui, ui_id_from_string(k.ui, tab_row_id_str))
-                    if has_tab_row {
-                        dock.active_tab_rects[group_idx][ti] = dock_clip_tab_rect(tab_row_rect, tabs_clip_rect) if has_clip else tab_row_rect
-                    } else {
-                        dock.active_tab_rects[group_idx][ti] = {}
-                    }
+                    tab_row_id     := ui_id_from_string(k.ui, tab_row_id_str)
+                    tab_row_rect, has_tab_row := ui_last_rect(k.ui, tab_row_id)
+                    tab_hit_rect, has_tab_hit := ui_last_hit_rect(k.ui, tab_row_id)
+                    dock.active_tab_rects[group_idx][ti] = tab_hit_rect if has_tab_hit else {}
 
                     // Auto-scroll active tab into view when requested (e.g., '+' add or '▾' jump).
                     if is_active && dock.pending_reveal_group == group_idx && has_clip && has_scroll {
@@ -169,9 +155,9 @@ kit_dock_group :: proc(
                         }
                     }
 
-                    tab_row_hovered := allow_tab_hit && has_tab_row &&
+                    tab_row_hovered := has_tab_hit && tab_hit_rect.width_px > 0 && ui_pointer_allowed(k.ui) &&
                         k.ui.input.mouse_window == k.ui.window &&
-                        ui_rect_contains(tab_row_rect, k.ui.input.mouse_pos_px)
+                        ui_rect_contains(tab_hit_rect, k.ui.input.mouse_pos_px)
 
                     // Outer tab frame holds sibling label + close button so click rects never overlap.
                     if ui_row(k.ui, {
@@ -184,7 +170,7 @@ kit_dock_group :: proc(
                     }) {
                         tab_flags := UI_Box_Flags{ .Clickable, .Draggable, .Draw_Text }
                         tab_id    := ui_id_from_string(k.ui, fmt.tprintf("%s###tab_%d_%d_%s", title, group_idx, ti, view_id))
-                        tab_sig   := ui_interact(k.ui, tab_id, tab_flags) if allow_tab_hit else {}
+                        tab_sig   := ui_interact(k.ui, tab_id, tab_flags)
                         if tab_sig.pressed {
                             group.active_tab   = ti
                             tree.focused_group = group_idx
@@ -226,7 +212,7 @@ kit_dock_group :: proc(
                             show_close  := desc.tab_close_mode == .Always || is_active || tab_row_hovered
                             close_flags := UI_Box_Flags{ .Clickable, .Draw_Text } if show_close else UI_Box_Flags{}
                             close_id    := ui_id_from_string(k.ui, fmt.tprintf("tab_x_%d_%d_%s", group_idx, ti, view_id))
-                            close_sig   := ui_interact(k.ui, close_id, close_flags) if (allow_tab_hit && show_close) else {}
+                            close_sig   := ui_interact(k.ui, close_id, close_flags) if show_close else {}
                             if close_sig.clicked {
                                 close_tab_idx = ti
                             }
@@ -285,7 +271,7 @@ kit_dock_group :: proc(
                     ovf_open  := dock.overflow_popup_group == group_idx
                     ovf_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
                     ovf_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_ovf_%d", group_idx))
-                    ovf_sig   := ui_interact(k.ui, ovf_id, ovf_flags) if allow_bg else {}
+                    ovf_sig   := ui_interact(k.ui, ovf_id, ovf_flags)
                     if ovf_sig.clicked {
                         if ovf_open {
                             dock.overflow_popup_group = -1
@@ -321,7 +307,7 @@ kit_dock_group :: proc(
 
                     left_flags := UI_Box_Flags{ .Draw_Text } | ({ .Clickable } if can_scroll_left else {})
                     left_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_scrl_l_%d", group_idx))
-                    left_sig   := ui_interact(k.ui, left_id, left_flags) if (allow_bg && can_scroll_left) else {}
+                    left_sig   := ui_interact(k.ui, left_id, left_flags) if can_scroll_left else {}
                     if left_sig.clicked {
                         ui_scroll_set(k.ui, tabs_scroll_id, scroll_off - step_px)
                         changed = true
@@ -347,7 +333,7 @@ kit_dock_group :: proc(
 
                     right_flags := UI_Box_Flags{ .Draw_Text } | ({ .Clickable } if can_scroll_right else {})
                     right_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_scrl_r_%d", group_idx))
-                    right_sig   := ui_interact(k.ui, right_id, right_flags) if (allow_bg && can_scroll_right) else {}
+                    right_sig   := ui_interact(k.ui, right_id, right_flags) if can_scroll_right else {}
                     if right_sig.clicked {
                         ui_scroll_set(k.ui, tabs_scroll_id, scroll_off + step_px)
                         changed = true
@@ -380,7 +366,7 @@ kit_dock_group :: proc(
                 add_open  := dock.add_popup_group == group_idx
                 add_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
                 add_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_add_%d", group_idx))
-                add_sig   := ui_interact(k.ui, add_id, add_flags) if allow_bg else {}
+                add_sig   := ui_interact(k.ui, add_id, add_flags)
                 if add_sig.clicked {
                     if add_open {
                         dock.add_popup_group = -1
@@ -416,7 +402,7 @@ kit_dock_group :: proc(
                 max_id_str := fmt.tprintf("dock_max_%d", group_idx)
                 max_flags  := UI_Box_Flags{ .Clickable }
                 max_id     := ui_id_from_string(k.ui, max_id_str)
-                max_sig    := ui_interact(k.ui, max_id, max_flags) if allow_bg else {}
+                max_sig    := ui_interact(k.ui, max_id, max_flags)
                 if max_sig.clicked {
                     toggle_max = true
                 }
@@ -575,7 +561,7 @@ kit_dock_workspace :: proc(
     splitter_moved := false
     min_pane_px    := 120.0 * scale
 
-    if !dock.drag.active && dock.add_popup_group < 0 && dock.overflow_popup_group < 0 {
+    if !dock.drag.active {
         for si in 0 ..< tree.splitter_count {
             sp    := tree.splitters[si]
             sp_id := ui_id_from_string(ui, fmt.tprintf("dock_sp_%d_%d", sp.split_node, sp.left_child_pos))
@@ -893,14 +879,14 @@ kit_dock_workspace :: proc(
                 shadow_blur_px   = 26,
             }
 
-            if ui_floating_col(ui, {
+            if ui_overlay(ui, {
                 id            = "dock_add_popup",
                 floating_rect = pop_rect,
                 pad_px        = { 8, 8 },
                 gap_px        = 4,
                 style         = pop_style,
                 flags         = { .Clip_Children },
-            }) {
+            }, modal = true) {
                 kit_mono(k, "ADD VIEW TO PANE", .Dim, 10.5)
                 if ui_row(ui, { id = "add_cols", width = size_grow(), gap_px = 4 }) {
                     for col in 0 ..< COLS {
@@ -987,14 +973,14 @@ kit_dock_workspace :: proc(
                 shadow_blur_px   = 26,
             }
 
-            if ui_floating_col(ui, {
+            if ui_overlay(ui, {
                 id            = "dock_overflow_popup",
                 floating_rect = pop_rect,
                 pad_px        = { 6, 6 },
                 gap_px        = 2,
                 style         = pop_style,
                 flags         = { .Clip_Children },
-            }) {
+            }, modal = true) {
                 kit_mono_f(k, "OPEN TABS (%d)", g.tab_count, tone = .Dim, size_px = 10.5)
                 if ui_scroll_col(ui, { id = "ovf_list", width = size_grow(), height = size_grow(), gap_px = 1 }) {
                     for ti in 0 ..< g.tab_count {

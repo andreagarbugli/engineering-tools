@@ -294,8 +294,7 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	host := &app.host
 	has_modal :=
 		app.dock.drag.active ||
-		app.dock.add_popup_group >= 0 ||
-		app.dock.overflow_popup_group >= 0 ||
+		fw.ui_has_modal(&host.ui) ||
 		host.ui.text_edit.id != fw.UI_ID_NIL
 	if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
 		host.os.should_quit = true

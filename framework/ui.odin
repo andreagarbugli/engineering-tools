@@ -15,6 +15,7 @@ UI_BOX_CAPACITY_DEFAULT          :: 2048
 UI_CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2 for bitmask probing
 UI_SCROLL_CACHE_CAPACITY_DEFAULT :: 128  // Power of 2 for persistent per-container scroll offsets
 UI_PARENT_STACK_CAPACITY         :: 32
+UI_OVERLAY_CAPACITY              :: 16
 UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buffer (0 heap allocs)
 
 #assert((UI_CACHE_CAPACITY_DEFAULT & (UI_CACHE_CAPACITY_DEFAULT - 1)) == 0)
@@ -158,7 +159,8 @@ UI_Box :: struct {
 
 UI_Rect_Cache_Entry :: struct {
     id:       UI_Id,
-    rect:     UI_Rect,
+    rect:     UI_Rect, // Full solved layout rect (for anchoring & auto-scroll)
+    hit_rect: UI_Rect, // Clipped to ancestor clip_px (for pointer hit testing)
     occupied: bool,
 }
 
@@ -214,6 +216,15 @@ UI_State :: struct {
     first_focus_id:       UI_Id,
     last_focus_id:        UI_Id,
     prev_focus_id:        UI_Id,
+
+    // Generic 1-frame overlay & modal hit-occlusion layers (blocks background pointer & wheel hits)
+    overlay_depth:        int,
+    prev_overlays:        [UI_OVERLAY_CAPACITY]UI_Rect,
+    prev_overlay_count:   int,
+    cur_overlays:         [UI_OVERLAY_CAPACITY]UI_Rect,
+    cur_overlay_count:    int,
+    prev_modal_active:    bool,
+    cur_modal_active:     bool,
 
     // Startup-allocated fixed buffers (0 steady-state heap allocs, keeps UI_State small & stack-safe)
     allocator:            mem.Allocator,
@@ -335,22 +346,39 @@ ui_cache_slot_hash :: proc(id: UI_Id) -> u64 {
 }
 
 @(private = "file")
-ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
-    if id == UI_ID_NIL || len(ui.rect_cache) == 0 do return {}, false
+ui_rect_intersect_clip :: proc(r: UI_Rect, clip_px: [4]f32) -> UI_Rect {
+    if clip_px.z <= clip_px.x || clip_px.w <= clip_px.y do return r
+    x0 := max(r.x_px, clip_px.x)
+    y0 := max(r.y_px, clip_px.y)
+    x1 := min(r.x_px + r.width_px, clip_px.z)
+    y1 := min(r.y_px + r.height_px, clip_px.w)
+    if x1 <= x0 || y1 <= y0 do return {}
+    return UI_Rect{ x_px = x0, y_px = y0, width_px = x1 - x0, height_px = y1 - y0 }
+}
+
+@(private = "file")
+ui_cache_get_entry :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, hit_rect: UI_Rect, ok: bool) {
+    if id == UI_ID_NIL || len(ui.rect_cache) == 0 do return {}, {}, false
     cap  := len(ui.rect_cache)
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
-        if !entry.occupied do return {}, false
-        if entry.id == id  do return entry.rect, true
+        if !entry.occupied do return {}, {}, false
+        if entry.id == id  do return entry.rect, entry.hit_rect, true
         slot = (slot + 1) & mask
     }
-    return {}, false
+    return {}, {}, false
 }
 
 @(private = "file")
-ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
+ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
+    r, _, found := ui_cache_get_entry(ui, id)
+    return r, found
+}
+
+@(private = "file")
+ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, hit_rect: UI_Rect) {
     if id == UI_ID_NIL do return
     cap  := len(ui.rect_cache)
     assert(cap > 0, "ui_init must be called before ui_begin_frame")
@@ -359,7 +387,7 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
         if !entry.occupied || entry.id == id {
-            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, occupied = true }
+            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, occupied = true }
             return
         }
         slot = (slot + 1) & mask
@@ -370,6 +398,12 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect) {
 @(require_results)
 ui_last_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
     return ui_cache_get(ui, id)
+}
+
+@(require_results)
+ui_last_hit_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
+    _, hit, ok := ui_cache_get_entry(ui, id)
+    return hit, ok
 }
 
 @(private = "file")
@@ -473,6 +507,10 @@ ui_begin_frame :: proc(
     ui.last_focus_id     = UI_ID_NIL
     ui.prev_focus_id     = UI_ID_NIL
 
+    ui.overlay_depth     = 0
+    ui.cur_overlay_count = 0
+    ui.cur_modal_active  = false
+
     if input_consume_key_press(events, .Tab, { .Shift }) {
         ui.focus_step = -1
     } else if input_consume_key_press(events, .Tab) {
@@ -526,8 +564,16 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
     ui_layout_solve(ui)
     ui_draw_boxes(ui)
 
+    modal_changed := ui.prev_modal_active != ui.cur_modal_active
+    ui.prev_overlay_count = ui.cur_overlay_count
+    for i in 0 ..< ui.cur_overlay_count {
+        ui.prev_overlays[i] = ui.cur_overlays[i]
+    }
+    ui.prev_modal_active = ui.cur_modal_active
+
     return ui.needs_redraw ||
            ui.animating ||
+           modal_changed ||
            (ui.focus_id  != ui.frame_start_focus) ||
            (ui.active_id != ui.frame_start_active) ||
            (ui.hot_id    != ui.frame_start_hot)
@@ -622,14 +668,55 @@ ui_floating_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_lo
     return ui_push_container(ui, .Col, d, loc)
 }
 
+@(require_results)
+ui_pointer_allowed :: proc(ui: ^UI_State) -> bool {
+    if ui.overlay_depth > 0 do return true
+    if ui.prev_modal_active do return false
+    for i in 0 ..< ui.prev_overlay_count {
+        if ui_rect_contains(ui.prev_overlays[i], ui.input.mouse_pos_px) {
+            return false
+        }
+    }
+    return true
+}
+
+@(require_results)
+ui_has_modal :: proc(ui: ^UI_State) -> bool {
+    return ui.prev_modal_active || ui.cur_modal_active
+}
+
+@(private = "file")
+ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Box_Desc, _: bool, _: runtime.Source_Code_Location, entered: bool) {
+    if entered {
+        assert(ui.overlay_depth > 0, "UI overlay stack underflow")
+        ui.overlay_depth -= 1
+        ui_pop_parent(ui)
+    }
+}
+
+// Floating overlay container that automatically occludes background pointer & wheel hits.
+// Set `modal = true` for popovers/menus/dialogs that block all background interaction while open.
+@(deferred_in_out = ui_pop_overlay)
+ui_overlay :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, modal := false, loc := #caller_location) -> bool {
+    d := desc
+    d.flags += { .Floating }
+    if ui.cur_overlay_count < UI_OVERLAY_CAPACITY && d.floating_rect.width_px > 0 && d.floating_rect.height_px > 0 {
+        ui.cur_overlays[ui.cur_overlay_count] = d.floating_rect
+        ui.cur_overlay_count += 1
+    }
+    if modal do ui.cur_modal_active = true
+    ui.overlay_depth += 1
+    return ui_push_container(ui, .Col, d, loc)
+}
+
 @(private)
 ui_push_scroll :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
     id    := ui_id_from_string(ui, desc.id, loc)
     entry := ui_scroll_get_or_create(ui, id)
 
     prev_scroll := entry.offset_px
-    if last_rect, ok := ui_cache_get(ui, id); ok {
-        if ui.input.mouse_window == ui.window && ui_rect_contains(last_rect, ui.input.mouse_pos_px) && ui.input.wheel_delta != 0 {
+    if _, hit_rect, ok := ui_cache_get_entry(ui, id); ok && ui_pointer_allowed(ui) {
+        if ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px) && ui.input.wheel_delta != 0 {
             entry.offset_px -= ui.input.wheel_delta * 36.0 * ui.dpi_scale
         }
     }
@@ -689,7 +776,7 @@ ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
 // Flag-driven interaction against last frame's cached rect for `id`.
 @(require_results)
 ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal {
-    rect, has_rect := ui_cache_get(ui, id)
+    rect, hit_rect, has_rect := ui_cache_get_entry(ui, id)
     sig := UI_Signal{ rect = rect }
 
     focusable := .Focusable in flags
@@ -715,15 +802,16 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
 
     pointer_interactive := .Clickable in flags || .Draggable in flags
     if has_rect && pointer_interactive {
-        pointer_inside := ui.input.mouse_window == ui.window && ui_rect_contains(rect, ui.input.mouse_pos_px)
+        can_hit        := hit_rect.width_px > 0 && hit_rect.height_px > 0 && ui_pointer_allowed(ui)
+        pointer_inside := can_hit && ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px)
         if pointer_inside && (ui.active_id == UI_ID_NIL || ui.active_id == id) {
             ui.hot_id   = id
             sig.hovered = true
         }
 
-        if ui.active_id == UI_ID_NIL {
-            min_px := [2]f32{ rect.x_px, rect.y_px }
-            max_px := [2]f32{ rect.x_px + rect.width_px, rect.y_px + rect.height_px }
+        if can_hit && ui.active_id == UI_ID_NIL {
+            min_px := [2]f32{ hit_rect.x_px, hit_rect.y_px }
+            max_px := [2]f32{ hit_rect.x_px + hit_rect.width_px, hit_rect.y_px + hit_rect.height_px }
             if down_pos_px, _, ok := input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, true, min_px, max_px); ok {
                 ui.active_id            = id
                 ui.active_drag_start_px = down_pos_px
@@ -744,7 +832,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
                 ui.active_id = UI_ID_NIL
                 sig.active   = false
                 sig.dragging = false
-                if .Clickable in flags && ui_rect_contains(rect, up_pos_px) {
+                if .Clickable in flags && can_hit && ui_rect_contains(hit_rect, up_pos_px) {
                     sig.clicked = true
                 }
             }
@@ -1099,8 +1187,9 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     // Pass 2 (Top-Down): Resolve Percent & Grow, place children, propagate clip_px, cache rects.
     mem.zero_slice(ui.rect_cache)
     for i := 0; i < ui.box_count; i += 1 {
-        b := &ui.boxes[i]
-        ui_cache_put(ui, b.id, b.rect)
+        b        := &ui.boxes[i]
+        hit_rect := ui_rect_intersect_clip(b.rect, b.clip_px)
+        ui_cache_put(ui, b.id, b.rect, hit_rect)
 
         if b.first_child < 0 do continue
 
