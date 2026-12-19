@@ -49,12 +49,7 @@ main :: proc() {
 
 					if fw.kit_card(
 						k,
-						{
-							id = "card",
-							width = fw.size_px(360),
-							pad_px = {16, 14},
-							gap_px = 10,
-						},
+						{id = "card", width = fw.size_px(360), pad_px = {16, 14}, gap_px = 10},
 					) {
 						fw.kit_label(k, "Your Name", .Secondary)
 						fw.kit_text_field(k, "name", &name, "Type something...")
