@@ -64,9 +64,7 @@ studio_sync_theme :: proc(app: ^App_State) {
     if app.flat_style {
         fw.theme_apply_flat(&t)
     }
-    app.theme = t
-    fw.rhi_set_clear_color(t.ground_f32)
-    fw.rhi_set_text_gamma(t.text_gamma)
+    app.host.theme = t
 }
 
 // Dynamic field rule callback for the Inspector view (hybrid reflection + live constraints).
@@ -107,10 +105,9 @@ studio_draw_dock_view :: proc(user_data: rawptr, k: fw.UI_Kit, view_id: string, 
 }
 
 studio_build_scene :: proc(app: ^App_State) {
-    fw.prim_reset()
     studio_sync_theme(app)
 
-    k     := fw.kit_make(&app.ui, &app.theme)
+    k     := fw.kit_make(&app.host.ui, &app.host.theme)
     ui    := k.ui
     t     := k.theme
     scale := ui.dpi_scale
@@ -129,7 +126,7 @@ studio_build_scene :: proc(app: ^App_State) {
                 ws := &app.dock.templates[wi]
                 if fw.kit_workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
                     fw.dock_select_workspace(&app.dock, wi)
-                    app.os.needs_redraw = true
+                    fw.app_request_redraw(&app.host)
                 }
             }
         }
@@ -137,14 +134,14 @@ studio_build_scene :: proc(app: ^App_State) {
         fw.ui_spacer(ui)
         if fw.kit_button(k, "Reset###ws_reset").clicked {
             fw.dock_select_workspace(&app.dock, app.dock.active_workspace)
-            app.os.needs_redraw = true
+            fw.app_request_redraw(&app.host)
         }
         if fw.kit_switch(k, "Flat###flat_sw", &app.flat_style).clicked {
-            app.os.needs_redraw = true
+            fw.app_request_redraw(&app.host)
         }
         if fw.kit_button(k, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
-            app.theme_kind      = .Light if app.theme_kind == .Dark else .Dark
-            app.os.needs_redraw = true
+            app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
+            fw.app_request_redraw(&app.host)
         }
     }
 
@@ -161,7 +158,7 @@ studio_build_scene :: proc(app: ^App_State) {
     fw.ui_spacer(ui)
 
     if fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app) {
-        app.os.needs_redraw = true
+        fw.app_request_redraw(&app.host)
     }
 
     // 3. Bottom status bar
@@ -196,9 +193,9 @@ studio_build_scene :: proc(app: ^App_State) {
         if fw.ui_floating_col(ui, { id = "perf_hud", floating_rect = hud_rect, pad_px = { 10, 6 }, style = hud_style }) {
             hud_text := fmt.tprintf(
                 "cpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",
-                time.duration_milliseconds(app.cpu_last_duration),
+                time.duration_milliseconds(app.host.cpu_last_duration),
                 draws, instances,
-                app.ui_zoom * 100.0, alloc_counter.alloc_frame_count,
+                app.host.ui_zoom * 100.0, alloc_counter.alloc_frame_count,
             )
             fw.kit_mono(k, hud_text, .Primary, 11.0)
         }

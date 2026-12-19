@@ -156,20 +156,12 @@ Alloc_Counter :: struct {
 }
 
 App_State :: struct {
-    os:                fw.OS_State,
-    input:             fw.Input_State,
-    ui:                fw.UI_State,
-    theme:             fw.UI_Theme,
-    dock:              fw.Dock_State,
-    sample_stream:     TSN_Stream_Demo,
-    main_window:       fw.OS_Window_Handle,
-    last_frame_tick:   time.Tick,
-    cpu_last_duration: time.Duration,
-    theme_kind:        fw.Theme_Kind,
-    flat_style:        bool,
-    was_minimized:     bool,
-    ui_zoom:           f32,
-    show_hud:          bool,
+    host:          fw.App,
+    dock:          fw.Dock_State,
+    sample_stream: TSN_Stream_Demo,
+    theme_kind:    fw.Theme_Kind,
+    flat_style:    bool,
+    show_hud:      bool,
 }
 
 alloc_counter: Alloc_Counter
@@ -206,49 +198,60 @@ counting_allocation_proc :: proc(
 // Entry Point, Unified Shortcuts, & Frame Loop
 // =================================================================================================
 
-app_on_live_resize :: proc(user_data: rawptr, window: fw.OS_Window_Handle) {
-    app := cast(^App_State)user_data
-    if window == app.main_window {
-        render_frame(app, 0)
-    }
+studio_on_live_resize :: proc(host: ^fw.App, user_data: rawptr) {
+    _ = host
+    studio_build_scene(cast(^App_State)user_data)
+}
+
+studio_update_title :: proc(app: ^App_State) {
+    win := fw.os_window_get(&app.host.os, app.host.window)
+    draws, instances := fw.rhi_frame_stats()
+    title := fmt.tprintf(
+        "%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
+        win.client_width_px, win.client_height_px, win.dpi_scale * 100,
+        app.host.cpu_last_duration,
+        draws, instances, alloc_counter.alloc_frame_count,
+    )
+    fw.os_window_set_title(&app.host.os, app.host.window, title)
 }
 
 app_handle_shortcuts :: proc(app: ^App_State) {
-    has_modal := app.dock.drag.active || app.dock.add_popup_group >= 0 || app.ui.text_edit.id != fw.UI_ID_NONE
-    if !has_modal && fw.input_consume_key_press(&app.os.events, .Escape) {
-        app.os.should_quit = true
+    host := &app.host
+    has_modal := app.dock.drag.active || app.dock.add_popup_group >= 0 || host.ui.text_edit.id != fw.UI_ID_NONE
+    if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
+        host.os.should_quit = true
         return
     }
 
-    if fw.input_consume_key_press(&app.os.events, .F11) {
-        fw.os_window_toggle_fullscreen(&app.os, app.main_window)
-        app.os.needs_redraw = true
+    if fw.input_consume_key_press(&host.os.events, .F11) {
+        fw.os_window_toggle_fullscreen(&host.os, host.window)
+        fw.app_request_redraw(host)
     }
-    if fw.input_consume_key_press(&app.os.events, .F3) {
+    if fw.input_consume_key_press(&host.os.events, .F3) {
         app.show_hud = !app.show_hud
-        app.os.needs_redraw = true
+        fw.app_request_redraw(host)
     }
 
     ctrl := fw.Key_Modifier_Set{ .Ctrl }
-    new_zoom := app.ui_zoom
-    if fw.input_consume_key_press(&app.os.events, .Plus, ctrl, true) ||
-       fw.input_consume_key_press(&app.os.events, .Plus, { .Ctrl, .Shift }, true) {
-        new_zoom = min(app.ui_zoom + 0.125, 4.0)
-    } else if fw.input_consume_key_press(&app.os.events, .Minus, ctrl, true) {
-        new_zoom = max(app.ui_zoom - 0.125, 0.75)
-    } else if fw.input_consume_key_press(&app.os.events, .Digit_0, ctrl) {
+    new_zoom := host.ui_zoom
+    if fw.input_consume_key_press(&host.os.events, .Plus, ctrl, true) ||
+       fw.input_consume_key_press(&host.os.events, .Plus, { .Ctrl, .Shift }, true) {
+        new_zoom = min(host.ui_zoom + 0.125, 4.0)
+    } else if fw.input_consume_key_press(&host.os.events, .Minus, ctrl, true) {
+        new_zoom = max(host.ui_zoom - 0.125, 0.75)
+    } else if fw.input_consume_key_press(&host.os.events, .Digit_0, ctrl) {
         new_zoom = 1.0
     }
-    if new_zoom != app.ui_zoom {
-        app.ui_zoom         = new_zoom
-        app.os.needs_redraw = true
+    if new_zoom != host.ui_zoom {
+        host.ui_zoom = new_zoom
+        fw.app_request_redraw(host)
     }
 
     for i in 0 ..< min(app.dock.template_count, 9) {
         digit_key := fw.Key_Code(int(fw.Key_Code.Digit_1) + i)
-        if fw.input_consume_key_press(&app.os.events, digit_key, { .Alt }) {
+        if fw.input_consume_key_press(&host.os.events, digit_key, { .Alt }) {
             fw.dock_select_workspace(&app.dock, i)
-            app.os.needs_redraw = true
+            fw.app_request_redraw(host)
             break
         }
     }
@@ -266,122 +269,42 @@ main :: proc() {
     app := new(App_State)
     defer free(app)
     app.theme_kind = .Dark
-    app.theme      = fw.theme_make_dark()
-    app.ui_zoom    = 1.0
     studio_init_sample_stream(&app.sample_stream)
 
-    assert(fw.os_init(&app.os))
-    defer fw.os_shutdown(&app.os)
+    if fw.app_init(&app.host, {
+        width_px   = 1280,
+        height_px  = 720,
+        title      = "Engineering Tools",
+        theme_kind = app.theme_kind,
+    }) {
+        defer fw.app_shutdown(&app.host)
 
-    main_win, win_ok := fw.os_window_create(&app.os, fw.OS_Window_Desc{
-        width_px  = 1280,
-        height_px = 720,
-        title     = "Engineering Tools",
-    })
-    assert(win_ok)
-    app.main_window = main_win
+        fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+        defer fw.dock_shutdown(&app.dock)
 
-    prim_capacity := u32(fw.PRIM_COUNT_INTERACTIVE_MAX)
-    fw.prim_init(prim_capacity)
-    defer fw.prim_shutdown()
+        fw.app_set_live_resize(&app.host, studio_on_live_resize, app)
+        defer fw.app_set_live_resize(&app.host, nil, nil)
 
-    assert(fw.rhi_init(fw.os_window_native_handle(&app.os, app.main_window), prim_capacity))
-    defer fw.rhi_shutdown()
+        first_frame_done := false
+        defer { alloc_counter.in_frame = false }
 
-    // Initial swap chain already matches the newly created window client size.
-    fw.os_window_get(&app.os, app.main_window).needs_resize = false
+        for fw.app_step(&app.host) {
+            alloc_counter.alloc_frame_count = 0
+            app_handle_shortcuts(app)
+            if fw.os_should_quit(&app.host.os) do break
 
-    fw.text_init()
-    defer fw.text_shutdown()
+            if fw.app_begin_frame(&app.host) {
+                studio_build_scene(app)
+                fw.app_end_frame(&app.host)
+                studio_update_title(app)
 
-    fw.ui_init(&app.ui)
-    defer fw.ui_shutdown(&app.ui)
-
-    fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
-    defer fw.dock_shutdown(&app.dock)
-
-    // Register modal border-drag redraw callback now that RHI & text are ready.
-    app.os.on_live_resize      = app_on_live_resize
-    app.os.on_live_resize_data = app
-    defer app.os.on_live_resize = nil
-
-    fw.os_window_show(&app.os, app.main_window)
-    app.last_frame_tick = time.tick_now()
-    render_frame(app, 1)
-
-    app.os.needs_redraw = false
-    tick_now := time.tick_now()
-    first_frame_ms := time.tick_diff(startup_start_tick, tick_now)
-    fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
-
-    alloc_counter.in_frame = true
-    defer { alloc_counter.in_frame = false }
-
-    for !fw.os_should_quit(&app.os) {
-        if !app.os.needs_redraw do fw.os_wait_events(&app.os)
-
-        free_all(context.temp_allocator)
-        alloc_counter.alloc_frame_count = 0
-
-        fw.os_pump_events(&app.os)
-        fw.input_begin_frame(&app.input, &app.os.events)
-        app_handle_shortcuts(app)
-        if fw.os_should_quit(&app.os) do break
-
-        if app.os.needs_redraw {
-            app.os.needs_redraw = false
-            render_frame(app, 1)
+                if !first_frame_done {
+                    first_frame_done = true
+                    first_frame_ms := time.tick_diff(startup_start_tick, time.tick_now())
+                    fmt.printfln("first_frame=%0.2fms", time.duration_milliseconds(first_frame_ms))
+                    alloc_counter.in_frame = true
+                }
+            }
         }
-
-        fw.input_end_frame(&app.os.events)
     }
-}
-
-render_frame :: proc(app: ^App_State, sync_interval: u32) {
-    win := fw.os_window_get(&app.os, app.main_window)
-    if win.is_minimized {
-        if !app.was_minimized {
-            fw.rhi_trim()
-            app.was_minimized = true
-        }
-        return
-    }
-    app.was_minimized = false
-
-    if win.needs_resize {
-        fw.rhi_resize(win.client_width_px, win.client_height_px)
-        win.needs_resize = false
-    }
-
-    frame_start_tick := time.tick_now()
-    dt_s := clamp(f32(time.duration_seconds(time.tick_diff(app.last_frame_tick, frame_start_tick))), 0.001, 1.0 / 30.0)
-    app.last_frame_tick = frame_start_tick
-    {
-        fw.text_begin_frame()
-        effective_scale := win.dpi_scale * app.ui_zoom
-
-        fw.ui_begin_frame(
-            &app.ui, &app.os, app.main_window, &app.input, &app.os.events,
-            win.client_width_px, win.client_height_px, effective_scale, dt_s,
-        )
-        studio_build_scene(app)
-        if fw.ui_end_frame(&app.ui) {
-            app.os.needs_redraw = true
-        }
-        fw.os_set_cursor(&app.os, app.ui.desired_cursor)
-        fw.rhi_submit_frame(win.client_width_px, win.client_height_px)
-    }
-    frame_end_tick := time.tick_now()
-    app.cpu_last_duration = time.tick_diff(frame_start_tick, frame_end_tick)
-
-    fw.rhi_present(sync_interval)
-
-    draws, instances := fw.rhi_frame_stats()
-    title := fmt.tprintf(
-        "%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
-        win.client_width_px, win.client_height_px, win.dpi_scale * 100,
-        app.cpu_last_duration,
-        draws, instances, alloc_counter.alloc_frame_count,
-    )
-    fw.os_window_set_title(&app.os, app.main_window, title)
 }
