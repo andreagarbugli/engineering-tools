@@ -1,5 +1,7 @@
 package framework
 
+import "core:time"
+
 // =================================================================================================
 // Platform-Independent Input & OS Event Ring
 // =================================================================================================
@@ -82,6 +84,9 @@ OS_Event_Queue :: struct {
     tail:  u32, // Producer index (OS message pump)
 }
 
+INPUT_DOUBLE_CLICK_MS    :: 450.0
+INPUT_DOUBLE_CLICK_PX    :: 6.0
+
 Input_State :: struct {
     mouse_window:        OS_Window_Handle,
     mouse_pos_px:        [2]f32,
@@ -91,6 +96,13 @@ Input_State :: struct {
     key_down:            Key_Set,
     modifiers:           Key_Modifier_Set,
     wheel_delta:         f32,
+
+    // Multi-click detection (1 = single, 2 = double, 3 = triple) on primary button press
+    click_count:         u8,
+    last_click_tick:     time.Tick,
+    last_click_pos_px:   [2]f32,
+    last_click_window:   OS_Window_Handle,
+    has_last_click:      bool,
 }
 
 os_event_push :: proc(queue: ^OS_Event_Queue, event: OS_Event) {
@@ -126,6 +138,23 @@ input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
             input.modifiers           = ev.modifiers
             if ev.is_down {
                 input.mouse_down += { ev.mouse_button }
+                if ev.mouse_button == .Left {
+                    now := time.tick_now()
+                    dx  := ev.pos_px.x - input.last_click_pos_px.x
+                    dy  := ev.pos_px.y - input.last_click_pos_px.y
+                    within_dist := (dx * dx + dy * dy) <= (INPUT_DOUBLE_CLICK_PX * INPUT_DOUBLE_CLICK_PX)
+                    within_time := input.has_last_click &&
+                        time.duration_milliseconds(time.tick_diff(input.last_click_tick, now)) <= INPUT_DOUBLE_CLICK_MS
+                    if within_time && within_dist && input.last_click_window == ev.window {
+                        input.click_count = min(input.click_count + 1, 3)
+                    } else {
+                        input.click_count = 1
+                    }
+                    input.last_click_tick   = now
+                    input.last_click_pos_px = ev.pos_px
+                    input.last_click_window = ev.window
+                    input.has_last_click    = true
+                }
             } else {
                 input.mouse_down -= { ev.mouse_button }
             }
@@ -207,6 +236,29 @@ input_consume_mouse_button_in_rect :: proc(
         }
     }
     return {}, {}, false
+}
+
+// Non-consuming check: returns true if an unconsumed mouse-down occurred inside [min_px, max_px].
+// Useful for focus-on-click containers (e.g. dock panes) without stealing clicks from children.
+@(require_results)
+input_peek_mouse_press_in_rect :: proc(
+    queue:  ^OS_Event_Queue,
+    window: OS_Window_Handle,
+    min_px: [2]f32,
+    max_px: [2]f32,
+) -> bool {
+    mask := u32(OS_EVENT_CAPACITY - 1)
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
+        if ev.consumed do continue
+        if ev.kind == .Mouse_Button && ev.window == window && ev.is_down {
+            if ev.pos_px.x >= min_px.x && ev.pos_px.x < max_px.x &&
+               ev.pos_px.y >= min_px.y && ev.pos_px.y < max_px.y {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 @(require_results)

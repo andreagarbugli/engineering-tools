@@ -14,6 +14,7 @@ import "core:unicode/utf8"
 UI_BOX_CAPACITY_DEFAULT          :: 2048
 UI_CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2 for bitmask probing
 UI_SCROLL_CACHE_CAPACITY_DEFAULT :: 128  // Power of 2 for persistent per-container scroll offsets
+UI_WRAPPED_LINES_DEFAULT         :: 2048 // Per-frame wrapped text line spans (0 heap allocs)
 UI_PARENT_STACK_CAPACITY         :: 32
 UI_OVERLAY_CAPACITY              :: 16
 UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buffer (0 heap allocs)
@@ -22,9 +23,10 @@ UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buf
 #assert((UI_SCROLL_CACHE_CAPACITY_DEFAULT & (UI_SCROLL_CACHE_CAPACITY_DEFAULT - 1)) == 0)
 
 UI_Desc :: struct {
-    box_capacity:    int, // 0 -> UI_BOX_CAPACITY_DEFAULT
-    cache_capacity:  int, // 0 -> UI_CACHE_CAPACITY_DEFAULT (must be power of 2)
-    scroll_capacity: int, // 0 -> UI_SCROLL_CACHE_CAPACITY_DEFAULT (must be power of 2)
+    box_capacity:          int, // 0 -> UI_BOX_CAPACITY_DEFAULT
+    cache_capacity:        int, // 0 -> UI_CACHE_CAPACITY_DEFAULT (must be power of 2)
+    scroll_capacity:       int, // 0 -> UI_SCROLL_CACHE_CAPACITY_DEFAULT (must be power of 2)
+    wrapped_line_capacity: int, // 0 -> UI_WRAPPED_LINES_DEFAULT
 }
 
 UI_Id :: distinct u64
@@ -90,6 +92,14 @@ UI_Signal :: struct {
     drag_total_px: [2]f32, // Physical px offset since drag start
 }
 
+UI_Text_Overflow :: enum u8 {
+    Clip,            // Default: single line clipped cleanly at bounds
+    Wrap_Word,       // Multi-line word wrap with UTF-8 rune fallback
+    Wrap_Char,       // Multi-line break at any character (logs / hex / narrow mono)
+    Ellipsis,        // Single line truncated with "…" at the right edge
+    Ellipsis_Middle, // Single line truncated in the middle: "PLC_Axis_…_Cyclic"
+}
+
 // Generic visual properties for any UI_Box (logical px where noted; scaled by dpi_scale on draw).
 UI_Box_Style :: struct {
     fill_color:       Color_Rgba8_Packed,
@@ -108,7 +118,8 @@ UI_Box_Style :: struct {
 
     text_color:       Color_Rgba8_Packed,
     font_id:          Font_Id,
-    font_size_px:     f32,  // Logical px
+    font_size_px:     f32, // Logical px
+    text_overflow:    UI_Text_Overflow,
     text_centered:    bool,
     text_vcentered:   bool, // Vertically centered, horizontally left-aligned (inputs)
     text_offset_x_px: f32,  // Logical px (e.g. horizontal scroll offset)
@@ -151,10 +162,20 @@ UI_Box :: struct {
     style:            UI_Box_Style,
     text:             string,
 
-    // Solved physical-pixel geometry (filled by ui_layout_solve)
+    // Solved physical-pixel geometry (filled by 5-pass ui_layout_solve)
+    text_size_px:     [2]f32,
+    first_line:       i32,
+    line_count:       u16,
+    line_height_px:   f32,
     computed_size_px: [2]f32,
     rect:             UI_Rect,
     clip_px:          [4]f32,
+}
+
+// Byte slice [start:end] into a UI_Box's `text` string (zero-alloc wrapped line span).
+UI_Text_Line :: struct {
+    start: u32,
+    end:   u32,
 }
 
 UI_Rect_Cache_Entry :: struct {
@@ -236,6 +257,10 @@ UI_State :: struct {
     // Last-frame solved rects keyed by UI_Id for inline immediate-mode hit testing
     rect_cache:           []UI_Rect_Cache_Entry,
     scroll_cache:         []UI_Scroll_Entry,
+
+    // Per-frame wrapped text line spans (populated in Pass 3, drawn in ui_draw_boxes)
+    wrapped_lines:        []UI_Text_Line,
+    wrapped_line_count:   int,
 }
 
 ui_init :: proc(ui: ^UI_State, desc: UI_Desc = {}, allocator := context.allocator) {
@@ -243,17 +268,20 @@ ui_init :: proc(ui: ^UI_State, desc: UI_Desc = {}, allocator := context.allocato
     ui^ = {}
     ui.allocator = allocator
 
-    box_cap    := desc.box_capacity    if desc.box_capacity    > 0 else UI_BOX_CAPACITY_DEFAULT
-    cache_cap  := desc.cache_capacity  if desc.cache_capacity  > 0 else UI_CACHE_CAPACITY_DEFAULT
-    scroll_cap := desc.scroll_capacity if desc.scroll_capacity > 0 else UI_SCROLL_CACHE_CAPACITY_DEFAULT
+    box_cap    := desc.box_capacity          if desc.box_capacity          > 0 else UI_BOX_CAPACITY_DEFAULT
+    cache_cap  := desc.cache_capacity        if desc.cache_capacity        > 0 else UI_CACHE_CAPACITY_DEFAULT
+    scroll_cap := desc.scroll_capacity       if desc.scroll_capacity       > 0 else UI_SCROLL_CACHE_CAPACITY_DEFAULT
+    line_cap   := desc.wrapped_line_capacity if desc.wrapped_line_capacity > 0 else UI_WRAPPED_LINES_DEFAULT
 
     assert(box_cap > 0)
+    assert(line_cap > 0)
     assert(cache_cap > 0 && (cache_cap & (cache_cap - 1)) == 0, "UI cache_capacity must be a power of 2")
     assert(scroll_cap > 0 && (scroll_cap & (scroll_cap - 1)) == 0, "UI scroll_capacity must be a power of 2")
 
-    ui.boxes        = make([]UI_Box, box_cap, allocator)
-    ui.rect_cache   = make([]UI_Rect_Cache_Entry, cache_cap, allocator)
-    ui.scroll_cache = make([]UI_Scroll_Entry, scroll_cap, allocator)
+    ui.boxes         = make([]UI_Box, box_cap, allocator)
+    ui.rect_cache    = make([]UI_Rect_Cache_Entry, cache_cap, allocator)
+    ui.scroll_cache  = make([]UI_Scroll_Entry, scroll_cap, allocator)
+    ui.wrapped_lines = make([]UI_Text_Line, line_cap, allocator)
 }
 
 ui_shutdown :: proc(ui: ^UI_State) {
@@ -261,6 +289,7 @@ ui_shutdown :: proc(ui: ^UI_State) {
     delete(ui.boxes, ui.allocator)
     delete(ui.rect_cache, ui.allocator)
     delete(ui.scroll_cache, ui.allocator)
+    delete(ui.wrapped_lines, ui.allocator)
     ui^ = {}
 }
 
@@ -915,6 +944,60 @@ ui_text_edit_insert_bytes :: proc(ed: ^UI_Text_Edit_State, bytes: []u8) -> bool 
 }
 
 @(private = "file")
+ui_is_word_byte :: proc(c: u8) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+}
+
+@(private = "file")
+ui_utf8_prev_word :: proc(s: string, pos: int) -> int {
+    i := clamp(pos, 0, len(s))
+    for i > 0 {
+        prev := ui_utf8_prev_boundary(s, i)
+        if ui_is_word_byte(s[prev]) do break
+        i = prev
+    }
+    for i > 0 {
+        prev := ui_utf8_prev_boundary(s, i)
+        if !ui_is_word_byte(s[prev]) do break
+        i = prev
+    }
+    return i
+}
+
+@(private = "file")
+ui_utf8_next_word :: proc(s: string, pos: int) -> int {
+    i := clamp(pos, 0, len(s))
+    for i < len(s) && ui_is_word_byte(s[i]) {
+        i = ui_utf8_next_boundary(s, i)
+    }
+    for i < len(s) && !ui_is_word_byte(s[i]) {
+        i = ui_utf8_next_boundary(s, i)
+    }
+    return i
+}
+
+@(private = "file")
+ui_utf8_word_bounds_at :: proc(s: string, pos: int) -> (start, end: int) {
+    if len(s) == 0 do return 0, 0
+    i := clamp(pos, 0, len(s))
+    if i == len(s) do i = ui_utf8_prev_boundary(s, i)
+
+    want_word := ui_is_word_byte(s[i])
+    start = i
+    for start > 0 {
+        prev := ui_utf8_prev_boundary(s, start)
+        if ui_is_word_byte(s[prev]) != want_word do break
+        start = prev
+    }
+    end = i
+    for end < len(s) {
+        if ui_is_word_byte(s[end]) != want_word do break
+        end = ui_utf8_next_boundary(s, end)
+    }
+    return start, end
+}
+
+@(private = "file")
 ui_text_byte_for_x :: proc(font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
     if len(text) == 0 || target_x_px <= 0 do return 0
     prev_x: f32 = 0
@@ -977,57 +1060,88 @@ ui_text_edit_step :: proc(
     res.editing = true
     text_x0_px := sig.rect.x_px + pad_x_px * scale
 
-    // Mouse press / drag selection
+    // Mouse press / double-click word / triple-click all / drag selection
     if sig.pressed && sig.rect.width_px > 0 {
         rel_x := ui.input.mouse_pos_px.x - text_x0_px + ed.scroll_x_px
         pos   := ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
-        ed.cursor = pos
-        if .Shift not_in ui.input.modifiers {
-            ed.mark = pos
+        if ui.input.click_count >= 3 {
+            ed.mark   = 0
+            ed.cursor = ed.len
+        } else if ui.input.click_count == 2 {
+            ed.mark, ed.cursor = ui_utf8_word_bounds_at(ui_text_edit_string(ed), pos)
+        } else {
+            ed.cursor = pos
+            if .Shift not_in ui.input.modifiers {
+                ed.mark = pos
+            }
         }
-    } else if sig.dragging && sig.rect.width_px > 0 {
+        ui.needs_redraw = true
+    } else if sig.dragging && sig.rect.width_px > 0 && ui.input.click_count <= 1 {
         rel_x := ui.input.mouse_pos_px.x - text_x0_px + ed.scroll_x_px
         ed.cursor = ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
     }
 
-    // Navigation & selection keys
-    shift := Key_Modifier_Set{ .Shift }
-    ctrl  := Key_Modifier_Set{ .Ctrl }
+    // Navigation & selection keys (char + Ctrl word + Shift selection)
+    shift      := Key_Modifier_Set{ .Shift }
+    ctrl       := Key_Modifier_Set{ .Ctrl }
+    ctrl_shift := Key_Modifier_Set{ .Ctrl, .Shift }
 
-    if input_consume_key_press(ui.events, .Left, {}, true) {
+    if input_consume_key_press(ui.events, .Left, ctrl, true) {
+        ed.cursor = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
+        ed.mark   = ed.cursor
+        ui.needs_redraw = true
+    } else if input_consume_key_press(ui.events, .Left, ctrl_shift, true) {
+        ed.cursor = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
+        ui.needs_redraw = true
+    } else if input_consume_key_press(ui.events, .Left, {}, true) {
         if ed.cursor != ed.mark {
             ed.cursor = min(ed.cursor, ed.mark)
         } else {
             ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
         }
         ed.mark = ed.cursor
+        ui.needs_redraw = true
     } else if input_consume_key_press(ui.events, .Left, shift, true) {
         ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
+        ui.needs_redraw = true
     }
 
-    if input_consume_key_press(ui.events, .Right, {}, true) {
+    if input_consume_key_press(ui.events, .Right, ctrl, true) {
+        ed.cursor = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
+        ed.mark   = ed.cursor
+        ui.needs_redraw = true
+    } else if input_consume_key_press(ui.events, .Right, ctrl_shift, true) {
+        ed.cursor = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
+        ui.needs_redraw = true
+    } else if input_consume_key_press(ui.events, .Right, {}, true) {
         if ed.cursor != ed.mark {
             ed.cursor = max(ed.cursor, ed.mark)
         } else {
             ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
         }
         ed.mark = ed.cursor
+        ui.needs_redraw = true
     } else if input_consume_key_press(ui.events, .Right, shift, true) {
         ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
+        ui.needs_redraw = true
     }
 
     if input_consume_key_press(ui.events, .Home) {
         ed.cursor = 0
         ed.mark   = 0
+        ui.needs_redraw = true
     } else if input_consume_key_press(ui.events, .Home, shift) {
         ed.cursor = 0
+        ui.needs_redraw = true
     }
 
     if input_consume_key_press(ui.events, .End) {
         ed.cursor = ed.len
         ed.mark   = ed.len
+        ui.needs_redraw = true
     } else if input_consume_key_press(ui.events, .End, shift) {
         ed.cursor = ed.len
+        ui.needs_redraw = true
     }
 
     // Select All / Copy / Cut / Paste
@@ -1063,9 +1177,16 @@ ui_text_edit_step :: proc(
         }
     }
 
-    // Deletion keys
-    if input_consume_key_press(ui.events, .Backspace, {}, true) ||
-       input_consume_key_press(ui.events, .Backspace, shift, true) {
+    // Deletion keys (char + Ctrl word delete)
+    if input_consume_key_press(ui.events, .Backspace, ctrl, true) {
+        if ui_text_edit_delete_selection(ed) {
+            res.changed = true
+        } else if ed.cursor > 0 {
+            ed.mark = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
+            if ui_text_edit_delete_selection(ed) do res.changed = true
+        }
+    } else if input_consume_key_press(ui.events, .Backspace, {}, true) ||
+              input_consume_key_press(ui.events, .Backspace, shift, true) {
         if ui_text_edit_delete_selection(ed) {
             res.changed = true
         } else if ed.cursor > 0 {
@@ -1074,7 +1195,14 @@ ui_text_edit_step :: proc(
             if ui_text_edit_delete_selection(ed) do res.changed = true
         }
     }
-    if input_consume_key_press(ui.events, .Delete, {}, true) {
+    if input_consume_key_press(ui.events, .Delete, ctrl, true) {
+        if ui_text_edit_delete_selection(ed) {
+            res.changed = true
+        } else if ed.cursor < ed.len {
+            ed.mark = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
+            if ui_text_edit_delete_selection(ed) do res.changed = true
+        }
+    } else if input_consume_key_press(ui.events, .Delete, {}, true) {
         if ui_text_edit_delete_selection(ed) {
             res.changed = true
         } else if ed.cursor < ed.len {
@@ -1126,65 +1254,393 @@ ui_text_edit_step :: proc(
 }
 
 // =================================================================================================
-// Non-Recursive 2-Pass Layout Solver + Generic Draw Pass
+// Non-Recursive 5-Pass Split X/Y Layout Solver (Clay-Style: Fit X -> Grow/Shrink X -> Wrap -> Y)
 // =================================================================================================
+
+@(private = "file")
+ui_push_wrapped_line :: proc(ui: ^UI_State, start, end: int) -> bool {
+    if ui.wrapped_line_count >= len(ui.wrapped_lines) do return false
+    ui.wrapped_lines[ui.wrapped_line_count] = UI_Text_Line{ start = u32(start), end = u32(end) }
+    ui.wrapped_line_count += 1
+    return true
+}
+
+// Greedy word-wrap (.Wrap_Word) or character-wrap (.Wrap_Char) into ui.wrapped_lines (0 heap allocs).
+@(private = "file")
+ui_wrap_box_text :: proc(ui: ^UI_State, b: ^UI_Box, avail_w_px, font_px: f32) {
+    text := b.text
+    if len(text) == 0 do return
+
+    font_id   := b.style.font_id
+    char_only := b.style.text_overflow == .Wrap_Char
+    b.first_line = i32(ui.wrapped_line_count)
+    lines_added: u16 = 0
+
+    pos := 0
+    for pos < len(text) {
+        if text[pos] == '\n' {
+            if !ui_push_wrapped_line(ui, pos, pos) do break
+            lines_added += 1
+            pos += 1
+            continue
+        }
+
+        line_start := pos
+        line_end   := pos
+        cursor     := pos
+
+        if char_only {
+            for cursor < len(text) && text[cursor] != '\n' {
+                next_r := ui_utf8_next_boundary(text, cursor)
+                if cursor > line_start && text_measure(font_px, text[line_start:next_r], font_id).x > avail_w_px {
+                    break
+                }
+                cursor = next_r
+            }
+            if cursor == line_start && cursor < len(text) && text[cursor] != '\n' {
+                cursor = ui_utf8_next_boundary(text, cursor)
+            }
+            line_end = cursor
+            if cursor < len(text) && text[cursor] == '\n' do cursor += 1
+        } else {
+            for cursor < len(text) {
+                if text[cursor] == '\n' {
+                    line_end = cursor
+                    cursor  += 1
+                    break
+                }
+
+                word_start := cursor
+                for word_start < len(text) && text[word_start] == ' ' {
+                    word_start += 1
+                }
+                word_end := word_start
+                for word_end < len(text) && text[word_end] != ' ' && text[word_end] != '\n' {
+                    word_end += 1
+                }
+
+                if word_end == cursor {
+                    cursor = word_start
+                    continue
+                }
+
+                cand_w := text_measure(font_px, text[line_start:word_end], font_id).x
+                if cand_w <= avail_w_px {
+                    line_end = word_end
+                    cursor   = word_end
+                } else if line_end > line_start {
+                    cursor = word_start
+                    break
+                } else {
+                    rune_end := word_start
+                    for rune_end < word_end {
+                        next_r := ui_utf8_next_boundary(text, rune_end)
+                        if next_r > word_end do next_r = word_end
+                        if rune_end > line_start && text_measure(font_px, text[line_start:next_r], font_id).x > avail_w_px {
+                            break
+                        }
+                        rune_end = next_r
+                    }
+                    if rune_end == line_start {
+                        rune_end = ui_utf8_next_boundary(text, line_start)
+                    }
+                    line_end = rune_end
+                    cursor   = rune_end
+                    break
+                }
+            }
+        }
+
+        if !ui_push_wrapped_line(ui, line_start, line_end) do break
+        lines_added += 1
+        pos = cursor
+    }
+
+    b.line_count = lines_added
+    base_h := b.text_size_px.y
+    if base_h <= 0 {
+        base_h = text_measure(font_px, "Ag", font_id).y
+    }
+    b.line_height_px = math.ceil(base_h * 1.25)
+}
+
+// Draws single-line text with zero-alloc .Ellipsis or .Ellipsis_Middle truncation when wider than `avail_w_px`.
+@(private = "file")
+ui_draw_text_ellipsis :: proc(
+    pos:        [2]f32,
+    avail_w_px: f32,
+    font_px:    f32,
+    color:      Color_Rgba8_Packed,
+    text:       string,
+    clip_px:    [4]f32,
+    font_id:    Font_Id,
+    middle:     bool,
+) {
+    ELLIPSIS :: "…"
+    ell_w := text_measure(font_px, ELLIPSIS, font_id).x
+    if avail_w_px <= ell_w {
+        draw_text(pos, font_px, color, ELLIPSIS, clip_px, font_id)
+        return
+    }
+
+    budget := avail_w_px - ell_w
+    if !middle {
+        end := 0
+        for end < len(text) {
+            next := ui_utf8_next_boundary(text, end)
+            if text_measure(font_px, text[:next], font_id).x > budget do break
+            end = next
+        }
+        head_w := text_measure(font_px, text[:end], font_id).x if end > 0 else 0
+        if end > 0 {
+            draw_text(pos, font_px, color, text[:end], clip_px, font_id)
+        }
+        draw_text({ pos.x + head_w, pos.y }, font_px, color, ELLIPSIS, clip_px, font_id)
+    } else {
+        half := budget * 0.5
+        head_end := 0
+        for head_end < len(text) {
+            next := ui_utf8_next_boundary(text, head_end)
+            if text_measure(font_px, text[:next], font_id).x > half do break
+            head_end = next
+        }
+        head_w   := text_measure(font_px, text[:head_end], font_id).x if head_end > 0 else 0
+        rem_tail := max(budget - head_w, 0)
+
+        tail_start := len(text)
+        for tail_start > head_end {
+            prev := ui_utf8_prev_boundary(text, tail_start)
+            if prev < head_end do break
+            if text_measure(font_px, text[prev:], font_id).x > rem_tail do break
+            tail_start = prev
+        }
+
+        x := pos.x
+        if head_end > 0 {
+            draw_text({ x, pos.y }, font_px, color, text[:head_end], clip_px, font_id)
+            x += head_w
+        }
+        draw_text({ x, pos.y }, font_px, color, ELLIPSIS, clip_px, font_id)
+        x += ell_w
+        if tail_start < len(text) {
+            draw_text({ x, pos.y }, font_px, color, text[tail_start:], clip_px, font_id)
+        }
+    }
+}
+
+@(private = "file")
+ui_child_can_shrink :: proc(child: ^UI_Box, axis: int) -> bool {
+    if .Floating in child.flags do return false
+    switch child.size[axis].kind {
+    case .Grow:
+        return true
+    case .Fit:
+        // Fit boxes never crush content vertically; on X they only shrink when wrapping/ellipsizing/clipping.
+        return axis == 0 && (child.style.text_overflow != .Clip || .Clip_Children in child.flags)
+    case .Fixed_Px, .Percent:
+        return false
+    }
+    return false
+}
+
+// Distributes Grow space or shrinks overflowing flexible children along `axis` (0 = X, 1 = Y).
+@(private = "file")
+ui_resolve_main_axis_sizes :: proc(
+    ui:           ^UI_State,
+    b:            ^UI_Box,
+    axis:         int,
+    inner_px:     f32,
+    gap_px:       f32,
+    allow_shrink: bool,
+    scale:        f32,
+) {
+    used_non_grow_px: f32 = 0
+    grow_weight_sum:  f32 = 0
+    flow_child_count: i32 = 0
+
+    for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+        child := &ui.boxes[c]
+        if .Floating in child.flags do continue
+        flow_child_count += 1
+
+        switch child.size[axis].kind {
+        case .Percent:
+            child.computed_size_px[axis] = max(child.min_size_px[axis] * scale, inner_px * child.size[axis].value)
+            used_non_grow_px += child.computed_size_px[axis]
+        case .Grow:
+            grow_weight_sum += max(child.size[axis].value, 0.0001)
+        case .Fit, .Fixed_Px:
+            used_non_grow_px += child.computed_size_px[axis]
+        }
+    }
+
+    total_gaps_px := gap_px * f32(max(flow_child_count - 1, 0))
+    remaining_px  := max(inner_px - used_non_grow_px - total_gaps_px, 0)
+
+    total_used_px := total_gaps_px
+    for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+        child := &ui.boxes[c]
+        if .Floating in child.flags do continue
+        if child.size[axis].kind == .Grow && grow_weight_sum > 0 {
+            share := max(child.size[axis].value, 0.0001) / grow_weight_sum
+            child.computed_size_px[axis] = max(child.min_size_px[axis] * scale, remaining_px * share)
+        }
+        total_used_px += child.computed_size_px[axis]
+    }
+
+    // Proportional shrink (clamped to min_size_px; never crushes plain .Fit or .Fixed_Px children).
+    if allow_shrink && total_used_px > inner_px && flow_child_count > 0 {
+        excess_px := total_used_px - inner_px
+        shrinkable_sum: f32 = 0
+        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+            child := &ui.boxes[c]
+            if !ui_child_can_shrink(child, axis) do continue
+            min_px := child.min_size_px[axis] * scale
+            shrinkable_sum += max(child.computed_size_px[axis] - min_px, 0)
+        }
+        if shrinkable_sum > 0 {
+            ratio := min(excess_px / shrinkable_sum, 1.0)
+            for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+                child := &ui.boxes[c]
+                if !ui_child_can_shrink(child, axis) do continue
+                min_px := child.min_size_px[axis] * scale
+                can_shrink := max(child.computed_size_px[axis] - min_px, 0)
+                child.computed_size_px[axis] -= can_shrink * ratio
+            }
+        }
+    }
+}
 
 @(private = "file")
 ui_layout_solve :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
 
-    // Pass 1 (Bottom-Up): Pre-order array walked backwards visits every child before its parent.
+    // Pass 1 (Bottom-Up X): Measure single-line text + intrinsic widths.
     for i := ui.box_count - 1; i >= 1; i -= 1 {
         b := &ui.boxes[i]
+        b.text_size_px   = {}
+        b.first_line     = 0
+        b.line_count     = 0
+        b.line_height_px = 0
+
         if .Floating in b.flags {
             b.computed_size_px = { b.floating_rect.width_px, b.floating_rect.height_px }
             continue
         }
 
-        text_size_px: [2]f32
         if .Draw_Text in b.flags && len(b.text) > 0 && b.style.font_size_px > 0 {
-            text_size_px = text_measure(b.style.font_size_px * scale, b.text, b.style.font_id)
+            b.text_size_px = text_measure(b.style.font_size_px * scale, b.text, b.style.font_id)
         }
 
-        main_axis  := int(b.axis)
-        cross_axis := 1 - main_axis
-
-        children_size_px: [2]f32
+        children_w_px: f32 = 0
         flow_child_count: u32 = 0
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
             if .Floating in child.flags do continue
             flow_child_count += 1
-            children_size_px[main_axis] += child.computed_size_px[main_axis]
-            if child.computed_size_px[cross_axis] > children_size_px[cross_axis] {
-                children_size_px[cross_axis] = child.computed_size_px[cross_axis]
+            if b.axis == .Row {
+                children_w_px += child.computed_size_px.x
+            } else if child.computed_size_px.x > children_w_px {
+                children_w_px = child.computed_size_px.x
             }
         }
-        if flow_child_count > 1 {
-            children_size_px[main_axis] += b.gap_px * scale * f32(flow_child_count - 1)
+        if b.axis == .Row && flow_child_count > 1 {
+            children_w_px += b.gap_px * scale * f32(flow_child_count - 1)
         }
 
         pad_x_px := b.pad_px.x * scale
-        pad_y_px := b.pad_px.y * scale
-        intrinsic_px := [2]f32{
-            max(text_size_px.x, children_size_px.x) + pad_x_px * 2,
-            max(text_size_px.y, children_size_px.y) + pad_y_px * 2,
-        }
+        min_x_px := b.min_size_px.x * scale
+        text_w   := 0.0 if (b.style.text_overflow != .Clip && b.size.x.kind == .Grow) else b.text_size_px.x
+        intrinsic_x := max(text_w, children_w_px) + pad_x_px * 2
 
-        for axis in 0 ..< 2 {
-            min_px := b.min_size_px[axis] * scale
-            switch b.size[axis].kind {
-            case .Fixed_Px:
-                b.computed_size_px[axis] = b.size[axis].value * scale
-            case .Fit, .Grow:
-                b.computed_size_px[axis] = max(intrinsic_px[axis], min_px)
-            case .Percent:
-                b.computed_size_px[axis] = min_px
+        switch b.size.x.kind {
+        case .Fixed_Px:
+            b.computed_size_px.x = b.size.x.value * scale
+        case .Fit, .Grow:
+            b.computed_size_px.x = max(intrinsic_x, min_x_px)
+        case .Percent:
+            b.computed_size_px.x = min_x_px
+        }
+    }
+
+    // Pass 2 (Top-Down X): Resolve Percent, Grow, & Shrink widths before text wrapping.
+    for i := 0; i < ui.box_count; i += 1 {
+        b := &ui.boxes[i]
+        if b.first_child < 0 do continue
+
+        pad_x_px := b.pad_px.x * scale
+        gap_px   := b.gap_px * scale
+        inner_w  := max(b.computed_size_px.x - pad_x_px * 2, 0)
+
+        if b.axis == .Row {
+            ui_resolve_main_axis_sizes(ui, b, 0, inner_w, gap_px, .Scroll_X not_in b.flags, scale)
+        } else {
+            for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+                child := &ui.boxes[c]
+                if .Floating in child.flags do continue
+                switch child.size.x.kind {
+                case .Percent:
+                    child.computed_size_px.x = max(child.min_size_px.x * scale, inner_w * child.size.x.value)
+                case .Grow:
+                    child.computed_size_px.x = max(child.min_size_px.x * scale, inner_w)
+                case .Fit:
+                    if child.style.text_overflow != .Clip && child.computed_size_px.x > inner_w {
+                        child.computed_size_px.x = max(child.min_size_px.x * scale, inner_w)
+                    }
+                case .Fixed_Px:
+                }
             }
         }
     }
 
-    // Pass 2 (Top-Down): Resolve Percent & Grow, place children, propagate clip_px, cache rects.
+    // Pass 3 (Linear): Word/char wrap any box with .Wrap_Word or .Wrap_Char using its solved X width.
+    ui.wrapped_line_count = 0
+    for i := 1; i < ui.box_count; i += 1 {
+        b := &ui.boxes[i]
+        is_wrap := b.style.text_overflow == .Wrap_Word || b.style.text_overflow == .Wrap_Char
+        if is_wrap && .Draw_Text in b.flags && len(b.text) > 0 && b.style.font_size_px > 0 {
+            avail_w := max(b.computed_size_px.x - b.pad_px.x * 2 * scale, 1.0)
+            ui_wrap_box_text(ui, b, avail_w, b.style.font_size_px * scale)
+        }
+    }
+
+    // Pass 4 (Bottom-Up Y): Measure intrinsic heights using wrapped line counts.
+    for i := ui.box_count - 1; i >= 1; i -= 1 {
+        b := &ui.boxes[i]
+        if .Floating in b.flags do continue
+
+        text_h_px := f32(b.line_count) * b.line_height_px if b.line_count > 0 else b.text_size_px.y
+        children_h_px: f32 = 0
+        flow_child_count: u32 = 0
+        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+            child := &ui.boxes[c]
+            if .Floating in child.flags do continue
+            flow_child_count += 1
+            if b.axis == .Col {
+                children_h_px += child.computed_size_px.y
+            } else if child.computed_size_px.y > children_h_px {
+                children_h_px = child.computed_size_px.y
+            }
+        }
+        if b.axis == .Col && flow_child_count > 1 {
+            children_h_px += b.gap_px * scale * f32(flow_child_count - 1)
+        }
+
+        pad_y_px    := b.pad_px.y * scale
+        min_y_px    := b.min_size_px.y * scale
+        intrinsic_y := max(text_h_px, children_h_px) + pad_y_px * 2
+
+        switch b.size.y.kind {
+        case .Fixed_Px:
+            b.computed_size_px.y = b.size.y.value * scale
+        case .Fit, .Grow:
+            b.computed_size_px.y = max(intrinsic_y, min_y_px)
+        case .Percent:
+            b.computed_size_px.y = min_y_px
+        }
+    }
+
+    // Pass 5 (Top-Down Y + Final Placement): Resolve Y Percent/Grow/Shrink, place rects, clip, & cache.
     mem.zero_slice(ui.rect_cache)
     for i := 0; i < ui.box_count; i += 1 {
         b        := &ui.boxes[i]
@@ -1217,12 +1673,32 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
         }
 
+        if b.axis == .Col {
+            ui_resolve_main_axis_sizes(ui, b, 1, inner_size.y, gap_px, .Scroll_Y not_in b.flags, scale)
+        } else {
+            for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
+                child := &ui.boxes[c]
+                if .Floating in child.flags do continue
+                switch child.size.y.kind {
+                case .Percent:
+                    child.computed_size_px.y = max(child.min_size_px.y * scale, inner_size.y * child.size.y.value)
+                case .Grow:
+                    child.computed_size_px.y = max(child.min_size_px.y * scale, inner_size.y)
+                case .Fit, .Fixed_Px:
+                }
+            }
+        }
+
         main_axis  := int(b.axis)
         cross_axis := 1 - main_axis
+        is_scroll  := (.Scroll_Y in b.flags && b.axis == .Col) || (.Scroll_X in b.flags && b.axis == .Row)
+        cursor_main_px := inner_pos[main_axis]
+        if is_scroll {
+            cursor_main_px -= b.scroll_offset_px
+        }
+        start_main_px    := cursor_main_px
+        flow_child_count := i32(0)
 
-        used_non_grow_px: f32 = 0
-        grow_weight_sum:  f32 = 0
-        flow_child_count: i32 = 0
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
             child := &ui.boxes[c]
             if .Floating in child.flags {
@@ -1231,42 +1707,6 @@ ui_layout_solve :: proc(ui: ^UI_State) {
                 continue
             }
             flow_child_count += 1
-
-            switch child.size[cross_axis].kind {
-            case .Percent:
-                child.computed_size_px[cross_axis] = inner_size[cross_axis] * child.size[cross_axis].value
-            case .Grow:
-                child.computed_size_px[cross_axis] = inner_size[cross_axis]
-            case .Fit, .Fixed_Px:
-            }
-
-            switch child.size[main_axis].kind {
-            case .Percent:
-                child.computed_size_px[main_axis] = inner_size[main_axis] * child.size[main_axis].value
-                used_non_grow_px += child.computed_size_px[main_axis]
-            case .Grow:
-                grow_weight_sum += max(child.size[main_axis].value, 0.0001)
-            case .Fit, .Fixed_Px:
-                used_non_grow_px += child.computed_size_px[main_axis]
-            }
-        }
-
-        total_gaps_px := gap_px * f32(max(flow_child_count - 1, 0))
-        remaining_px  := max(inner_size[main_axis] - used_non_grow_px - total_gaps_px, 0)
-
-        is_scroll := (.Scroll_Y in b.flags && b.axis == .Col) || (.Scroll_X in b.flags && b.axis == .Row)
-        cursor_main_px := inner_pos[main_axis]
-        if is_scroll {
-            cursor_main_px -= b.scroll_offset_px
-        }
-        start_main_px := cursor_main_px
-        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-            child := &ui.boxes[c]
-            if .Floating in child.flags do continue
-            if child.size[main_axis].kind == .Grow && grow_weight_sum > 0 {
-                share := max(child.size[main_axis].value, 0.0001) / grow_weight_sum
-                child.computed_size_px[main_axis] = max(child.min_size_px[main_axis] * scale, remaining_px * share)
-            }
 
             cross_offset_px: f32 = 0
             switch b.cross_align {
@@ -1368,7 +1808,24 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 }
             }
 
-            draw_text(pos, font_px, s.text_color, b.text, text_clip, s.font_id)
+            if b.line_count > 0 {
+                for li in 0 ..< int(b.line_count) {
+                    span := ui.wrapped_lines[int(b.first_line) + li]
+                    if span.end > span.start {
+                        line_pos := [2]f32{ pos.x, pos.y + f32(li) * b.line_height_px }
+                        draw_text(line_pos, font_px, s.text_color, b.text[span.start:span.end], text_clip, s.font_id)
+                    }
+                }
+            } else if (s.text_overflow == .Ellipsis || s.text_overflow == .Ellipsis_Middle) &&
+                      b.text_size_px.x > max(r.width_px - b.pad_px.x * 2 * scale, 0) {
+                avail_w := max(r.width_px - b.pad_px.x * 2 * scale, 0)
+                ui_draw_text_ellipsis(
+                    pos, avail_w, font_px, s.text_color, b.text, text_clip, s.font_id,
+                    s.text_overflow == .Ellipsis_Middle,
+                )
+            } else {
+                draw_text(pos, font_px, s.text_color, b.text, text_clip, s.font_id)
+            }
         }
     }
 }

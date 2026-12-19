@@ -72,6 +72,17 @@ kit_dock_group :: proc(
     is_maximized   := tree.maximized_group == group_idx
     can_close      := dock_total_tab_count(tree) > 1 && desc.tab_close_mode != .Never
 
+    // Clicking anywhere inside an unfocused pane focuses it without stealing clicks from children.
+    if !is_focused && !dock.drag.active && ui_pointer_allowed(k.ui) {
+        min_px := [2]f32{ group.rect.x_px, group.rect.y_px }
+        max_px := [2]f32{ group.rect.x_px + group.rect.width_px, group.rect.y_px + group.rect.height_px }
+        if input_peek_mouse_press_in_rect(k.ui.events, k.ui.window, min_px, max_px) {
+            tree.focused_group = group_idx
+            is_focused         = true
+            changed            = true
+        }
+    }
+
     pane_style := style_sheet(t) if is_doc else style_island(t)
     if is_focused && .Hide_Focus_Border not_in desc.flags {
         pane_style.border_color = t.lit
@@ -448,10 +459,10 @@ kit_dock_group :: proc(
             if !handled {
                 if active_info != nil {
                     kit_heading(k, active_info.title, 13.0)
-                    kit_mono(
+                    kit_mono_f(
                         k,
-                        fmt.tprintf("%s  ·  %s  ·  %s", active_info.id, active_info.group, "document" if active_info.is_doc else "tool"),
-                        .Dim,
+                        "%s  ·  %s  ·  %s",
+                        active_info.id, active_info.group, "document" if active_info.is_doc else "tool",
                     )
                 } else {
                     kit_label(k, "(empty group)", .Dim)

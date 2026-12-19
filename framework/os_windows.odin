@@ -301,6 +301,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             win.client_width_px  = width_px
             win.client_height_px = height_px
             win.needs_resize     = true
+            os.needs_redraw      = true
         }
 
         win.is_minimized = wparam == w32.SIZE_MINIMIZED || width_px == 0 || height_px == 0
@@ -311,6 +312,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_DPICHANGED:
         dpi_new      := u32(w32.LOWORD(wparam))
         win.dpi_scale = f32(dpi_new) / DPI_BASE
+        os.needs_redraw = true
 
         rect_suggested := cast(^w32.RECT)uintptr(lparam)
         w32.SetWindowPos(

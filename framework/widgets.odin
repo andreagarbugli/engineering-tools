@@ -200,6 +200,39 @@ kit_label_f :: proc(
     kit_label(k, fmt.aprintf(format, ..args, allocator = allocator), tone, loc)
 }
 
+kit_paragraph :: proc(
+    k:        UI_Kit,
+    text:     string,
+    tone:     Kit_Tone         = .Secondary,
+    overflow: UI_Text_Overflow = .Wrap_Word,
+    loc       := #caller_location,
+) {
+    _ = ui_push_box(k.ui, UI_Box{
+        id    = ui_id_from_string(k.ui, "", loc),
+        flags = { .Draw_Text },
+        size  = { size_grow(), size_fit() },
+        text  = text,
+        style = UI_Box_Style{
+            text_color    = kit_tone_color(k.theme, tone),
+            font_id       = k.font,
+            font_size_px  = k.font_size_px,
+            text_overflow = overflow,
+        },
+    })
+}
+
+kit_paragraph_f :: proc(
+    k:         UI_Kit,
+    format:    string,
+    args:      ..any,
+    tone:      Kit_Tone         = .Secondary,
+    overflow:  UI_Text_Overflow = .Wrap_Word,
+    allocator  := context.temp_allocator,
+    loc        := #caller_location,
+) {
+    kit_paragraph(k, fmt.aprintf(format, ..args, allocator = allocator), tone, overflow, loc)
+}
+
 kit_heading :: proc(k: UI_Kit, text: string, size_px: f32 = 13.0, loc := #caller_location) {
     h := k
     h.font         = .Sans_600
