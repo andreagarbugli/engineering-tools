@@ -159,7 +159,12 @@ kit_well :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> 
 
 @(deferred_in_out = kit_pop_container)
 kit_scroll_col :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    return ui_push_scroll_col(k.ui, desc, loc)
+    return ui_push_scroll(k.ui, .Col, desc, loc)
+}
+
+@(deferred_in_out = kit_pop_container)
+kit_scroll_row :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_scroll(k.ui, .Row, desc, loc)
 }
 
 kit_spacer :: proc(k: UI_Kit, weight: f32 = 1.0, loc := #caller_location) {

@@ -10,6 +10,42 @@ import "core:fmt"
 // Returns `handled = true` if the view drew itself (`false` falls back to metadata placeholder).
 Dock_View_Draw_Proc :: #type proc(user_data: rawptr, k: UI_Kit, view_id: string, group_idx: i32) -> (handled: bool, changed: bool)
 
+Dock_Tab_Overflow :: enum u8 {
+    Scroll_And_Menu, // Default: wheel scroll + pinned '▾' tab-list dropdown when overflowing
+    Scroll_Buttons,  // Wheel scroll + pinned '<' / '>' step buttons when overflowing
+    Scroll_Only,     // Wheel scroll only (minimal chrome)
+}
+
+Dock_Tab_Close_Mode :: enum u8 {
+    Always,          // Default: always show '×' on every tab
+    Active_Or_Hover, // Cleaner (VS Code / Chrome style): show '×' on active or hovered tab
+    Never,           // Hide '×' buttons (fixed-layout workspaces / dashboards)
+}
+
+Dock_Tab_Style :: enum u8 {
+    Underline, // Default: 2 px accent underline on active tab
+    Pill,      // Soft rounded pill behind active tab
+    Folder,    // Classic attached folder-tab top/side border
+}
+
+Dock_UI_Desc :: struct {
+    tab_overflow:   Dock_Tab_Overflow,
+    tab_close_mode: Dock_Tab_Close_Mode,
+    tab_style:      Dock_Tab_Style,
+    hide_add_btn:   bool,
+    hide_max_btn:   bool,
+}
+
+@(private = "file")
+dock_clip_tab_rect :: proc(tab_rect, clip_rect: UI_Rect) -> UI_Rect {
+    x0 := max(tab_rect.x_px, clip_rect.x_px)
+    y0 := max(tab_rect.y_px, clip_rect.y_px)
+    x1 := min(tab_rect.x_px + tab_rect.width_px, clip_rect.x_px + clip_rect.width_px)
+    y1 := min(tab_rect.y_px + tab_rect.height_px, clip_rect.y_px + clip_rect.height_px)
+    if x1 <= x0 || y1 <= y0 do return {}
+    return UI_Rect{ x_px = x0, y_px = y0, width_px = x1 - x0, height_px = y1 - y0 }
+}
+
 // Renders one docked tab group (surface + 30 px tab strip + close × + '+' + maximize + scrollable body).
 kit_dock_group :: proc(
     k:            UI_Kit,
@@ -17,6 +53,7 @@ kit_dock_group :: proc(
     group_idx:    i32,
     on_draw_view: Dock_View_Draw_Proc = nil,
     user_data:    rawptr              = nil,
+    desc:         Dock_UI_Desc        = {},
 ) -> (changed: bool) {
     t     := k.theme
     tree  := &dock.active_tree
@@ -28,7 +65,7 @@ kit_dock_group :: proc(
     is_doc         := active_info != nil && active_info.is_doc
     is_focused     := tree.focused_group == group_idx
     is_maximized   := tree.maximized_group == group_idx
-    can_close      := dock_total_tab_count(tree) > 1
+    can_close      := dock_total_tab_count(tree) > 1 && desc.tab_close_mode != .Never
     allow_bg       := dock.add_popup_group < 0
 
     pane_style := style_sheet(t) if is_doc else style_island(t)
@@ -46,175 +83,191 @@ kit_dock_group :: proc(
             borders_px   = { 0, 0, 1, 0 },
             border_color = t.hair,
         }
-        if ui_row(k.ui, { id = "tabs", width = size_grow(), height = size_px(30), pad_px = { 4, 0 }, gap_px = 2, cross_align = .Center, style = strip_style }) {
-            for ti in 0 ..< group.tab_count {
-                view_id   := group.tabs[ti]
-                info      := dock_find_view(dock, view_id)
-                title     := info.title if info != nil else view_id
-                is_active := ti == group.active_tab
+        if ui_row(k.ui, { id = "tabs", width = size_grow(), height = size_px(30), pad_px = { 4, 0 }, gap_px = 4, cross_align = .Center, style = strip_style }) {
+            tabs_scroll_id := ui_id_from_string(k.ui, "tabs_scroll")
+            tabs_clip_rect, has_clip := ui_last_rect(k.ui, tabs_scroll_id)
+            allow_tab_hit := allow_bg && (!has_clip || ui_rect_contains(tabs_clip_rect, k.ui.input.mouse_pos_px))
 
-                tab_frame_style := UI_Box_Style{}
-                if is_active {
-                    tab_frame_style.borders_px   = { 0, 0, 2, 0 }
-                    tab_frame_style.border_color = t.lime_line if is_focused else t.dim
-                }
+            // Left: clipped horizontally-scrollable tab strip (takes all remaining width; never crowds actions).
+            if ui_scroll_row(k.ui, { id = "tabs_scroll", width = size_grow(), height = size_px(30), gap_px = 2, cross_align = .Center }) {
+                for ti in 0 ..< group.tab_count {
+                    view_id   := group.tabs[ti]
+                    info      := dock_find_view(dock, view_id)
+                    title     := info.title if info != nil else view_id
+                    is_active := ti == group.active_tab
 
-                // Cache last-frame physical rect of this tab slot for tab-strip reorder hit-testing.
-                tab_row_id_str := fmt.tprintf("tab_row_%d_%d_%s", group_idx, ti, view_id)
-                if tr, ok := ui_last_rect(k.ui, ui_id_from_string(k.ui, tab_row_id_str)); ok {
-                    dock.active_tab_rects[group_idx][ti] = tr
-                }
-
-                // Outer tab frame holds sibling label + close button so click rects never overlap.
-                if ui_row(k.ui, {
-                    id          = tab_row_id_str,
-                    height      = size_px(30),
-                    pad_px      = { 2, 0 },
-                    gap_px      = 2,
-                    cross_align = .Center,
-                    style       = tab_frame_style,
-                }) {
-                    tab_flags := UI_Box_Flags{ .Clickable, .Draggable, .Draw_Text }
-                    tab_id    := ui_id_from_string(k.ui, fmt.tprintf("%s###tab_%d_%d_%s", title, group_idx, ti, view_id))
-                    tab_sig   := ui_interact(k.ui, tab_id, tab_flags) if allow_bg else {}
-                    if tab_sig.pressed {
-                        group.active_tab   = ti
-                        tree.focused_group = group_idx
-                        changed            = true
+                    tab_frame_style := UI_Box_Style{}
+                    if is_active {
+                        tab_frame_style.borders_px   = { 0, 0, 2, 0 }
+                        tab_frame_style.border_color = t.lime_line if is_focused else t.dim
                     }
-                    if tab_sig.dragging && !dock.drag.active {
-                        threshold_px := 6.0 * k.ui.dpi_scale
-                        dx           := tab_sig.drag_total_px.x
-                        dy           := tab_sig.drag_total_px.y
-                        if dx * dx + dy * dy >= threshold_px * threshold_px {
-                            dock.drag = Dock_Drag_State{
-                                active    = true,
-                                src_group = group_idx,
-                                src_tab   = ti,
-                                view_id   = view_id,
+
+                    // Cache last-frame physical rect clipped to visible viewport for safe .Tab_Insert hit-testing.
+                    tab_row_id_str := fmt.tprintf("tab_row_%d_%d_%s", group_idx, ti, view_id)
+                    tab_row_rect, has_tab_row := ui_last_rect(k.ui, ui_id_from_string(k.ui, tab_row_id_str))
+                    if has_tab_row {
+                        dock.active_tab_rects[group_idx][ti] = dock_clip_tab_rect(tab_row_rect, tabs_clip_rect) if has_clip else tab_row_rect
+                    } else {
+                        dock.active_tab_rects[group_idx][ti] = {}
+                    }
+                    tab_row_hovered := allow_tab_hit && has_tab_row &&
+                        k.ui.input.mouse_window == k.ui.window &&
+                        ui_rect_contains(tab_row_rect, k.ui.input.mouse_pos_px)
+
+                    // Outer tab frame holds sibling label + close button so click rects never overlap.
+                    if ui_row(k.ui, {
+                        id          = tab_row_id_str,
+                        height      = size_px(30),
+                        pad_px      = { 2, 0 },
+                        gap_px      = 2,
+                        cross_align = .Center,
+                        style       = tab_frame_style,
+                    }) {
+                        tab_flags := UI_Box_Flags{ .Clickable, .Draggable, .Draw_Text }
+                        tab_id    := ui_id_from_string(k.ui, fmt.tprintf("%s###tab_%d_%d_%s", title, group_idx, ti, view_id))
+                        tab_sig   := ui_interact(k.ui, tab_id, tab_flags) if allow_tab_hit else {}
+                        if tab_sig.pressed {
+                            group.active_tab   = ti
+                            tree.focused_group = group_idx
+                            changed            = true
+                        }
+                        if tab_sig.dragging && !dock.drag.active {
+                            threshold_px := 6.0 * k.ui.dpi_scale
+                            dx           := tab_sig.drag_total_px.x
+                            dy           := tab_sig.drag_total_px.y
+                            if dx * dx + dy * dy >= threshold_px * threshold_px {
+                                dock.drag = Dock_Drag_State{
+                                    active    = true,
+                                    src_group = group_idx,
+                                    src_tab   = ti,
+                                    view_id   = view_id,
+                                }
+                                changed = true
                             }
-                            changed = true
-                        }
-                    }
-
-                    is_being_dragged := dock.drag.active && dock.drag.src_group == group_idx && dock.drag.src_tab == ti
-                    tab_text_color   := t.faint if is_being_dragged else (t.ink if (is_active || tab_sig.hovered) else t.dim)
-
-                    _ = ui_push_box(k.ui, UI_Box{
-                        id     = tab_id,
-                        flags  = tab_flags,
-                        size   = { size_fit(), size_px(28) },
-                        pad_px = { 6, 0 },
-                        style  = UI_Box_Style{
-                            font_id       = .Sans_500 if is_active else .Sans_400,
-                            font_size_px  = 12.5,
-                            text_centered = true,
-                            text_color    = tab_text_color,
-                        },
-                        text   = title,
-                    })
-
-                    if can_close {
-                        close_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-                        close_id    := ui_id_from_string(k.ui, fmt.tprintf("tab_x_%d_%d_%s", group_idx, ti, view_id))
-                        close_sig   := ui_interact(k.ui, close_id, close_flags) if allow_bg else {}
-                        if close_sig.clicked {
-                            close_tab_idx = ti
                         }
 
-                        close_style := UI_Box_Style{
-                            font_id       = .Sans_500,
-                            font_size_px  = 12.0,
-                            text_centered = true,
-                            text_color    = t.ink if close_sig.hovered else t.dim,
-                            radii_px      = radii_all(4),
-                        }
-                        if close_sig.hovered {
-                            close_flags += { .Draw_Background }
-                            close_style.fill_color = t.face2
-                        }
+                        is_being_dragged := dock.drag.active && dock.drag.src_group == group_idx && dock.drag.src_tab == ti
+                        tab_text_color   := t.faint if is_being_dragged else (t.ink if (is_active || tab_sig.hovered) else t.dim)
 
                         _ = ui_push_box(k.ui, UI_Box{
-                            id    = close_id,
-                            flags = close_flags,
-                            size  = { size_px(18), size_px(18) },
-                            style = close_style,
-                            text  = "×",
+                            id     = tab_id,
+                            flags  = tab_flags,
+                            size   = { size_fit(), size_px(28) },
+                            pad_px = { 6, 0 },
+                            style  = UI_Box_Style{
+                                font_id       = .Sans_500 if is_active else .Sans_400,
+                                font_size_px  = 12.5,
+                                text_centered = true,
+                                text_color    = tab_text_color,
+                            },
+                            text   = title,
                         })
+
+                        if can_close {
+                            show_close  := desc.tab_close_mode == .Always || is_active || tab_row_hovered
+                            close_flags := UI_Box_Flags{ .Clickable, .Draw_Text } if show_close else UI_Box_Flags{}
+                            close_id    := ui_id_from_string(k.ui, fmt.tprintf("tab_x_%d_%d_%s", group_idx, ti, view_id))
+                            close_sig   := ui_interact(k.ui, close_id, close_flags) if (allow_tab_hit && show_close) else {}
+                            if close_sig.clicked {
+                                close_tab_idx = ti
+                            }
+
+                            close_style := UI_Box_Style{
+                                font_id       = .Sans_500,
+                                font_size_px  = 12.0,
+                                text_centered = true,
+                                text_color    = t.ink if close_sig.hovered else t.dim,
+                                radii_px      = radii_all(4),
+                            }
+                            if close_sig.hovered && show_close {
+                                close_flags += { .Draw_Background }
+                                close_style.fill_color = t.face2
+                            }
+
+                            // Reserve stable 18 px slot even when hidden in Active_Or_Hover so tabs never jitter.
+                            _ = ui_push_box(k.ui, UI_Box{
+                                id    = close_id,
+                                flags = close_flags,
+                                size  = { size_px(18), size_px(18) },
+                                style = close_style,
+                                text  = "×" if show_close else "",
+                            })
+                        }
                     }
                 }
             }
 
-            ui_spacer(k.ui)
-
-            // "+" Add View catalogue popover button
-            add_open  := dock.add_popup_group == group_idx
-            add_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-            add_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_add_%d", group_idx))
-            add_sig   := ui_interact(k.ui, add_id, add_flags) if allow_bg else {}
-            if add_sig.clicked {
-                if add_open {
-                    dock.add_popup_group = -1
-                } else {
-                    dock.add_popup_group     = group_idx
-                    dock.add_popup_anchor_px = { add_sig.rect.x_px + add_sig.rect.width_px, add_sig.rect.y_px + add_sig.rect.height_px }
+            // Right: always-pinned actions ('+' and Maximize stay reachable regardless of tab overflow).
+            if !desc.hide_add_btn {
+                add_open  := dock.add_popup_group == group_idx
+                add_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
+                add_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_add_%d", group_idx))
+                add_sig   := ui_interact(k.ui, add_id, add_flags) if allow_bg else {}
+                if add_sig.clicked {
+                    if add_open {
+                        dock.add_popup_group = -1
+                    } else {
+                        dock.add_popup_group     = group_idx
+                        dock.add_popup_anchor_px = { add_sig.rect.x_px + add_sig.rect.width_px, add_sig.rect.y_px + add_sig.rect.height_px }
+                    }
+                    changed = true
                 }
-                changed = true
-            }
 
-            add_style := UI_Box_Style{
-                font_id       = .Sans_500,
-                font_size_px  = 13.5,
-                text_centered = true,
-                text_color    = t.lime_line if add_open else (t.ink if add_sig.hovered else t.dim),
-                radii_px      = radii_all(4),
-            }
-            if add_sig.hovered || add_open {
-                add_flags += { .Draw_Background }
-                add_style.fill_color = t.face2
-            }
-            _ = ui_push_box(k.ui, UI_Box{
-                id    = add_id,
-                flags = add_flags,
-                size  = { size_px(22), size_px(20) },
-                style = add_style,
-                text  = "+",
-            })
-
-            // Maximize / Restore group toggle button (crisp vector icon box, zero font dependency).
-            max_id_str := fmt.tprintf("dock_max_%d", group_idx)
-            max_flags  := UI_Box_Flags{ .Clickable }
-            max_id     := ui_id_from_string(k.ui, max_id_str)
-            max_sig    := ui_interact(k.ui, max_id, max_flags) if allow_bg else {}
-            if max_sig.clicked {
-                toggle_max = true
-            }
-
-            max_btn_style := UI_Box_Style{ radii_px = radii_all(4) }
-            if max_sig.hovered || is_maximized {
-                max_btn_style.fill_color = t.face2
-            }
-            if ui_row(k.ui, {
-                id          = max_id_str,
-                width       = size_px(22),
-                height      = size_px(20),
-                pad_px      = { 6, 0 },
-                cross_align = .Center,
-                flags       = max_flags,
-                style       = max_btn_style,
-            }) {
-                icon_color := t.lime_line if is_maximized else (t.ink if max_sig.hovered else t.dim)
+                add_style := UI_Box_Style{
+                    font_id       = .Sans_500,
+                    font_size_px  = 13.5,
+                    text_centered = true,
+                    text_color    = t.lime_line if add_open else (t.ink if add_sig.hovered else t.dim),
+                    radii_px      = radii_all(4),
+                }
+                if add_sig.hovered || add_open {
+                    add_flags += { .Draw_Background }
+                    add_style.fill_color = t.face2
+                }
                 _ = ui_push_box(k.ui, UI_Box{
-                    id    = ui_id_from_string(k.ui, fmt.tprintf("dock_max_ico_%d", group_idx)),
-                    flags = { .Draw_Border } | ({ .Draw_Background } if is_maximized else {}),
-                    size  = { size_px(9), size_px(9) },
-                    style = UI_Box_Style{
-                        fill_color   = t.sel2 if is_maximized else 0,
-                        border_color = icon_color,
-                        borders_px   = { 2, 1, 1, 1 },
-                        radii_px     = radii_all(1.5),
-                    },
+                    id    = add_id,
+                    flags = add_flags,
+                    size  = { size_px(22), size_px(20) },
+                    style = add_style,
+                    text  = "+",
                 })
+            }
+
+            if !desc.hide_max_btn {
+                max_id_str := fmt.tprintf("dock_max_%d", group_idx)
+                max_flags  := UI_Box_Flags{ .Clickable }
+                max_id     := ui_id_from_string(k.ui, max_id_str)
+                max_sig    := ui_interact(k.ui, max_id, max_flags) if allow_bg else {}
+                if max_sig.clicked {
+                    toggle_max = true
+                }
+
+                max_btn_style := UI_Box_Style{ radii_px = radii_all(4) }
+                if max_sig.hovered || is_maximized {
+                    max_btn_style.fill_color = t.face2
+                }
+                if ui_row(k.ui, {
+                    id          = max_id_str,
+                    width       = size_px(22),
+                    height      = size_px(20),
+                    pad_px      = { 6, 0 },
+                    cross_align = .Center,
+                    flags       = max_flags,
+                    style       = max_btn_style,
+                }) {
+                    icon_color := t.lime_line if is_maximized else (t.ink if max_sig.hovered else t.dim)
+                    _ = ui_push_box(k.ui, UI_Box{
+                        id    = ui_id_from_string(k.ui, fmt.tprintf("dock_max_ico_%d", group_idx)),
+                        flags = { .Draw_Border } | ({ .Draw_Background } if is_maximized else {}),
+                        size  = { size_px(9), size_px(9) },
+                        style = UI_Box_Style{
+                            fill_color   = t.sel2 if is_maximized else 0,
+                            border_color = icon_color,
+                            borders_px   = { 2, 1, 1, 1 },
+                            radii_px     = radii_all(1.5),
+                        },
+                    })
+                }
             }
         }
 
@@ -329,6 +382,7 @@ kit_dock_workspace :: proc(
     gap_phys_px:  f32,
     on_draw_view: Dock_View_Draw_Proc = nil,
     user_data:    rawptr              = nil,
+    desc:         Dock_UI_Desc        = {},
 ) -> (changed: bool) {
     t     := k.theme
     ui    := k.ui
@@ -370,7 +424,7 @@ kit_dock_workspace :: proc(
     // 2. Render every live visible dock group.
     for i in 0 ..< DOCK_NODE_CAPACITY {
         if tree.nodes[i].kind == .Group {
-            if kit_dock_group(k, dock, i32(i), on_draw_view, user_data) {
+            if kit_dock_group(k, dock, i32(i), on_draw_view, user_data, desc) {
                 changed = true
             }
         }
