@@ -23,6 +23,7 @@ App_Flags :: bit_set[App_Flag; u8]
 
 App :: struct {
     os:                OS_State,
+    rhi:               RHI_State,
     input:             Input_State,
     ui:                UI_State,
     theme:             UI_Theme,
@@ -79,12 +80,12 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     prim_init(prim_cap)
     defer if !ok do prim_shutdown()
 
-    if !rhi_init(os_window_native_handle(&app.os, app.window), prim_cap) do return false
-    defer if !ok do rhi_shutdown()
+    if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap) do return false
+    defer if !ok do rhi_shutdown(&app.rhi)
 
     os_window_get(&app.os, app.window).needs_resize = false
 
-    text_init()
+    text_init(&app.rhi)
 
     app.os.on_live_resize      = app_on_os_live_resize
     app.os.on_live_resize_data = app
@@ -98,7 +99,7 @@ app_shutdown :: proc(app: ^App) {
     app.os.on_live_resize      = nil
     app.os.on_live_resize_data = nil
     text_shutdown()
-    rhi_shutdown()
+    rhi_shutdown(&app.rhi)
     prim_shutdown()
     os_shutdown(&app.os)
     ui_shutdown(&app.ui)
@@ -147,7 +148,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
     win := os_window_get(&app.os, app.window)
     if win.is_minimized {
         if .Was_Minimized not_in app.flags {
-            rhi_trim()
+            rhi_trim(&app.rhi)
             app.flags += { .Was_Minimized }
         }
         return false
@@ -156,7 +157,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
     app.flags -= { .Was_Minimized }
 
     if win.needs_resize {
-        rhi_resize(win.client_width_px, win.client_height_px)
+        rhi_resize(&app.rhi, win.client_width_px, win.client_height_px)
         win.needs_resize = false
     }
 
@@ -185,12 +186,12 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     }
     os_set_cursor(&app.os, app.ui.desired_cursor)
 
-    rhi_set_clear_color(app.theme.ground_f32)
-    rhi_set_text_gamma(app.theme.text_gamma)
-    rhi_submit_frame(win.client_width_px, win.client_height_px)
+    rhi_set_clear_color(&app.rhi, app.theme.ground_f32)
+    rhi_set_text_gamma(&app.rhi, app.theme.text_gamma)
+    rhi_submit_frame(&app.rhi, prim_slice(), win.client_width_px, win.client_height_px)
 
     app.cpu_last_duration = time.tick_diff(app.frame_start_tick, time.tick_now())
-    rhi_present(sync_interval)
+    rhi_present(&app.rhi, sync_interval)
 
     if .Window_Shown not_in app.flags {
         os_window_show(&app.os, app.window)

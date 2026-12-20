@@ -344,7 +344,7 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 
 studio_update_title :: proc(app: ^App_State) {
 	win := fw.os_window_get(&app.host.os, app.host.window)
-	draws, instances := fw.rhi_frame_stats()
+	draws, instances := fw.rhi_frame_stats(&app.host.rhi)
 	title := fmt.tprintf(
 		"%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
 		win.client_width_px,

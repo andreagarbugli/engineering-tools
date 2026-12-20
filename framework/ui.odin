@@ -73,8 +73,9 @@ UI_Box_Flag :: enum u32 {
     Draw_Shadow,     // Emits soft drop shadow
     Draw_Text,       // Measures and draws box.text
     Clip_Children,   // Clips descendants (and own text) to this box's solved rect
-    Scroll_X,        // Offsets horizontal children by scroll_offset_px and tracks content width
-    Scroll_Y,        // Offsets vertical children by scroll_offset_px and tracks content height
+    Scroll_X,        // Offsets horizontal children by scroll_offset_px.x and tracks content width
+    Scroll_Y,        // Offsets vertical children by scroll_offset_px.y and tracks content height
+    Hide_Scrollbars, // Suppresses automatic scrollbar thumbs on scrollable kit containers
     Floating,        // Positioned directly at floating_rect (skips parent flow)
 }
 UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
@@ -156,7 +157,7 @@ UI_Box :: struct {
     min_size_px:      [2]f32, // Logical px
     pad_px:           [2]f32, // Logical { horiz, vert }
     gap_px:           f32,     // Logical gap between children
-    scroll_offset_px: f32,     // Physical main-axis scroll offset (.Scroll_X on Row, .Scroll_Y on Col)
+    scroll_offset_px: [2]f32,  // Physical { x, y } scroll offset (.Scroll_X / .Scroll_Y)
     floating_rect:    UI_Rect, // Physical px (used when .Floating in flags)
 
     style:            UI_Box_Style,
@@ -187,9 +188,9 @@ UI_Rect_Cache_Entry :: struct {
 
 UI_Scroll_Entry :: struct {
     id:         UI_Id,
-    offset_px:  f32,
-    content_px: f32,
-    view_px:    f32,
+    offset_px:  [2]f32,
+    content_px: [2]f32,
+    view_px:    [2]f32,
     occupied:   bool,
 }
 
@@ -458,18 +459,18 @@ ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
 }
 
 @(require_results)
-ui_scroll_info :: proc(ui: ^UI_State, id: UI_Id) -> (offset_px, content_px, view_px: f32, ok: bool) {
+ui_scroll_info :: proc(ui: ^UI_State, id: UI_Id) -> (offset_px, content_px, view_px: [2]f32, ok: bool) {
     cap := len(ui.scroll_cache)
-    if cap == 0 do return 0, 0, 0, false
+    if cap == 0 do return {}, {}, {}, false
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         e := &ui.scroll_cache[slot]
-        if !e.occupied do return 0, 0, 0, false
+        if !e.occupied do return {}, {}, {}, false
         if e.id == id  do return e.offset_px, e.content_px, e.view_px, true
         slot = (slot + 1) & mask
     }
-    return 0, 0, 0, false
+    return {}, {}, {}, false
 }
 
 // Frame-rate-independent exponential ease (`1 - exp(-speed * dt_s)`).
@@ -654,17 +655,59 @@ ui_pop_parent :: proc(ui: ^UI_State) {
 
 @(private)
 ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
+    id           := ui_id_from_string(ui, desc.id, loc)
+    flags        := desc.flags | ui_draw_flags_from_style(desc.style)
+    has_scroll_x := .Scroll_X in flags
+    has_scroll_y := .Scroll_Y in flags
+
+    scroll_offset: [2]f32
+    if has_scroll_x || has_scroll_y {
+        flags += { .Clip_Children }
+        entry := ui_scroll_get_or_create(ui, id)
+        prev  := entry.offset_px
+
+        if _, hit_rect, ok := ui_cache_get_entry(ui, id); ok && ui_pointer_allowed(ui) {
+            if ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px) {
+                if ui.input.wheel_delta.x != 0 && has_scroll_x {
+                    entry.offset_px.x += ui.input.wheel_delta.x * 36.0 * ui.dpi_scale
+                }
+                if ui.input.wheel_delta.y != 0 {
+                    step_y := ui.input.wheel_delta.y * 36.0 * ui.dpi_scale
+                    if has_scroll_x && has_scroll_y {
+                        if .Shift in ui.input.modifiers {
+                            entry.offset_px.x -= step_y
+                        } else {
+                            entry.offset_px.y -= step_y
+                        }
+                    } else if has_scroll_y {
+                        entry.offset_px.y -= step_y
+                    } else {
+                        entry.offset_px.x -= step_y
+                    }
+                }
+            }
+        }
+
+        entry.offset_px.x = clamp(entry.offset_px.x, 0, max(entry.content_px.x - entry.view_px.x, 0)) if has_scroll_x else 0
+        entry.offset_px.y = clamp(entry.offset_px.y, 0, max(entry.content_px.y - entry.view_px.y, 0)) if has_scroll_y else 0
+        if entry.offset_px != prev {
+            ui.needs_redraw = true
+        }
+        scroll_offset = entry.offset_px
+    }
+
     box_idx := ui_push_box(ui, UI_Box{
-        id            = ui_id_from_string(ui, desc.id, loc),
-        flags         = desc.flags | ui_draw_flags_from_style(desc.style),
-        axis          = axis,
-        cross_align   = desc.cross_align,
-        size          = { desc.width, desc.height },
-        min_size_px   = desc.min_size_px,
-        pad_px        = desc.pad_px,
-        gap_px        = desc.gap_px,
-        floating_rect = desc.floating_rect,
-        style         = desc.style,
+        id               = id,
+        flags            = flags,
+        axis             = axis,
+        cross_align      = desc.cross_align,
+        size             = { desc.width, desc.height },
+        min_size_px      = desc.min_size_px,
+        pad_px           = desc.pad_px,
+        gap_px           = desc.gap_px,
+        scroll_offset_px = scroll_offset,
+        floating_rect    = desc.floating_rect,
+        style            = desc.style,
     })
     ui_push_parent(ui, box_idx)
     return true
@@ -738,58 +781,36 @@ ui_overlay :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, modal := false, loc :=
     return ui_push_container(ui, .Col, d, loc)
 }
 
-@(private)
-ui_push_scroll :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
-    id    := ui_id_from_string(ui, desc.id, loc)
-    entry := ui_scroll_get_or_create(ui, id)
-
-    prev_scroll := entry.offset_px
-    if _, hit_rect, ok := ui_cache_get_entry(ui, id); ok && ui_pointer_allowed(ui) {
-        if ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px) && ui.input.wheel_delta != 0 {
-            entry.offset_px -= ui.input.wheel_delta * 36.0 * ui.dpi_scale
-        }
-    }
-    max_scroll := max(entry.content_px - entry.view_px, 0)
-    entry.offset_px = clamp(entry.offset_px, 0, max_scroll)
-    if entry.offset_px != prev_scroll {
-        ui.needs_redraw = true
-    }
-
-    scroll_flag := UI_Box_Flags{ .Scroll_Y } if axis == .Col else UI_Box_Flags{ .Scroll_X }
-    box_idx := ui_push_box(ui, UI_Box{
-        id               = id,
-        flags            = desc.flags | { .Clip_Children } | scroll_flag | ui_draw_flags_from_style(desc.style),
-        axis             = axis,
-        cross_align      = desc.cross_align,
-        size             = { desc.width, desc.height },
-        min_size_px      = desc.min_size_px,
-        pad_px           = desc.pad_px,
-        gap_px           = desc.gap_px,
-        scroll_offset_px = entry.offset_px,
-        floating_rect    = desc.floating_rect,
-        style            = desc.style,
-    })
-    ui_push_parent(ui, box_idx)
-    return true
-}
-
 // Vertically scrollable column container (mouse wheel + clamped offset + Clip_Children).
 @(deferred_in_out = ui_pop_container)
 ui_scroll_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    return ui_push_scroll(ui, .Col, desc, loc)
+    d := desc
+    d.flags += { .Scroll_Y }
+    return ui_push_container(ui, .Col, d, loc)
 }
 
 // Horizontally scrollable row container (mouse wheel + clamped offset + Clip_Children).
 @(deferred_in_out = ui_pop_container)
 ui_scroll_row :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    return ui_push_scroll(ui, .Row, desc, loc)
+    d := desc
+    d.flags += { .Scroll_X }
+    return ui_push_container(ui, .Row, d, loc)
 }
 
-ui_scroll_set :: proc(ui: ^UI_State, id: UI_Id, offset_px: f32) {
+ui_scroll_set_x :: proc(ui: ^UI_State, id: UI_Id, offset_x_px: f32) {
     entry := ui_scroll_get_or_create(ui, id)
-    prev_scroll := entry.offset_px
-    entry.offset_px = clamp(offset_px, 0, max(entry.content_px - entry.view_px, 0))
-    if entry.offset_px != prev_scroll {
+    prev  := entry.offset_px.x
+    entry.offset_px.x = clamp(offset_x_px, 0, max(entry.content_px.x - entry.view_px.x, 0))
+    if entry.offset_px.x != prev {
+        ui.needs_redraw = true
+    }
+}
+
+ui_scroll_set_y :: proc(ui: ^UI_State, id: UI_Id, offset_y_px: f32) {
+    entry := ui_scroll_get_or_create(ui, id)
+    prev  := entry.offset_px.y
+    entry.offset_px.y = clamp(offset_y_px, 0, max(entry.content_px.y - entry.view_px.y, 0))
+    if entry.offset_px.y != prev {
         ui.needs_redraw = true
     }
 }
@@ -1689,14 +1710,16 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
         }
 
-        main_axis  := int(b.axis)
-        cross_axis := 1 - main_axis
-        is_scroll  := (.Scroll_Y in b.flags && b.axis == .Col) || (.Scroll_X in b.flags && b.axis == .Row)
-        cursor_main_px := inner_pos[main_axis]
-        if is_scroll {
-            cursor_main_px -= b.scroll_offset_px
-        }
+        main_axis    := int(b.axis)
+        cross_axis   := 1 - main_axis
+        has_scroll_x := .Scroll_X in b.flags
+        has_scroll_y := .Scroll_Y in b.flags
+        scroll_main  := b.scroll_offset_px.x if main_axis == 0 else b.scroll_offset_px.y
+        scroll_cross := b.scroll_offset_px.y if main_axis == 0 else b.scroll_offset_px.x
+
+        cursor_main_px   := inner_pos[main_axis] - scroll_main
         start_main_px    := cursor_main_px
+        max_cross_px     := f32(0)
         flow_child_count := i32(0)
 
         for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
@@ -1707,17 +1730,21 @@ ui_layout_solve :: proc(ui: ^UI_State) {
                 continue
             }
             flow_child_count += 1
+            if child.computed_size_px[cross_axis] > max_cross_px {
+                max_cross_px = child.computed_size_px[cross_axis]
+            }
 
+            cross_slack_px := max(inner_size[cross_axis] - child.computed_size_px[cross_axis], 0)
             cross_offset_px: f32 = 0
             switch b.cross_align {
             case .Start:  cross_offset_px = 0
-            case .Center: cross_offset_px = (inner_size[cross_axis] - child.computed_size_px[cross_axis]) * 0.5
-            case .End:    cross_offset_px = inner_size[cross_axis] - child.computed_size_px[cross_axis]
+            case .Center: cross_offset_px = cross_slack_px * 0.5
+            case .End:    cross_offset_px = cross_slack_px
             }
 
             pos: [2]f32
             pos[main_axis]  = math.round(cursor_main_px)
-            pos[cross_axis] = math.round(inner_pos[cross_axis] + cross_offset_px)
+            pos[cross_axis] = math.round(inner_pos[cross_axis] + cross_offset_px - scroll_cross)
 
             child.rect = UI_Rect{
                 x_px      = pos.x,
@@ -1729,13 +1756,17 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             cursor_main_px += child.computed_size_px[main_axis] + gap_px
         }
 
-        if is_scroll {
-            content_px := max(cursor_main_px - start_main_px - gap_px, 0) if flow_child_count > 0 else 0
-            view_px    := inner_size[main_axis]
-            entry      := ui_scroll_get_or_create(ui, b.id)
-            entry.content_px = content_px
-            entry.view_px    = view_px
-            entry.offset_px  = clamp(entry.offset_px, 0, max(content_px - view_px, 0))
+        if has_scroll_x || has_scroll_y {
+            main_content := max(cursor_main_px - start_main_px - gap_px, 0) if flow_child_count > 0 else 0
+            content_2d: [2]f32
+            content_2d[main_axis]  = main_content
+            content_2d[cross_axis] = max_cross_px
+
+            entry := ui_scroll_get_or_create(ui, b.id)
+            entry.content_px  = content_2d
+            entry.view_px     = inner_size
+            entry.offset_px.x = clamp(entry.offset_px.x, 0, max(content_2d.x - inner_size.x, 0)) if has_scroll_x else 0
+            entry.offset_px.y = clamp(entry.offset_px.y, 0, max(content_2d.y - inner_size.y, 0)) if has_scroll_y else 0
         }
     }
 }

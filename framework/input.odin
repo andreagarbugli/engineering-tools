@@ -74,7 +74,7 @@ OS_Event :: struct {
     codepoint:     rune,
     pos_px:        [2]f32, // Window client coordinates (physical px)
     screen_pos_px: [2]f32, // Virtual desktop coordinates (for cross-window drag/dock)
-    wheel_delta:   f32,    // +1.0 = one notch up, -1.0 = one notch down
+    wheel_delta:   [2]f32, // x = horizontal notches (+ right), y = vertical notches (+ up)
 }
 
 // Fixed power-of-2 ring buffer (static allocation, ready to swap head/tail to atomics for SPSC).
@@ -95,7 +95,7 @@ Input_State :: struct {
     mouse_down:          Mouse_Button_Set,
     key_down:            Key_Set,
     modifiers:           Key_Modifier_Set,
-    wheel_delta:         f32,
+    wheel_delta:         [2]f32,
 
     // Multi-click detection (1 = single, 2 = double, 3 = triple) on primary button press
     click_count:         u8,
@@ -118,7 +118,7 @@ os_event_push :: proc(queue: ^OS_Event_Queue, event: OS_Event) {
 // Keeps WndProc purely a recorder and isolates state updates to the app loop.
 input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
     input.prev_mouse_pos_px = input.mouse_pos_px
-    input.wheel_delta       = 0
+    input.wheel_delta       = {}
 
     mask := u32(OS_EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {

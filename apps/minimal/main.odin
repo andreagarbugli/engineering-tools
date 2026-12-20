@@ -26,6 +26,7 @@ minimal_frame :: proc(app: ^fw.App, user_data: rawptr) {
 			height = fw.size_grow(),
 			pad_px = {24, 24},
 			gap_px = 14,
+			flags  = { .Scroll_Y, .Scroll_X },
 		},
 	) {
 		fw.kit_heading(k, "Minimal Framework Example", 16.0)

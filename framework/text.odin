@@ -99,14 +99,17 @@ text_shape_memory:       []byte
 text_fonts:              [Font_Id]Text_Font
 text_atlas_packer:       Atlas_Packer
 text_glyph_cache:        [GLYPH_CACHE_CAPACITY]Glyph_Entry
+text_glyph_cache_count:  int
 text_glyph_scratch:      [GLYPH_SCRATCH_MAX_PX * GLYPH_SCRATCH_MAX_PX]u8
 text_run_cache:          [TEXT_RUN_CACHE_CAPACITY]Shaped_Run_Entry
 text_run_cache_count:    int
 text_run_glyph_pool:     [TEXT_RUN_GLYPH_POOL_CAPACITY]Shaped_Glyph
 text_run_glyph_used:     int
 text_font_blobs:         [Font_Id][]byte
+text_rhi:                ^RHI_State
 
-text_init :: proc(custom_blobs: [Font_Id][]byte = {}) {
+text_init :: proc(rhi: ^RHI_State = nil, custom_blobs: [Font_Id][]byte = {}) {
+    text_rhi            = rhi
     text_font_table_mem = make([]byte, TEXT_FONT_TABLE_ARENA_BYTES)
     mem.arena_init(&text_font_table_arena, text_font_table_mem)
     text_font_table_alloc = mem.arena_allocator(&text_font_table_arena)
@@ -137,6 +140,7 @@ text_shutdown :: proc() {
     delete(text_font_table_mem)
     text_shape_memory   = nil
     text_font_table_mem = nil
+    text_rhi            = nil
 }
 
 text_reset_glyph_atlas :: proc() {
@@ -144,11 +148,13 @@ text_reset_glyph_atlas :: proc() {
         width_px  = GLYPH_ATLAS_SIZE_PX,
         height_px = GLYPH_ATLAS_SIZE_PX,
     }
-    text_glyph_cache = {}
+    text_glyph_cache       = {}
+    text_glyph_cache_count = 0
 }
 
 text_begin_frame :: proc() {
-    if text_atlas_packer.next_y_px > (GLYPH_ATLAS_SIZE_PX * 7) / 8 {
+    if text_atlas_packer.next_y_px > (GLYPH_ATLAS_SIZE_PX * 7) / 8 ||
+       text_glyph_cache_count >= (GLYPH_CACHE_CAPACITY * 3) / 4 {
         text_reset_glyph_atlas()
     }
 }
@@ -288,6 +294,13 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
         entry := &text_glyph_cache[slot]
 
         if .Occupied not_in entry.flags {
+            // Guard against table saturation if many tiny glyphs are rasterized inside one frame.
+            if text_glyph_cache_count >= (GLYPH_CACHE_CAPACITY * 3) / 4 {
+                text_reset_glyph_atlas()
+                slot  = glyph_key_hash(key) & mask
+                entry = &text_glyph_cache[slot]
+            }
+
             shift_x_px := f32(key.subpixel_x) * 0.25
             box_x0, box_y0, box_x1, box_y1: c.int
             stbtt.GetGlyphBitmapBoxSubpixel(
@@ -299,15 +312,7 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
             glyph_width_px  := box_x1 - box_x0
             glyph_height_px := box_y1 - box_y0
 
-            entry^ = Glyph_Entry{
-                key         = key,
-                offset_x_px = i16(box_x0),
-                offset_y_px = i16(box_y0),
-                width_px    = u16(max(glyph_width_px, 0)),
-                height_px   = u16(max(glyph_height_px, 0)),
-                flags       = { .Occupied },
-            }
-
+            uv_rect: [4]f32
             if glyph_width_px > 0 && glyph_height_px > 0 {
                 // +1 px zeroed gutter prevents neighboring atlas glyphs from bleeding into each other.
                 upload_w_px := u16(glyph_width_px + 1)
@@ -317,6 +322,8 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
                 atlas_x_px, atlas_y_px, packed_ok := atlas_packer_alloc(&text_atlas_packer, upload_w_px, upload_h_px)
                 if !packed_ok {
                     text_reset_glyph_atlas()
+                    slot  = glyph_key_hash(key) & mask
+                    entry = &text_glyph_cache[slot]
                     atlas_x_px, atlas_y_px, packed_ok = atlas_packer_alloc(&text_atlas_packer, upload_w_px, upload_h_px)
                     assert(packed_ok, "single glyph larger than entire atlas")
                 }
@@ -330,13 +337,16 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
                     c.int(key.glyph_index),
                 )
 
-                rhi_glyph_atlas_upload_rect(
-                    atlas_x_px, atlas_y_px, upload_w_px, upload_h_px,
-                    &text_glyph_scratch[0], u32(pitch),
-                )
+                if text_rhi != nil {
+                    rhi_glyph_atlas_upload_rect(
+                        text_rhi,
+                        atlas_x_px, atlas_y_px, upload_w_px, upload_h_px,
+                        &text_glyph_scratch[0], u32(pitch),
+                    )
+                }
 
                 inv_atlas_size := 1.0 / f32(GLYPH_ATLAS_SIZE_PX)
-                entry.uv_rect = {
+                uv_rect = {
                     f32(atlas_x_px) * inv_atlas_size,
                     f32(atlas_y_px) * inv_atlas_size,
                     f32(atlas_x_px + u16(glyph_width_px)) * inv_atlas_size,
@@ -344,6 +354,16 @@ glyph_cache_get_or_rasterize :: proc(font: ^stbtt.fontinfo, key: Glyph_Key, scal
                 }
             }
 
+            entry^ = Glyph_Entry{
+                key         = key,
+                uv_rect     = uv_rect,
+                offset_x_px = i16(box_x0),
+                offset_y_px = i16(box_y0),
+                width_px    = u16(max(glyph_width_px, 0)),
+                height_px   = u16(max(glyph_height_px, 0)),
+                flags       = { .Occupied },
+            }
+            text_glyph_cache_count += 1
             return entry
         }
 

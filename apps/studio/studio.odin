@@ -157,7 +157,7 @@ studio_build_scene :: proc(app: ^App_State) {
 
     // 4. Optional floating performance HUD (toggled with F3)
     if app.show_hud {
-        draws, instances := fw.rhi_frame_stats()
+        draws, instances := fw.rhi_frame_stats(&app.host.rhi)
         hud_w := 340.0 * scale
         hud_h := 28.0 * scale
         hud_rect := fw.UI_Rect{

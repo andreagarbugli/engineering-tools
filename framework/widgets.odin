@@ -130,7 +130,15 @@ style_well :: proc(t: ^UI_Theme) -> UI_Box_Style {
 
 @(private = "file")
 kit_pop_container :: proc(k: UI_Kit, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
-    if entered do ui_pop_parent(k.ui)
+    if !entered do return
+    box_idx := k.ui.parent_stack[k.ui.parent_depth - 1]
+    box_id  := k.ui.boxes[box_idx].id
+    flags   := k.ui.boxes[box_idx].flags
+    ui_pop_parent(k.ui)
+
+    if (.Scroll_Y in flags || .Scroll_X in flags) && .Hide_Scrollbars not_in flags {
+        kit_scrollbar_overlay(k, box_id, flags)
+    }
 }
 
 @(deferred_in_out = kit_pop_container)
@@ -159,12 +167,16 @@ kit_well :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> 
 
 @(deferred_in_out = kit_pop_container)
 kit_scroll_col :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    return ui_push_scroll(k.ui, .Col, desc, loc)
+    d := desc
+    d.flags += { .Scroll_Y }
+    return ui_push_container(k.ui, .Col, d, loc)
 }
 
 @(deferred_in_out = kit_pop_container)
 kit_scroll_row :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    return ui_push_scroll(k.ui, .Row, desc, loc)
+    d := desc
+    d.flags += { .Scroll_X }
+    return ui_push_container(k.ui, .Row, d, loc)
 }
 
 kit_spacer :: proc(k: UI_Kit, weight: f32 = 1.0, loc := #caller_location) {
@@ -750,42 +762,78 @@ kit_f32_field :: proc(
 // Draggable Scrollbar Overlay
 // =================================================================================================
 
-// Draws a sleek draggable 4 px scrollbar thumb along the right edge of a `ui_scroll_col`.
-kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id) {
+// Draws sleek draggable 4 px vertical and/or horizontal scrollbar thumbs for any scrollable box.
+kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags = { .Scroll_Y }) {
     ui := k.ui
     t  := k.theme
-    scroll_y, content_h, view_h, has_scroll := ui_scroll_info(ui, scroll_id)
-    if !has_scroll || content_h <= view_h || view_h <= 0 do return
+    offset, content, view, has_scroll := ui_scroll_info(ui, scroll_id)
+    if !has_scroll do return
 
     rect, has_rect := ui_last_rect(ui, scroll_id)
-    if !has_rect || rect.height_px <= 8 do return
+    if !has_rect do return
+
+    show_y := .Scroll_Y in flags && content.y > view.y + 0.5 && view.y > 0 && rect.height_px > 8
+    show_x := .Scroll_X in flags && content.x > view.x + 0.5 && view.x > 0 && rect.width_px > 8
+    if !show_y && !show_x do return
 
     scale      := ui.dpi_scale
-    pad_y      := 4.0 * scale
-    track_h    := max(rect.height_px - pad_y * 2, 1.0)
-    thumb_h    := clamp(track_h * (view_h / content_h), 20.0 * scale, track_h)
-    max_scroll := max(content_h - view_h, 1.0)
-    thumb_y    := rect.y_px + pad_y + (track_h - thumb_h) * clamp(scroll_y / max_scroll, 0.0, 1.0)
-    thumb_w    := max(4.0 * scale, 2.0)
+    pad        := 4.0 * scale
+    corner_gap := (8.0 * scale) if (show_y && show_x) else 0
+    thumb_th   := max(4.0 * scale, 2.0)
 
-    sb_id  := ui_id_from_string(ui, fmt.tprintf("sb_%d", u64(scroll_id)))
-    sb_sig := ui_interact(ui, sb_id, { .Clickable, .Draggable, .Floating })
-    if sb_sig.dragging && track_h > thumb_h {
-        delta_scroll := sb_sig.drag_delta_px.y * (max_scroll / (track_h - thumb_h))
-        ui_scroll_set(ui, scroll_id, scroll_y + delta_scroll)
-        scroll_y = clamp(scroll_y + delta_scroll, 0, max_scroll)
-        thumb_y  = rect.y_px + pad_y + (track_h - thumb_h) * (scroll_y / max_scroll)
+    if show_y {
+        track_h    := max(rect.height_px - pad * 2 - corner_gap, 1.0)
+        thumb_h    := clamp(track_h * (view.y / content.y), 20.0 * scale, track_h)
+        max_scroll := max(content.y - view.y, 1.0)
+        scroll_y   := offset.y
+        thumb_y    := rect.y_px + pad + (track_h - thumb_h) * clamp(scroll_y / max_scroll, 0.0, 1.0)
+
+        sb_id  := ui_id_from_string(ui, fmt.tprintf("sb_y_%d", u64(scroll_id)))
+        sb_sig := ui_interact(ui, sb_id, { .Clickable, .Draggable, .Floating })
+        if sb_sig.dragging && track_h > thumb_h {
+            delta_scroll := sb_sig.drag_delta_px.y * (max_scroll / (track_h - thumb_h))
+            ui_scroll_set_y(ui, scroll_id, scroll_y + delta_scroll)
+            scroll_y = clamp(scroll_y + delta_scroll, 0, max_scroll)
+            thumb_y  = rect.y_px + pad + (track_h - thumb_h) * (scroll_y / max_scroll)
+        }
+
+        fill_color := t.lime_line if sb_sig.dragging else (t.ink2 if sb_sig.hovered else color_with_alpha(t.lit, 180))
+        _ = ui_push_box(ui, UI_Box{
+            id            = sb_id,
+            flags         = { .Floating, .Draw_Background },
+            floating_rect = { rect.x_px + rect.width_px - thumb_th - 3.0 * scale, thumb_y, thumb_th, thumb_h },
+            style         = UI_Box_Style{
+                fill_color = fill_color,
+                radii_px   = radii_all(2.0),
+            },
+        })
     }
 
-    fill_color := t.lime_line if sb_sig.dragging else (t.ink2 if sb_sig.hovered else color_with_alpha(t.lit, 180))
+    if show_x {
+        track_w    := max(rect.width_px - pad * 2 - corner_gap, 1.0)
+        thumb_w    := clamp(track_w * (view.x / content.x), 20.0 * scale, track_w)
+        max_scroll := max(content.x - view.x, 1.0)
+        scroll_x   := offset.x
+        thumb_x    := rect.x_px + pad + (track_w - thumb_w) * clamp(scroll_x / max_scroll, 0.0, 1.0)
 
-    _ = ui_push_box(ui, UI_Box{
-        id            = sb_id,
-        flags         = { .Floating, .Draw_Background },
-        floating_rect = { rect.x_px + rect.width_px - thumb_w - 3.0 * scale, thumb_y, thumb_w, thumb_h },
-        style         = UI_Box_Style{
-            fill_color = fill_color,
-            radii_px   = radii_all(2.0),
-        },
-    })
+        sb_id  := ui_id_from_string(ui, fmt.tprintf("sb_x_%d", u64(scroll_id)))
+        sb_sig := ui_interact(ui, sb_id, { .Clickable, .Draggable, .Floating })
+        if sb_sig.dragging && track_w > thumb_w {
+            delta_scroll := sb_sig.drag_delta_px.x * (max_scroll / (track_w - thumb_w))
+            ui_scroll_set_x(ui, scroll_id, scroll_x + delta_scroll)
+            scroll_x = clamp(scroll_x + delta_scroll, 0, max_scroll)
+            thumb_x  = rect.x_px + pad + (track_w - thumb_w) * (scroll_x / max_scroll)
+        }
+
+        fill_color := t.lime_line if sb_sig.dragging else (t.ink2 if sb_sig.hovered else color_with_alpha(t.lit, 180))
+        _ = ui_push_box(ui, UI_Box{
+            id            = sb_id,
+            flags         = { .Floating, .Draw_Background },
+            floating_rect = { thumb_x, rect.y_px + rect.height_px - thumb_th - 3.0 * scale, thumb_w, thumb_th },
+            style         = UI_Box_Style{
+                fill_color = fill_color,
+                radii_px   = radii_all(2.0),
+            },
+        })
+    }
 }

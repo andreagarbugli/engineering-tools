@@ -55,6 +55,11 @@ prim_reset :: proc() {
     frame_primitives_count = 0
 }
 
+@(require_results)
+prim_slice :: proc() -> []Primitive_Instance {
+    return frame_primitives[:frame_primitives_count]
+}
+
 // =================================================================================================
 // Color & Geometry Helpers
 // =================================================================================================

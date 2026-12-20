@@ -6,13 +6,11 @@ import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
 // =================================================================================================
-// Constants & D3D11 Types / State
+// D3D11 Backend Implementation (nbio-style `_RHI_State` embedded in `RHI_State`)
 // =================================================================================================
 
 PRIM_VS_BYTECODE :: #load("../build/prim_vs.cso")
 PRIM_PS_BYTECODE :: #load("../build/prim_ps.cso")
-
-GLYPH_ATLAS_SIZE_PX :: 2048
 
 Frame_Constants :: struct {
     viewport_size_px: [2]f32,
@@ -21,42 +19,39 @@ Frame_Constants :: struct {
 }
 #assert(size_of(Frame_Constants) % 16 == 0)
 
-dxgi_factory:           ^dxgi.IFactory2
-dxgi_adapter:           ^dxgi.IAdapter
-device:                 ^d3d11.IDevice
-device_context:         ^d3d11.IDeviceContext
-dxgi_swapchain:         ^dxgi.ISwapChain1
-swapchain_rtv:          ^d3d11.IRenderTargetView
+_RHI_State :: struct {
+    dxgi_factory:            ^dxgi.IFactory2,
+    dxgi_adapter:            ^dxgi.IAdapter,
+    device:                  ^d3d11.IDevice,
+    device_context:          ^d3d11.IDeviceContext,
+    dxgi_swapchain:          ^dxgi.ISwapChain1,
+    swapchain_rtv:           ^d3d11.IRenderTargetView,
 
-prim_vertex_shader:     ^d3d11.IVertexShader
-prim_pixel_shader:      ^d3d11.IPixelShader
-primitives_buffer:      ^d3d11.IBuffer
-primitives_shader_view: ^d3d11.IShaderResourceView
-frame_cbuffer:          ^d3d11.IBuffer
-rasterizer_state:       ^d3d11.IRasterizerState
-blend_state:            ^d3d11.IBlendState
+    prim_vertex_shader:      ^d3d11.IVertexShader,
+    prim_pixel_shader:       ^d3d11.IPixelShader,
+    primitives_buffer:       ^d3d11.IBuffer,
+    primitives_shader_view:  ^d3d11.IShaderResourceView,
+    frame_cbuffer:           ^d3d11.IBuffer,
+    rasterizer_state:        ^d3d11.IRasterizerState,
+    blend_state:             ^d3d11.IBlendState,
 
-glyph_atlas_texture:     ^d3d11.ITexture2D
-glyph_atlas_shader_view: ^d3d11.IShaderResourceView
-glyph_sampler:           ^d3d11.ISamplerState
-
-frame_draw_count:       u32
-frame_instance_count:   u32
-
-clear_color    := [4]f32{ 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 }
-rhi_text_gamma := f32(0.78)
+    glyph_atlas_texture:     ^d3d11.ITexture2D,
+    glyph_atlas_shader_view: ^d3d11.IShaderResourceView,
+    glyph_sampler:           ^d3d11.ISamplerState,
+}
 
 // =================================================================================================
-// Targets & GPU Timestamp Queries
+// Targets & Swapchain Helpers
 // =================================================================================================
 
-rhi_swapchain_create_rtv :: proc() {
+@(private = "file")
+rhi_swapchain_create_rtv :: proc(rhi: ^RHI_State) {
     back_buffer: ^d3d11.ITexture2D
-    hr := dxgi_swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
+    hr := rhi.dxgi_swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
     assert(hr >= 0)
     defer back_buffer->Release()
 
-    hr = device->CreateRenderTargetView(back_buffer, nil, &swapchain_rtv)
+    hr = rhi.device->CreateRenderTargetView(back_buffer, nil, &rhi.swapchain_rtv)
     assert(hr >= 0)
 }
 
@@ -65,9 +60,18 @@ rhi_swapchain_create_rtv :: proc() {
 // =================================================================================================
 
 @(require_results)
-rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
+rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_capacity: u32) -> (ok: bool) {
+    assert(rhi != nil)
     assert(native_window.hwnd != nil)
-    assert(prim_capacity > 0)
+    assert(primitives_capacity > 0)
+
+    rhi^ = RHI_State{
+        clear_color         = { 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 },
+        text_gamma          = 0.78,
+        primitives_capacity = primitives_capacity,
+    }
+    defer if !ok do rhi_shutdown(rhi)
+
     device_flags := d3d11.CREATE_DEVICE_FLAGS{ .BGRA_SUPPORT }
     when ODIN_DEBUG {
         device_flags += { .DEBUG }
@@ -79,7 +83,7 @@ rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
         device_flags,
         raw_data(feature_levels[:]), len(feature_levels),
         d3d11.SDK_VERSION,
-        &device, nil, &device_context,
+        &rhi.device, nil, &rhi.device_context,
     )
     if hr == dxgi.ERROR_SDK_COMPONENT_MISSING {
         device_flags -= { .DEBUG }
@@ -88,22 +92,22 @@ rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
             device_flags,
             raw_data(feature_levels[:]), len(feature_levels),
             d3d11.SDK_VERSION,
-            &device, nil, &device_context,
+            &rhi.device, nil, &rhi.device_context,
         )
     }
-    if hr < 0 || device == nil {
+    if hr < 0 || rhi.device == nil {
         fmt.eprintfln("D3D11 CreateDevice failed: 0x%08x", u32(hr))
         return false
     }
 
     dxgi_device: ^dxgi.IDevice
-    hr = device->QueryInterface(dxgi.IDevice_UUID, cast(^rawptr)&dxgi_device)
+    hr = rhi.device->QueryInterface(dxgi.IDevice_UUID, cast(^rawptr)&dxgi_device)
     assert(hr >= 0)
     defer dxgi_device->Release()
 
-    hr = dxgi_device->GetAdapter(&dxgi_adapter)
+    hr = dxgi_device->GetAdapter(&rhi.dxgi_adapter)
     assert(hr >= 0)
-    hr = dxgi_adapter->GetParent(dxgi.IFactory2_UUID, cast(^rawptr)&dxgi_factory)
+    hr = rhi.dxgi_adapter->GetParent(dxgi.IFactory2_UUID, cast(^rawptr)&rhi.dxgi_factory)
     assert(hr >= 0)
 
     swapchain_desc := dxgi.SWAP_CHAIN_DESC1{
@@ -114,34 +118,34 @@ rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
         SwapEffect  = .FLIP_DISCARD,
         Scaling     = .NONE,
     }
-    hr = dxgi_factory->CreateSwapChainForHwnd(device, native_window.hwnd, &swapchain_desc, nil, nil, &dxgi_swapchain)
+    hr = rhi.dxgi_factory->CreateSwapChainForHwnd(rhi.device, native_window.hwnd, &swapchain_desc, nil, nil, &rhi.dxgi_swapchain)
     assert(hr >= 0)
 
-    dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
-    rhi_swapchain_create_rtv()
+    rhi.dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
+    rhi_swapchain_create_rtv(rhi)
 
     // Create primitive shaders from offline-compiled DXBC bytecode (#load)
-    hr = device->CreateVertexShader(
+    hr = rhi.device->CreateVertexShader(
         raw_data(PRIM_VS_BYTECODE), len(PRIM_VS_BYTECODE),
-        nil, &prim_vertex_shader,
+        nil, &rhi.prim_vertex_shader,
     )
     assert(hr >= 0)
 
-    hr = device->CreatePixelShader(
+    hr = rhi.device->CreatePixelShader(
         raw_data(PRIM_PS_BYTECODE), len(PRIM_PS_BYTECODE),
-        nil, &prim_pixel_shader,
+        nil, &rhi.prim_pixel_shader,
     )
     assert(hr >= 0)
 
     primitives_buffer_desc := d3d11.BUFFER_DESC{
-        ByteWidth           = prim_capacity * size_of(Primitive_Instance),
+        ByteWidth           = primitives_capacity * size_of(Primitive_Instance),
         Usage               = .DYNAMIC,
         BindFlags           = { .SHADER_RESOURCE },
         CPUAccessFlags      = { .WRITE },
         MiscFlags           = { .BUFFER_STRUCTURED },
         StructureByteStride = size_of(Primitive_Instance),
     }
-    hr = device->CreateBuffer(&primitives_buffer_desc, nil, &primitives_buffer)
+    hr = rhi.device->CreateBuffer(&primitives_buffer_desc, nil, &rhi.primitives_buffer)
     assert(hr >= 0)
 
     primitives_shader_view_desc := d3d11.SHADER_RESOURCE_VIEW_DESC{
@@ -149,29 +153,27 @@ rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
         ViewDimension = .BUFFER,
         Buffer = {
             FirstElement = 0,
-            NumElements  = prim_capacity,
+            NumElements  = primitives_capacity,
         },
     }
-    hr = device->CreateShaderResourceView(primitives_buffer, &primitives_shader_view_desc, &primitives_shader_view)
+    hr = rhi.device->CreateShaderResourceView(rhi.primitives_buffer, &primitives_shader_view_desc, &rhi.primitives_shader_view)
     assert(hr >= 0)
 
-    // Buffers
     cbuffer_desc := d3d11.BUFFER_DESC{
         ByteWidth      = size_of(Frame_Constants),
         Usage          = .DYNAMIC,
         BindFlags      = { .CONSTANT_BUFFER },
         CPUAccessFlags = { .WRITE },
     }
-    hr = device->CreateBuffer(&cbuffer_desc, nil, &frame_cbuffer)
+    hr = rhi.device->CreateBuffer(&cbuffer_desc, nil, &rhi.frame_cbuffer)
     assert(hr >= 0)
 
-    // Fixed-function states
     rasterizer_desc := d3d11.RASTERIZER_DESC{
         FillMode      = .SOLID,
         CullMode      = .NONE,
         ScissorEnable = true,
     }
-    hr = device->CreateRasterizerState(&rasterizer_desc, &rasterizer_state)
+    hr = rhi.device->CreateRasterizerState(&rasterizer_desc, &rhi.rasterizer_state)
     assert(hr >= 0)
 
     blend_desc := d3d11.BLEND_DESC{}
@@ -185,7 +187,7 @@ rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
         BlendOpAlpha          = .ADD,
         RenderTargetWriteMask = u8(transmute(u32)d3d11.COLOR_WRITE_ENABLE_ALL),
     }
-    hr = device->CreateBlendState(&blend_desc, &blend_state)
+    hr = rhi.device->CreateBlendState(&blend_desc, &rhi.blend_state)
     assert(hr >= 0)
 
     atlas_desc := d3d11.TEXTURE2D_DESC{
@@ -198,69 +200,74 @@ rhi_init :: proc(native_window: OS_Native_Window, prim_capacity: u32) -> bool {
         Usage      = .DEFAULT,
         BindFlags  = { .SHADER_RESOURCE },
     }
-    hr = device->CreateTexture2D(&atlas_desc, nil, &glyph_atlas_texture)
+    hr = rhi.device->CreateTexture2D(&atlas_desc, nil, &rhi.glyph_atlas_texture)
     assert(hr >= 0)
 
-    hr = device->CreateShaderResourceView(glyph_atlas_texture, nil, &glyph_atlas_shader_view)
+    hr = rhi.device->CreateShaderResourceView(rhi.glyph_atlas_texture, nil, &rhi.glyph_atlas_shader_view)
     assert(hr >= 0)
 
     sampler_desc := d3d11.SAMPLER_DESC{
-         Filter         = .MIN_MAG_MIP_POINT,
-         AddressU       = .CLAMP,
-         AddressV       = .CLAMP,
-         AddressW       = .CLAMP,
-         ComparisonFunc = .NEVER,
-         MaxLOD         = max(f32),
-     }
-     hr = device->CreateSamplerState(&sampler_desc, &glyph_sampler)
-     assert(hr >= 0)
+        Filter         = .MIN_MAG_MIP_POINT,
+        AddressU       = .CLAMP,
+        AddressV       = .CLAMP,
+        AddressW       = .CLAMP,
+        ComparisonFunc = .NEVER,
+        MaxLOD         = max(f32),
+    }
+    hr = rhi.device->CreateSamplerState(&sampler_desc, &rhi.glyph_sampler)
+    assert(hr >= 0)
 
     return true
 }
 
-rhi_shutdown :: proc() {
-    if glyph_sampler != nil do glyph_sampler->Release()
-    if glyph_atlas_shader_view != nil do glyph_atlas_shader_view->Release()
-    if glyph_atlas_texture != nil do glyph_atlas_texture->Release()
-    if primitives_shader_view != nil do primitives_shader_view->Release()
-    if primitives_buffer != nil do primitives_buffer->Release()
-    if blend_state != nil do blend_state->Release()
-    if rasterizer_state != nil do rasterizer_state->Release()
-    if frame_cbuffer != nil do frame_cbuffer->Release()
-    if prim_pixel_shader != nil do prim_pixel_shader->Release()
-    if prim_vertex_shader != nil do prim_vertex_shader->Release()
-    if swapchain_rtv != nil do swapchain_rtv->Release()
-    if dxgi_swapchain != nil do dxgi_swapchain->Release()
-    if dxgi_factory != nil do dxgi_factory->Release()
-    if dxgi_adapter != nil do dxgi_adapter->Release()
-    if device_context != nil do device_context->Release()
-    if device != nil do device->Release()
+rhi_shutdown :: proc(rhi: ^RHI_State) {
+    assert(rhi != nil)
+    if rhi.glyph_sampler != nil           do rhi.glyph_sampler->Release()
+    if rhi.glyph_atlas_shader_view != nil do rhi.glyph_atlas_shader_view->Release()
+    if rhi.glyph_atlas_texture != nil     do rhi.glyph_atlas_texture->Release()
+    if rhi.primitives_shader_view != nil  do rhi.primitives_shader_view->Release()
+    if rhi.primitives_buffer != nil       do rhi.primitives_buffer->Release()
+    if rhi.blend_state != nil             do rhi.blend_state->Release()
+    if rhi.rasterizer_state != nil        do rhi.rasterizer_state->Release()
+    if rhi.frame_cbuffer != nil           do rhi.frame_cbuffer->Release()
+    if rhi.prim_pixel_shader != nil       do rhi.prim_pixel_shader->Release()
+    if rhi.prim_vertex_shader != nil      do rhi.prim_vertex_shader->Release()
+    if rhi.swapchain_rtv != nil           do rhi.swapchain_rtv->Release()
+    if rhi.dxgi_swapchain != nil          do rhi.dxgi_swapchain->Release()
+    if rhi.dxgi_factory != nil            do rhi.dxgi_factory->Release()
+    if rhi.dxgi_adapter != nil            do rhi.dxgi_adapter->Release()
+    if rhi.device_context != nil          do rhi.device_context->Release()
+    if rhi.device != nil                  do rhi.device->Release()
+    rhi^ = {}
 }
 
-rhi_resize :: proc(width_px, height_px: i32) {
+rhi_resize :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
+    assert(rhi != nil && rhi.device_context != nil && rhi.dxgi_swapchain != nil)
     assert(width_px > 0 && height_px > 0)
-    device_context->OMSetRenderTargets(0, nil, nil)
-    if swapchain_rtv != nil {
-        swapchain_rtv->Release()
-        swapchain_rtv = nil
+
+    rhi.device_context->OMSetRenderTargets(0, nil, nil)
+    if rhi.swapchain_rtv != nil {
+        rhi.swapchain_rtv->Release()
+        rhi.swapchain_rtv = nil
     }
 
-    hr := dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, {})
+    hr := rhi.dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, {})
     assert(hr >= 0)
 
-    rhi_swapchain_create_rtv()
+    rhi_swapchain_create_rtv(rhi)
 }
 
-rhi_trim :: proc() {
-    if device == nil do return
+rhi_trim :: proc(rhi: ^RHI_State) {
+    if rhi == nil || rhi.device == nil do return
     dxgi_dev3: ^dxgi.IDevice3
-    if device->QueryInterface(dxgi.IDevice3_UUID, (^rawptr)(&dxgi_dev3)) >= 0 && dxgi_dev3 != nil {
+    if rhi.device->QueryInterface(dxgi.IDevice3_UUID, (^rawptr)(&dxgi_dev3)) >= 0 && dxgi_dev3 != nil {
         defer dxgi_dev3->Release()
         dxgi_dev3->Trim()
     }
 }
 
 rhi_glyph_atlas_upload_rect :: proc(
+    rhi:             ^RHI_State,
     x_px:            u16,
     y_px:            u16,
     width_px:        u16,
@@ -268,6 +275,7 @@ rhi_glyph_atlas_upload_rect :: proc(
     pixels:          [^]u8,
     row_pitch_bytes: u32,
 ) {
+    assert(rhi != nil && rhi.device_context != nil && rhi.glyph_atlas_texture != nil)
     assert(width_px > 0 && height_px > 0)
     assert(u32(x_px) + u32(width_px) <= GLYPH_ATLAS_SIZE_PX)
     assert(u32(y_px) + u32(height_px) <= GLYPH_ATLAS_SIZE_PX)
@@ -280,36 +288,32 @@ rhi_glyph_atlas_upload_rect :: proc(
         bottom = u32(y_px) + u32(height_px),
         back   = 1,
     }
-    device_context->UpdateSubresource(glyph_atlas_texture, 0, &box, pixels, row_pitch_bytes, 0)
+    rhi.device_context->UpdateSubresource(rhi.glyph_atlas_texture, 0, &box, pixels, row_pitch_bytes, 0)
 }
 
-
-rhi_submit_frame :: proc(width_px, height_px: i32) {
-    rtv := swapchain_rtv
-
+rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
+    assert(rhi != nil && rhi.device_context != nil)
+    rtv := rhi.swapchain_rtv
     assert(rtv != nil)
-    assert(width_px > 0)
-    assert(height_px > 0)
+    assert(width_px > 0 && height_px > 0)
 
     rtv_target := rtv
-    device_context->OMSetRenderTargets(1, &rtv_target, nil)
-    device_context->ClearRenderTargetView(rtv, &clear_color)
+    rhi.device_context->OMSetRenderTargets(1, &rtv_target, nil)
+    rhi.device_context->ClearRenderTargetView(rtv, &rhi.clear_color)
 
-    // Update per-frame constant buffer
     mapped: d3d11.MAPPED_SUBRESOURCE
     {
-        hr := device_context->Map(frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)
+        hr := rhi.device_context->Map(rhi.frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)
         assert(hr >= 0)
-        defer device_context->Unmap(frame_cbuffer, 0)
+        defer rhi.device_context->Unmap(rhi.frame_cbuffer, 0)
 
         frame_constants := Frame_Constants{
             viewport_size_px = { f32(width_px), f32(height_px) },
-            text_gamma       = rhi_text_gamma,
+            text_gamma       = rhi.text_gamma,
         }
         mem.copy(mapped.pData, &frame_constants, size_of(frame_constants))
     }
 
-    // Bind pipeline state, viewport, scissor, and draw
     viewport := d3d11.VIEWPORT{
         TopLeftX = 0,
         TopLeftY = 0,
@@ -320,53 +324,40 @@ rhi_submit_frame :: proc(width_px, height_px: i32) {
     }
     scissor := d3d11.RECT{ 0, 0, width_px, height_px }
 
-    frame_draw_count = 0
-    frame_instance_count = 0
-    if frame_primitives_count > 0 {
-        assert(int(frame_primitives_count) <= len(frame_primitives))
+    rhi.frame_draw_count     = 0
+    rhi.frame_instance_count = 0
+    if len(prims) > 0 {
+        assert(u32(len(prims)) <= rhi.primitives_capacity)
         {
-            hr := device_context->Map(primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
+            hr := rhi.device_context->Map(rhi.primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
             assert(hr >= 0)
-            defer device_context->Unmap(primitives_buffer, 0)
+            defer rhi.device_context->Unmap(rhi.primitives_buffer, 0)
 
-            mem.copy(mapped.pData, &frame_primitives[0], int(frame_primitives_count) * size_of(Primitive_Instance))
+            mem.copy(mapped.pData, raw_data(prims), len(prims) * size_of(Primitive_Instance))
         }
 
-        device_context->IASetInputLayout(nil)
-        device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
-        device_context->VSSetShader(prim_vertex_shader, nil, 0)
-        device_context->VSSetConstantBuffers(0, 1, &frame_cbuffer)
-        device_context->VSSetShaderResources(0, 1, &primitives_shader_view)
-        device_context->PSSetShader(prim_pixel_shader, nil, 0)
-        ps_srvs := [2]^d3d11.IShaderResourceView{ primitives_shader_view, glyph_atlas_shader_view }
-        device_context->PSSetShaderResources(0, 2, &ps_srvs[0])
-        device_context->PSSetSamplers(0, 1, &glyph_sampler)
-        device_context->PSSetConstantBuffers(0, 1, &frame_cbuffer)
-        device_context->RSSetState(rasterizer_state)
-        device_context->RSSetViewports(1, &viewport)
-        device_context->RSSetScissorRects(1, &scissor)
-        device_context->OMSetBlendState(blend_state, nil, 0xFFFFFFFF)
+        rhi.device_context->IASetInputLayout(nil)
+        rhi.device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
+        rhi.device_context->VSSetShader(rhi.prim_vertex_shader, nil, 0)
+        rhi.device_context->VSSetConstantBuffers(0, 1, &rhi.frame_cbuffer)
+        rhi.device_context->VSSetShaderResources(0, 1, &rhi.primitives_shader_view)
+        rhi.device_context->PSSetShader(rhi.prim_pixel_shader, nil, 0)
+        ps_srvs := [2]^d3d11.IShaderResourceView{ rhi.primitives_shader_view, rhi.glyph_atlas_shader_view }
+        rhi.device_context->PSSetShaderResources(0, 2, &ps_srvs[0])
+        rhi.device_context->PSSetSamplers(0, 1, &rhi.glyph_sampler)
+        rhi.device_context->PSSetConstantBuffers(0, 1, &rhi.frame_cbuffer)
+        rhi.device_context->RSSetState(rhi.rasterizer_state)
+        rhi.device_context->RSSetViewports(1, &viewport)
+        rhi.device_context->RSSetScissorRects(1, &scissor)
+        rhi.device_context->OMSetBlendState(rhi.blend_state, nil, 0xFFFFFFFF)
 
-        device_context->DrawInstanced(4, frame_primitives_count, 0, 0)
-        frame_draw_count = 1
-        frame_instance_count = frame_primitives_count
+        rhi.device_context->DrawInstanced(4, u32(len(prims)), 0, 0)
+        rhi.frame_draw_count     = 1
+        rhi.frame_instance_count = u32(len(prims))
     }
 }
 
-rhi_present :: proc(sync_interval: u32) {
-    assert(dxgi_swapchain != nil)
-    dxgi_swapchain->Present(sync_interval, {})
-}
-
-rhi_set_clear_color :: proc(rgba: [4]f32) {
-    clear_color = rgba
-}
-
-rhi_set_text_gamma :: proc(gamma: f32) {
-    rhi_text_gamma = gamma
-}
-
-@(require_results)
-rhi_frame_stats :: proc() -> (draw_count, instance_count: u32) {
-    return frame_draw_count, frame_instance_count
+rhi_present :: proc(rhi: ^RHI_State, sync_interval: u32) {
+    assert(rhi != nil && rhi.dxgi_swapchain != nil)
+    rhi.dxgi_swapchain->Present(sync_interval, {})
 }

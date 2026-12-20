@@ -106,7 +106,10 @@ kit_dock_group :: proc(
             scale          := k.ui.dpi_scale
             tabs_scroll_id := ui_id_from_string(k.ui, "tabs_scroll")
             tabs_clip_rect, has_clip := ui_last_rect(k.ui, tabs_scroll_id)
-            scroll_off, content_w, view_w, has_scroll := ui_scroll_info(k.ui, tabs_scroll_id)
+            scroll_off_2d, content_2d, view_2d, has_scroll := ui_scroll_info(k.ui, tabs_scroll_id)
+            scroll_off       := scroll_off_2d.x
+            content_w        := content_2d.x
+            view_w           := view_2d.x
             is_overflowing   := has_scroll && content_w > view_w + 1.0
             can_scroll_left  := is_overflowing && scroll_off > 1.0
             can_scroll_right := is_overflowing && (scroll_off + view_w) < (content_w - 1.0)
@@ -154,10 +157,10 @@ kit_dock_group :: proc(
                         if has_tab_row && tab_row_rect.width_px > 0 {
                             pad_reveal := 4.0 * scale
                             if tab_row_rect.x_px < tabs_clip_rect.x_px {
-                                ui_scroll_set(k.ui, tabs_scroll_id, scroll_off - (tabs_clip_rect.x_px - tab_row_rect.x_px) - pad_reveal)
+                                ui_scroll_set_x(k.ui, tabs_scroll_id, scroll_off - (tabs_clip_rect.x_px - tab_row_rect.x_px) - pad_reveal)
                             } else if tab_row_rect.x_px + tab_row_rect.width_px > tabs_clip_rect.x_px + tabs_clip_rect.width_px {
                                 over := (tab_row_rect.x_px + tab_row_rect.width_px) - (tabs_clip_rect.x_px + tabs_clip_rect.width_px)
-                                ui_scroll_set(k.ui, tabs_scroll_id, scroll_off + over + pad_reveal)
+                                ui_scroll_set_x(k.ui, tabs_scroll_id, scroll_off + over + pad_reveal)
                             }
                             dock.pending_reveal_group = -1
                         } else {
@@ -320,7 +323,7 @@ kit_dock_group :: proc(
                     left_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_scrl_l_%d", group_idx))
                     left_sig   := ui_interact(k.ui, left_id, left_flags) if can_scroll_left else {}
                     if left_sig.clicked {
-                        ui_scroll_set(k.ui, tabs_scroll_id, scroll_off - step_px)
+                        ui_scroll_set_x(k.ui, tabs_scroll_id, scroll_off - step_px)
                         changed = true
                     }
                     left_style := UI_Box_Style{
@@ -346,7 +349,7 @@ kit_dock_group :: proc(
                     right_id    := ui_id_from_string(k.ui, fmt.tprintf("dock_scrl_r_%d", group_idx))
                     right_sig   := ui_interact(k.ui, right_id, right_flags) if can_scroll_right else {}
                     if right_sig.clicked {
-                        ui_scroll_set(k.ui, tabs_scroll_id, scroll_off + step_px)
+                        ui_scroll_set_x(k.ui, tabs_scroll_id, scroll_off + step_px)
                         changed = true
                     }
                     right_style := UI_Box_Style{
@@ -448,8 +451,7 @@ kit_dock_group :: proc(
         }
 
         // Scrollable pane body (dispatches to app's `on_draw_view`, falling back to metadata header).
-        body_scroll_id := ui_id_from_string(k.ui, "body")
-        if ui_scroll_col(k.ui, { id = "body", width = size_grow(), height = size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
+        if kit_scroll_col(k, { id = "body", width = size_grow(), height = size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
             handled := false
             if on_draw_view != nil && len(active_view_id) > 0 {
                 view_changed: bool
@@ -469,7 +471,6 @@ kit_dock_group :: proc(
                 }
             }
         }
-        kit_scrollbar_overlay(k, body_scroll_id)
     }
 
     // Apply structural tree mutations after UI emission so iteration stays clean.

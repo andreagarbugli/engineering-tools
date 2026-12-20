@@ -213,21 +213,22 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         })
         os.needs_redraw = true
 
-    case w32.WM_MOUSEWHEEL:
-        // WM_MOUSEWHEEL delivers screen coordinates in lparam (unlike WM_MOUSEMOVE).
+    case w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL:
+        // WM_MOUSEWHEEL / WM_MOUSEHWHEEL deliver screen coordinates in lparam (unlike WM_MOUSEMOVE).
         screen_x_px := w32.GET_X_LPARAM(lparam)
         screen_y_px := w32.GET_Y_LPARAM(lparam)
         client_pt   := w32.POINT{ x = screen_x_px, y = screen_y_px }
         w32.ScreenToClient(hwnd, &client_pt)
 
-        wheel_raw := w32.GET_WHEEL_DELTA_WPARAM(wparam)
+        wheel_notches := f32(w32.GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA_NOTCH
+        wheel_delta   := [2]f32{ wheel_notches, 0 } if msg == w32.WM_MOUSEHWHEEL else [2]f32{ 0, wheel_notches }
         os_event_push(&os.events, OS_Event{
             kind          = .Mouse_Wheel,
             window        = handle,
             modifiers     = w32_current_modifiers(),
             pos_px        = { f32(client_pt.x), f32(client_pt.y) },
             screen_pos_px = { f32(screen_x_px), f32(screen_y_px) },
-            wheel_delta   = f32(wheel_raw) / WHEEL_DELTA_NOTCH,
+            wheel_delta   = wheel_delta,
         })
         os.needs_redraw = true
 
