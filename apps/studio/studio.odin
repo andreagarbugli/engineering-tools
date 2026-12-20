@@ -70,7 +70,10 @@ studio_draw_dock_view :: proc(user_data: rawptr, k: fw.UI_Kit, view_id: string, 
     app := cast(^App_State)user_data
     if view_id == "props" {
         fw.kit_heading(k, "Stream Properties", 13.0)
-        fw.kit_mono(k, "Hybrid Reflection + Dynamic Rules  ·  Scrollable", .Dim, 11.0)
+        sub := k
+        sub.font         = .Mono_400
+        sub.font_size_px = 11.0
+        fw.kit_paragraph(sub, "Hybrid Reflection + Dynamic Rules  ·  Scrollable", .Dim)
         if fw.kit_inspect_struct(k, &app.sample_stream, "stream", studio_stream_field_rule, &app.sample_stream) {
             changed = true
         }

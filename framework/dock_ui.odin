@@ -102,7 +102,7 @@ kit_dock_group :: proc(
             borders_px   = { 0, 0, 1, 0 },
             border_color = t.hair,
         }
-        if ui_row(k.ui, { id = "tabs", width = size_grow(), height = size_px(30), pad_px = { 4, 0 }, gap_px = 4, cross_align = .Center, style = strip_style }) {
+        if ui_row(k.ui, { id = "tabs", width = size_grow(), height = size_px(30), pad_px = { 4, 0 }, gap_px = 4, cross_align = .Center, style = strip_style, flags = { .Clip_Children } }) {
             scale          := k.ui.dpi_scale
             tabs_scroll_id := ui_id_from_string(k.ui, "tabs_scroll")
             tabs_clip_rect, has_clip := ui_last_rect(k.ui, tabs_scroll_id)
@@ -461,10 +461,14 @@ kit_dock_group :: proc(
             if !handled {
                 if active_info != nil {
                     kit_heading(k, active_info.title, 13.0)
-                    kit_mono_f(
-                        k,
+                    meta := k
+                    meta.font         = .Mono_400
+                    meta.font_size_px = 11.5
+                    kit_paragraph_f(
+                        meta,
                         "%s  ·  %s  ·  %s",
                         active_info.id, active_info.group, "document" if active_info.is_doc else "tool",
+                        tone = .Dim,
                     )
                 } else {
                     kit_label(k, "(empty group)", .Dim)

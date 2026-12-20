@@ -377,12 +377,15 @@ ui_cache_slot_hash :: proc(id: UI_Id) -> u64 {
 
 @(private = "file")
 ui_rect_intersect_clip :: proc(r: UI_Rect, clip_px: [4]f32) -> UI_Rect {
-    if clip_px.z <= clip_px.x || clip_px.w <= clip_px.y do return r
+    if clip_px.z <= clip_px.x || clip_px.w <= clip_px.y do return {}
+
     x0 := max(r.x_px, clip_px.x)
     y0 := max(r.y_px, clip_px.y)
     x1 := min(r.x_px + r.width_px, clip_px.z)
     y1 := min(r.y_px + r.height_px, clip_px.w)
+
     if x1 <= x0 || y1 <= y0 do return {}
+
     return UI_Rect{ x_px = x0, y_px = y0, width_px = x1 - x0, height_px = y1 - y0 }
 }
 
@@ -560,6 +563,7 @@ ui_begin_frame :: proc(
         axis             = .Col,
         computed_size_px = ui.viewport_size_px,
         rect             = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
+        clip_px          = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
     }
 }
 
@@ -1682,15 +1686,11 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         child_clip := b.clip_px
         if .Clip_Children in b.flags {
             box_clip := [4]f32{ b.rect.x_px, b.rect.y_px, b.rect.x_px + b.rect.width_px, b.rect.y_px + b.rect.height_px }
-            if child_clip.z > child_clip.x && child_clip.w > child_clip.y {
-                child_clip = {
-                    max(child_clip.x, box_clip.x),
-                    max(child_clip.y, box_clip.y),
-                    min(child_clip.z, box_clip.z),
-                    min(child_clip.w, box_clip.w),
-                }
-            } else {
-                child_clip = box_clip
+            child_clip = {
+                max(child_clip.x, box_clip.x),
+                max(child_clip.y, box_clip.y),
+                min(child_clip.z, box_clip.z),
+                min(child_clip.w, box_clip.w),
             }
         }
 
@@ -1777,6 +1777,8 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
 
     for i := 1; i < ui.box_count; i += 1 {
         b := &ui.boxes[i]
+        if b.clip_px.z <= b.clip_px.x || b.clip_px.w <= b.clip_px.y do continue
+
         r := b.rect
         s := b.style
 
@@ -1827,17 +1829,15 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                     max(r.x_px + r.width_px - pad_x, r.x_px + pad_x),
                     r.y_px + r.height_px,
                 }
-                if text_clip.z > text_clip.x && text_clip.w > text_clip.y {
-                    text_clip = {
-                        max(text_clip.x, self_clip.x),
-                        max(text_clip.y, self_clip.y),
-                        min(text_clip.z, self_clip.z),
-                        min(text_clip.w, self_clip.w),
-                    }
-                } else {
-                    text_clip = self_clip
+                text_clip = {
+                    max(text_clip.x, self_clip.x),
+                    max(text_clip.y, self_clip.y),
+                    min(text_clip.z, self_clip.z),
+                    min(text_clip.w, self_clip.w),
                 }
             }
+
+            if text_clip.z <= text_clip.x || text_clip.w <= text_clip.y do continue
 
             if b.line_count > 0 {
                 for li in 0 ..< int(b.line_count) {
