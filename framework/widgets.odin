@@ -43,6 +43,7 @@ Kit_Button_Desc :: struct {
     width:        UI_Size, // zero value = .Fit
     min_width_px: f32,
     disabled:     bool,
+    align_left:   bool,
 }
 
 // Fixed-capacity UTF-8 text buffer (0 heap allocs; works with kit_text_field & kit_inspect_struct).
@@ -293,7 +294,7 @@ kit_button :: proc(
     loc    := #caller_location,
 ) -> UI_Signal {
     t     := k.theme
-    flags := UI_Box_Flags{ .Draw_Text }
+    flags := UI_Box_Flags{ .Draw_Text, .Clip_Children }
     if !desc.disabled {
         flags += { .Clickable, .Focusable }
     }
@@ -327,7 +328,9 @@ kit_button :: proc(
         inset_px         = t.key_inset_px,
         font_id          = .Sans_500,
         font_size_px     = font_px,
-        text_centered    = true,
+        text_centered    = !desc.align_left,
+        text_vcentered   = desc.align_left,
+        text_overflow    = .Ellipsis,
         text_offset_y_px = 1.0 if sig.active else 0,
     }
 

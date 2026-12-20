@@ -626,6 +626,10 @@ ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
     parent     := &ui.boxes[parent_idx]
 
     b := box
+    if len(b.text) > 0 && .Draw_Text in b.flags {
+        // Snapshot text into per-frame temp arena so stack-local caller buffers never dangle.
+        b.text = strings.clone(b.text, context.temp_allocator)
+    }
     b.parent       = parent_idx
     b.first_child  = -1
     b.last_child   = -1
@@ -1575,7 +1579,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 
         pad_x_px := b.pad_px.x * scale
         min_x_px := b.min_size_px.x * scale
-        text_w   := 0.0 if (b.style.text_overflow != .Clip && b.size.x.kind == .Grow) else b.text_size_px.x
+        text_w   := 0.0 if (b.style.text_overflow != .Clip && b.size.x.kind == .Grow) else math.ceil(b.text_size_px.x)
         intrinsic_x := max(text_w, children_w_px) + pad_x_px * 2
 
         switch b.size.x.kind {
@@ -1811,7 +1815,8 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
             pos     := [2]f32{ r.x_px + b.pad_px.x * scale, r.y_px + b.pad_px.y * scale }
             if s.text_centered {
                 text_sz := text_measure(font_px, b.text, s.font_id)
-                pos.x = r.x_px + (r.width_px  - text_sz.x) * 0.5
+                avail_w := max(r.width_px - b.pad_px.x * 2 * scale, 0)
+                pos.x = r.x_px + b.pad_px.x * scale + max(avail_w - text_sz.x, 0) * 0.5
                 pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5
             } else if s.text_vcentered {
                 text_sz := text_measure(font_px, b.text, s.font_id)
@@ -1848,7 +1853,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                     }
                 }
             } else if (s.text_overflow == .Ellipsis || s.text_overflow == .Ellipsis_Middle) &&
-                      b.text_size_px.x > max(r.width_px - b.pad_px.x * 2 * scale, 0) {
+                      b.text_size_px.x > max(r.width_px - b.pad_px.x * 2 * scale, 0) + 0.5 {
                 avail_w := max(r.width_px - b.pad_px.x * 2 * scale, 0)
                 ui_draw_text_ellipsis(
                     pos, avail_w, font_px, s.text_color, b.text, text_clip, s.font_id,

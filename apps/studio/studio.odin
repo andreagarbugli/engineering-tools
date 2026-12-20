@@ -24,22 +24,22 @@ STUDIO_WORKSPACE_ORDER := [?]string{
     "Runs",
 }
 
-studio_init_sample_stream :: proc(stream: ^TSN_Stream) {
-    stream.name            = fw.text_buf_make(64, "PLC_Axis_01_Cyclic")
-    stream.period_us       = 1000
-    stream.max_frame_bytes = 256
-    stream.pcp             = 6
-    stream.jitter_ms       = 0.025
-    stream.shaper          = .TAS_802_1Qbv
-    stream.enabled         = true
-}
-
 studio_sync_theme :: proc(app: ^App_State) {
     t := fw.theme_make_dark() if app.theme_kind == .Dark else fw.theme_make_light()
     if app.flat_style {
         fw.theme_apply_flat(&t)
     }
     app.host.theme = t
+}
+
+studio_apply_commands :: proc(app: ^App_State) {
+    if app.cmds.count == 0 do return
+    now_ms := model_now_ms(&app.model)
+    for i in u32(0) ..< app.cmds.count {
+        _ = model_apply_command(&app.model, app.cmds.items[i], now_ms)
+    }
+    app.cmds.count = 0
+    fw.app_request_redraw(&app.host)
 }
 
 // Dynamic field rule callback for the Inspector view (hybrid reflection + live constraints).
@@ -63,22 +63,104 @@ studio_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> fw.Ki
     return rule
 }
 
-// App-level view dispatcher passed to the 100% generic `fw.kit_dock_workspace`.
 @(private = "file")
 studio_draw_dock_view :: proc(user_data: rawptr, k: fw.UI_Kit, view_id: string, group_idx: i32) -> (handled: bool, changed: bool) {
     _ = group_idx
     app := cast(^App_State)user_data
-    if view_id == "props" {
+
+    switch view_id {
+    case "props":
         fw.kit_heading(k, "Stream Properties", 13.0)
+        if fw.kit_row(k, { id = "props_bar", width = fw.size_grow(), gap_px = 4, cross_align = .Center }) {
+            if fw.kit_button(k, "Undo###cmd_undo", { size = .Sm, disabled = !undo_tree_can_undo(&app.model.history) }).clicked {
+                cmd_push(&app.cmds, Cmd_Undo{})
+            }
+            if fw.kit_button(k, "Redo###cmd_redo", { size = .Sm, disabled = !undo_tree_can_redo(&app.model.history) }).clicked {
+                cmd_push(&app.cmds, Cmd_Redo{})
+            }
+            fw.kit_spacer(k)
+            if fw.kit_button(k, "+ Add###cmd_add", { size = .Sm }).clicked {
+                new_stream := TSN_Stream{
+                    name            = fw.text_buf_make(64, "New_Cyclic_Stream"),
+                    period_us       = 1000,
+                    max_frame_bytes = 256,
+                    pcp             = 6,
+                    jitter_ms       = 0.025,
+                    shaper          = .TAS_802_1Qbv,
+                    enabled         = true,
+                }
+                cmd_push(&app.cmds, Cmd_Add_Stream{ initial = new_stream })
+            }
+            if fw.kit_button(k, "Del###cmd_del", { variant = .Danger, size = .Sm, disabled = app.model.active_count == 0 }).clicked {
+                cmd_push(&app.cmds, Cmd_Delete_Stream{ id = app.model.selected_stream })
+            }
+        }
+
+        if cur := model_get_stream(&app.model, app.model.selected_stream); cur != nil {
+            sub := k
+            sub.font         = .Mono_400
+            sub.font_size_px = 11.0
+            fw.kit_paragraph_f(
+                sub,
+                "Stream #%d (gen %d)  ·  rev %d  ·  commits %d",
+                app.model.selected_stream.index, app.model.selected_stream.gen,
+                app.model.revision, app.model.history.count - 1,
+                tone = .Dim,
+            )
+
+            // Copy to local stack struct -> zero-refactor pure command funnel!
+            edited := cur^
+            if fw.kit_inspect_struct(k, &edited, "stream", studio_stream_field_rule, &edited) {
+                cmd_push(&app.cmds, Cmd_Update_Stream{
+                    id     = app.model.selected_stream,
+                    before = cur^,
+                    after  = edited,
+                })
+                changed = true
+            }
+        } else {
+            fw.kit_label(k, "No stream selected.", .Dim)
+        }
+        return true, changed
+
+    case "checks":
+        fw.kit_heading(k, "Live TSN Validation", 13.0)
+        if !app.worker.has_report {
+            fw.kit_mono(k, "Running background checks...", .Dim, 11.5)
+            return true, false
+        }
+
+        rep := &app.worker.latest_report
         sub := k
         sub.font         = .Mono_400
         sub.font_size_px = 11.0
-        fw.kit_paragraph(sub, "Hybrid Reflection + Dynamic Rules  ·  Scrollable", .Dim)
-        if fw.kit_inspect_struct(k, &app.sample_stream, "stream", studio_stream_field_rule, &app.sample_stream) {
-            changed = true
+        fw.kit_paragraph_f(
+            sub,
+            "1G Util: %.1f%%  ·  Pass %d  ·  Warn %d  ·  Fail %d  ·  %.2fms",
+            rep.utilization_pct, rep.pass_count, rep.warn_count, rep.fail_count, rep.compute_ms,
+            tone = .Primary if rep.fail_count == 0 else .Accent,
+        )
+
+        if rep.diag_count == 0 {
+            fw.kit_label(k, "All enabled streams pass timing checks.", .Secondary)
+        } else {
+            for i in u32(0) ..< rep.diag_count {
+                d := &rep.diags[i]
+                prefix := "[ERR] " if d.severity == .Error else "[WRN] "
+                variant: fw.Kit_Button_Variant = .Danger if d.severity == .Error else .Ghost
+                if fw.kit_button_f(
+                    k,
+                    "%s%s###diag_%d", prefix, fw.text_buf_str(&d.message), i,
+                    desc = { variant = variant, size = .Sm, width = fw.size_grow(), align_left = true },
+                ).clicked {
+                    cmd_push(&app.cmds, Cmd_Select_Stream{ id = d.stream })
+                    changed = true
+                }
+            }
         }
         return true, changed
     }
+
     return false, false
 }
 

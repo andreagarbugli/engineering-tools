@@ -198,12 +198,14 @@ Alloc_Counter :: struct {
 }
 
 App_State :: struct {
-	host:          fw.App,
-	dock:          fw.Dock_State,
-	sample_stream: TSN_Stream,
-	theme_kind:    fw.Theme_Kind,
-	flat_style:    bool,
-	show_hud:      bool,
+    host:       fw.App,
+    dock:       fw.Dock_State,
+    model:      Project_Model,
+    cmds:       Command_Queue,
+    worker:     Analysis_Worker,
+    theme_kind: fw.Theme_Kind,
+    flat_style: bool,
+    show_hud:   bool,
 }
 
 alloc_counter: Alloc_Counter
@@ -256,7 +258,9 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	app := new(App_State)
 	defer free(app)
 	app.theme_kind = theme_kind
-	studio_init_sample_stream(&app.sample_stream)
+
+	model_init(&app.model)
+	defer model_shutdown(&app.model)
 
 	if !fw.app_init(&app.host, { width_px = f32(SHOT_W), height_px = f32(SHOT_H), title = "Shot", theme_kind = theme_kind }) {
 		fmt.eprintln("shot: app_init failed")
@@ -416,8 +420,9 @@ main :: proc() {
 
 	app := new(App_State)
 	defer free(app)
-	app.theme_kind = .Dark
-	studio_init_sample_stream(&app.sample_stream)
+
+	model_init(&app.model)
+	defer model_shutdown(&app.model)
 
 	if fw.app_init(
 		&app.host,
@@ -429,6 +434,10 @@ main :: proc() {
 		},
 	) {
 		defer fw.app_shutdown(&app.host)
+
+		worker_init(&app.worker, &app.host)
+		defer worker_shutdown(&app.worker)
+
 
 		fw.dock_init(
 			&app.dock,
@@ -448,14 +457,18 @@ main :: proc() {
 		defer {alloc_counter.in_frame = false}
 
 		for fw.app_step(&app.host) {
-			alloc_counter.alloc_frame_count = 0
-			app_handle_shortcuts(app)
-			if fw.os_should_quit(&app.host.os) do break
+            alloc_counter.alloc_frame_count = 0
+            if worker_pump(&app.worker, &app.model) {
+                fw.app_request_redraw(&app.host)
+            }
+            app_handle_shortcuts(app)
+            if fw.os_should_quit(&app.host.os) do break
 
-			if fw.app_begin_frame(&app.host) {
-				studio_build_scene(app)
-				fw.app_end_frame(&app.host)
-				studio_update_title(app)
+            if fw.app_begin_frame(&app.host) {
+                studio_build_scene(app)
+                fw.app_end_frame(&app.host)
+                studio_apply_commands(app)
+                studio_update_title(app)
 
 				if !first_frame_done {
 					first_frame_done = true
@@ -501,6 +514,17 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	if new_zoom != host.ui_zoom {
 		host.ui_zoom = new_zoom
 		fw.app_request_redraw(host)
+	}
+
+	if host.ui.text_edit.id == fw.UI_ID_NIL {
+        if fw.input_consume_key_press(&host.os.events, .Z, ctrl, true) {
+            cmd_push(&app.cmds, Cmd_Undo{})
+            fw.app_request_redraw(host)
+        } else if fw.input_consume_key_press(&host.os.events, .Y, ctrl, true) ||
+                  fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl, .Shift }, true) {
+            cmd_push(&app.cmds, Cmd_Redo{})
+            fw.app_request_redraw(host)
+        }
 	}
 
 	for i in 0 ..< min(app.dock.template_count, 9) {
