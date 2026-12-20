@@ -99,12 +99,14 @@
         pinned tab-strip actions, edge overflow ticks, `▾` overflow tab-list popover, `<`/`>` scroll
         buttons, auto-reveal active tab, `Dock_UI_Desc` (`tab_overflow`, `tab_close_mode`,
         `tab_style`, `splitter_style` pill/cursor/dots/inset, `Dock_UI_Flags`).
-  - [ ] Layer 3 (UI Core & Text): Study 2-pass flexbox + rect-cache signals ->
-        * Generic modal/overlay hit occlusion + clipped hit rects in `rect_cache` (drop `allow_bg`)
-        * Clay-style split X/Y multi-pass layout (fit/shrink X -> wrap text -> fit/shrink Y -> place)
-        * Text input polish (`Ctrl+Arrow` / `Ctrl+Shift+Arrow` word nav/select, `Ctrl+Backspace/Del`,
-          double/triple-click word/all selection)
-        * Evaluate `UI_Signal_Flags` (`bit_set`) when signals grow >15 + study `text.odin`/`packer.odin`.
+  - [x] Layer 3 (UI Core & Text):
+        * Generic 1-frame modal/overlay hit occlusion (`ui_overlay`) + clipped `hit_rect` in `rect_cache`
+        * Click-anywhere-to-focus dock panes (`input_peek_mouse_press_in_rect`)
+        * Clay-style 5-pass split X/Y layout (Fit X -> Grow/Shrink X -> Wrap -> Fit Y -> Grow/Shrink Y)
+        * Zero-alloc `UI_Text_Overflow` (`.Clip`, `.Wrap_Word`, `.Wrap_Char`, `.Ellipsis`, `.Ellipsis_Middle`)
+        * Text input polish (`Ctrl+Arrow`/`Ctrl+Shift+Arrow` word nav/select, `Ctrl+Backspace/Del`,
+          multi-click double/triple-click word/all selection) + `WM_SIZE`/`WM_DPICHANGED` redraw fix
+        * Study `text.odin`/`packer.odin` (Step 3D) -> fix mid-frame reset & cache-load guard.
   - [ ] Layer 4 (RHI, Shaders, OS & Bench): Study `prim.hlsl` + `rhi_d3d11.odin` ->
         * Refactor RHI globals into `RHI_State` (`using impl: _RHI_D3D11_State`)
         * Restore `--bench`, `--shot`, and GPU timestamps to verify release budgets & goldens
@@ -144,6 +146,11 @@
   - [ ] Rive-inspired motion & GPU vector UI:
         * Data-driven animation state machines + springs/easing curves (`Idle/Hover/Press/Active`)
         * ViewModel data binding + resolution-independent GPU vector icons/gauges/schematics.
+  - [ ] Plugins, Extensions & Cross-Language Bindings:
+        * Eskil Steenberg (Imagine/Betray) C-ABI DLL + versioned `Host_API` function-pointer table
+          (hot-reloadable native views, hardware/fieldbus drivers, C/C++/Rust/Zig/Odin extensions)
+        * Flat `framework.h` C ABI wrapper (`c_api.odin`) for Python/C#/Rust/C consumers
+        * Embedded scripting (Lua/Wren), WASM sandboxed 3rd-party plugins, and out-of-process IPC/RPC.
   - [ ] Custom low-noise tree/config format (Metadesk/KDL-like: comments, unquoted identifiers,
         `*` delta/override patches against defaults) for human-edited themes/workspaces/keymaps.
   - [ ] Alternative GPU text/UI experiments: Slug-like GPU Bezier text, tiled/binned 1-triangle
