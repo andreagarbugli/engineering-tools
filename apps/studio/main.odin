@@ -200,7 +200,7 @@ Alloc_Counter :: struct {
 App_State :: struct {
 	host:          fw.App,
 	dock:          fw.Dock_State,
-	sample_stream: TSN_Stream_Demo,
+	sample_stream: TSN_Stream,
 	theme_kind:    fw.Theme_Kind,
 	flat_style:    bool,
 	show_hud:      bool,

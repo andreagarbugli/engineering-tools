@@ -24,24 +24,7 @@ STUDIO_WORKSPACE_ORDER := [?]string{
     "Runs",
 }
 
-TSN_Shaper_Kind :: enum u8 {
-    Strict_Priority,
-    TAS_802_1Qbv,
-    CBS_802_1Qav,
-    ATS_802_1Qcr,
-}
-
-TSN_Stream_Demo :: struct {
-    name:            fw.Text_Buf(64) `ui:"Stream Name"`,
-    period_us:       u32             `ui:"Cycle Period,us,min=10,max=1000000"`,
-    max_frame_bytes: u32             `ui:"Max Frame,B,min=64,max=1522"`,
-    pcp:             u32             `ui:"Priority (PCP),min=0,max=7"`,
-    jitter_ms:       f32             `ui:"Max Jitter,ms,min=0.001,max=10.0"`,
-    shaper:          TSN_Shaper_Kind `ui:"Traffic Shaper"`,
-    enabled:         bool            `ui:"Schedule Enabled"`,
-}
-
-studio_init_sample_stream :: proc(stream: ^TSN_Stream_Demo) {
+studio_init_sample_stream :: proc(stream: ^TSN_Stream) {
     stream.name            = fw.text_buf_make(64, "PLC_Axis_01_Cyclic")
     stream.period_us       = 1000
     stream.max_frame_bytes = 256
@@ -62,7 +45,7 @@ studio_sync_theme :: proc(app: ^App_State) {
 // Dynamic field rule callback for the Inspector view (hybrid reflection + live constraints).
 @(private = "file")
 studio_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> fw.Kit_Field_Rule {
-    stream := cast(^TSN_Stream_Demo)user_data
+    stream := cast(^TSN_Stream)user_data
     rule: fw.Kit_Field_Rule
 
     // Live dynamic constraint: max jitter cannot exceed half the current cycle period.
