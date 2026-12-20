@@ -109,6 +109,10 @@ app_request_redraw :: proc(app: ^App) {
     app.os.needs_redraw = true
 }
 
+app_wake :: proc(app: ^App) {
+    os_wake(&app.os, app.window)
+}
+
 @(require_results)
 app_kit :: proc(app: ^App) -> UI_Kit {
     return kit_make(&app.ui, &app.theme)

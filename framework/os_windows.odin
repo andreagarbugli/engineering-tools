@@ -14,6 +14,7 @@ DPI_BASE                :: 96.0
 WM_EVENTS_PER_FRAME_MAX :: 256
 MWMO_INPUTAVAILABLE     :: 0x0004
 WHEEL_DELTA_NOTCH       :: 120.0
+WM_CUSTOM_APP_WAKE      :: w32.WM_APP + 1
 
 _OS_Native_Window :: struct {
     hwnd: w32.HWND,
@@ -340,6 +341,11 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_ERASEBKGND:
         result = 1
 
+    // Custom messages
+    case WM_CUSTOM_APP_WAKE:
+        os.needs_redraw = true
+        result = 0
+
     case:
         result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
     }
@@ -516,6 +522,15 @@ os_window_native_handle :: proc(os: ^OS_State, handle: OS_Window_Handle) -> OS_N
 os_wait_events :: proc(os: ^OS_State, timeout_ms: u32 = max(u32)) {
     _ = os
     MsgWaitForMultipleObjectsEx(0, nil, w32.DWORD(timeout_ms), w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+}
+
+os_wake :: proc(os: ^OS_State, handle: OS_Window_Handle){
+    if os_window_handle_is_valid(os, handle) {
+        win := &os.windows[handle.index]
+        if win.hwnd != nil {
+            w32.PostMessageW(win.hwnd, WM_CUSTOM_APP_WAKE, 0, 0)
+        }
+    }
 }
 
 os_pump_events :: proc(os: ^OS_State) {

@@ -115,10 +115,11 @@
   - [ ] Evaluate `UI_Signal_Flags` (`bit_set`) when widget signals grow beyond ~15 states.
 
   [P1 — CORE GENERIC WIDGETS & DOCUMENT ARCHITECTURE]
+  - [ ] Pure-data Project Document (`model`) + POD `App_Command` union + VCS-style flat-pool Commit
+        DAG (`Undo_Tree` with branching, coalescing, deterministic before/after POD deltas, `Ctrl+Z/Y`)
+        + `SPSC_Ring` + background worker with `app_wake` (`PostMessageW`) for heavy compute & I/O.
   - [ ] Virtualized Table (10k+ rows in O(visible rows), sticky headers, column resize/sort,
         row selection) + non-recursive flat Tree View (stressed in `streams` & `project` panes).
-  - [ ] Pure-data Project Document (`model`) + POD `App_Command` union + Undo/Redo (`Ctrl+Z/Y`)
-        + worker-thread snapshot/result queue with `PostMessage` wakeup for heavy compute & I/O.
   - [ ] Multi-line Text Area / Code Editor (line index, selection, scroll, syntax highlight spans).
 
   [P2 — HEAVY CANVAS VIEWS (M4)]
@@ -138,6 +139,18 @@
   - [ ] Verify `--shot` parity and `--bench` numbers across D3D11 and OpenGL.
 
   [POST-MVP / STUDY & EXPLORATIONS]
+  - [ ] Composable CPU/GPU Heavy-Work Tiers (all plugging into UI via `SPSC_Ring` + `app_wake`):
+        * Multi-core `framework/jobs.odin` (fixed-pool work-stealing `Job_Pool` + `parallel_for` with
+          atomic counters, saturating cores for solvers & 1M-span pyramids without fiber complexity)
+        * Explicit state-machine Async I/O reactor (`IOCP` / `io_uring` / `nbio` on 1 I/O thread for
+          hundreds of concurrent NETCONF/OPC-UA/telemetry connections)
+        * GPU Compute (`Dispatch` / async compute) once `RHI_State` splits into `rhi` + `ui_renderer`.
+  - [ ] Multiplayer & Deterministic / Isochronous Companion Packages (built on top of pure `model`
+        + `App_Command` + `app_step` seam, never baked into core `framework/`):
+        * Collaborative editing: command replication (authoritative server or CRDT), presence overlays,
+          and widening entity IDs to `{ client_id, seq }`
+        * Isochronous / rollback simulation: fixed-step deterministic tick loop + `memcpy` POD state
+          snapshots + input-log replay.
   - [ ] Autonomic / API-driven & Intelligent UI (OpenAI Intelligent UI pattern):
         * Local test/agent control seam (`query_state`, `dispatch_command`, `inspect_ui_tree`, `--shot`)
         * Constrained declarative UI DSL streamed by AI -> compiled to native `framework/` widgets with
