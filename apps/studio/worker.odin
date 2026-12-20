@@ -165,11 +165,11 @@ worker_run_checks :: proc(snaps: []Stream_Timing_Snap, generation: u64) -> Analy
         if s.jitter_ms > half_period_ms {
             rep.fail_count += 1
             worker_add_diag(&rep, .Error, s.id, "%s: jitter %.3fms > %.3fms half-period",
-                fw.text_buf_string(&s.name), s.jitter_ms, half_period_ms)
+                fw.text_buf_str(&s.name), s.jitter_ms, half_period_ms)
         } else if s.shaper == .Strict_Priority && s.pcp >= 6 && s.jitter_ms < 0.05 {
             rep.warn_count += 1
             worker_add_diag(&rep, .Warn, s.id, "%s: tight jitter on Strict Priority (use TAS)",
-                fw.text_buf_string(&s.name))
+                fw.text_buf_str(&s.name))
         } else {
             rep.pass_count += 1
         }
