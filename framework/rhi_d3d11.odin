@@ -1,16 +1,20 @@
 package framework
 
+import "core:c"
 import "core:fmt"
 import "core:mem"
+import "core:strings"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
+import stbi "vendor:stb/image"
 
 // =================================================================================================
 // D3D11 Backend Implementation (nbio-style `_RHI_State` embedded in `RHI_State`)
 // =================================================================================================
 
-PRIM_VS_BYTECODE :: #load("../build/prim_vs.cso")
-PRIM_PS_BYTECODE :: #load("../build/prim_ps.cso")
+PRIM_VS_BYTECODE    :: #load("../build/prim_vs.cso")
+PRIM_PS_BYTECODE    :: #load("../build/prim_ps.cso")
+RHI_GPU_TIMER_SLOTS :: 3
 
 Frame_Constants :: struct {
     viewport_size_px: [2]f32,
@@ -18,6 +22,14 @@ Frame_Constants :: struct {
     _pad:             f32,
 }
 #assert(size_of(Frame_Constants) % 16 == 0)
+
+@(private = "file")
+RHI_D3D11_Timer_Slot :: struct {
+    disjoint:  ^d3d11.IQuery,
+    start:     ^d3d11.IQuery,
+    end:       ^d3d11.IQuery,
+    in_flight: bool,
+}
 
 _RHI_State :: struct {
     dxgi_factory:            ^dxgi.IFactory2,
@@ -38,10 +50,21 @@ _RHI_State :: struct {
     glyph_atlas_texture:     ^d3d11.ITexture2D,
     glyph_atlas_shader_view: ^d3d11.IShaderResourceView,
     glyph_sampler:           ^d3d11.ISamplerState,
+
+    // Ring of 3 GPU timestamp query sets (non-blocking readback in interactive mode; exact wait in --bench)
+    timer_slots:             [RHI_GPU_TIMER_SLOTS]RHI_D3D11_Timer_Slot,
+    timer_write_idx:         u32,
+    timer_last_submitted:    u32,
+
+    // Lazily created offscreen RGBA8 target for --shot and --bench (0 VRAM in interactive mode)
+    offscreen_tex:           ^d3d11.ITexture2D,
+    offscreen_rtv:           ^d3d11.IRenderTargetView,
+    offscreen_w_px:          i32,
+    offscreen_h_px:          i32,
 }
 
 // =================================================================================================
-// Targets & Swapchain Helpers
+// Targets & GPU Timestamp Helpers
 // =================================================================================================
 
 @(private = "file")
@@ -53,6 +76,98 @@ rhi_swapchain_create_rtv :: proc(rhi: ^RHI_State) {
 
     hr = rhi.device->CreateRenderTargetView(back_buffer, nil, &rhi.swapchain_rtv)
     assert(hr >= 0)
+}
+
+@(private = "file")
+rhi_ensure_offscreen :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
+    assert(width_px > 0 && height_px > 0)
+    if rhi.offscreen_tex != nil && rhi.offscreen_w_px == width_px && rhi.offscreen_h_px == height_px {
+        return
+    }
+    if rhi.offscreen_rtv != nil {
+        rhi.offscreen_rtv->Release()
+        rhi.offscreen_rtv = nil
+    }
+    if rhi.offscreen_tex != nil {
+        rhi.offscreen_tex->Release()
+        rhi.offscreen_tex = nil
+    }
+
+    tex_desc := d3d11.TEXTURE2D_DESC{
+        Width      = u32(width_px),
+        Height     = u32(height_px),
+        MipLevels  = 1,
+        ArraySize  = 1,
+        Format     = .R8G8B8A8_UNORM,
+        SampleDesc = { Count = 1 },
+        Usage      = .DEFAULT,
+        BindFlags  = { .RENDER_TARGET },
+    }
+    hr := rhi.device->CreateTexture2D(&tex_desc, nil, &rhi.offscreen_tex)
+    assert(hr >= 0)
+
+    hr = rhi.device->CreateRenderTargetView(rhi.offscreen_tex, nil, &rhi.offscreen_rtv)
+    assert(hr >= 0)
+
+    rhi.offscreen_w_px = width_px
+    rhi.offscreen_h_px = height_px
+}
+
+@(private = "file")
+rhi_try_read_timer_slot :: proc(rhi: ^RHI_State, slot: ^RHI_D3D11_Timer_Slot, flags: d3d11.ASYNC_GETDATA_FLAGS) -> (ms: f32, ready: bool, valid: bool) {
+    if !slot.in_flight || slot.disjoint == nil do return 0, false, false
+
+    flags_u32 := transmute(u32)flags
+    disjoint_data: d3d11.QUERY_DATA_TIMESTAMP_DISJOINT
+    if rhi.device_context->GetData(slot.disjoint, &disjoint_data, size_of(disjoint_data), flags_u32) != 0 {
+        return 0, false, false
+    }
+    t0, t1: u64
+    if rhi.device_context->GetData(slot.start, &t0, size_of(t0), flags_u32) != 0 {
+        return 0, false, false
+    }
+    if rhi.device_context->GetData(slot.end, &t1, size_of(t1), flags_u32) != 0 {
+        return 0, false, false
+    }
+
+    slot.in_flight = false
+    if disjoint_data.Disjoint != false || disjoint_data.Frequency == 0 || t1 < t0 {
+        return 0, true, false
+    }
+    elapsed_ms := f32(f64(t1 - t0) * 1000.0 / f64(disjoint_data.Frequency))
+    return elapsed_ms, true, true
+}
+
+@(private = "file")
+rhi_poll_timers :: proc(rhi: ^RHI_State) {
+    for &slot in rhi.timer_slots {
+        ms, ready, valid := rhi_try_read_timer_slot(rhi, &slot, { .DONOTFLUSH })
+        if ready && valid {
+            rhi.gpu_last_ms = ms
+        }
+    }
+}
+
+// Blocking read of the most recently submitted frame's GPU timestamp (used by --bench).
+@(require_results)
+rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
+    assert(rhi != nil && rhi.device_context != nil)
+    slot := &rhi.timer_slots[rhi.timer_last_submitted]
+    if !slot.in_flight do return rhi.gpu_last_ms, false
+
+    rhi.device_context->Flush()
+    MAX_SPINS :: 1_000_000
+    for _ in 0 ..< MAX_SPINS {
+        elapsed_ms, ready, valid := rhi_try_read_timer_slot(rhi, slot, {})
+        if ready {
+            if valid {
+                rhi.gpu_last_ms = elapsed_ms
+            }
+            return elapsed_ms, valid
+        }
+    }
+    slot.in_flight = false
+    return 0, false
 }
 
 // =================================================================================================
@@ -124,7 +239,6 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     rhi.dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
     rhi_swapchain_create_rtv(rhi)
 
-    // Create primitive shaders from offline-compiled DXBC bytecode (#load)
     hr = rhi.device->CreateVertexShader(
         raw_data(PRIM_VS_BYTECODE), len(PRIM_VS_BYTECODE),
         nil, &rhi.prim_vertex_shader,
@@ -217,11 +331,29 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     hr = rhi.device->CreateSamplerState(&sampler_desc, &rhi.glyph_sampler)
     assert(hr >= 0)
 
+    disjoint_desc  := d3d11.QUERY_DESC{ Query = .TIMESTAMP_DISJOINT }
+    timestamp_desc := d3d11.QUERY_DESC{ Query = .TIMESTAMP }
+    for &slot in rhi.timer_slots {
+        hr = rhi.device->CreateQuery(&disjoint_desc, &slot.disjoint)
+        assert(hr >= 0)
+        hr = rhi.device->CreateQuery(&timestamp_desc, &slot.start)
+        assert(hr >= 0)
+        hr = rhi.device->CreateQuery(&timestamp_desc, &slot.end)
+        assert(hr >= 0)
+    }
+
     return true
 }
 
 rhi_shutdown :: proc(rhi: ^RHI_State) {
     assert(rhi != nil)
+    for &slot in rhi.timer_slots {
+        if slot.end != nil      do slot.end->Release()
+        if slot.start != nil    do slot.start->Release()
+        if slot.disjoint != nil do slot.disjoint->Release()
+    }
+    if rhi.offscreen_rtv != nil           do rhi.offscreen_rtv->Release()
+    if rhi.offscreen_tex != nil           do rhi.offscreen_tex->Release()
     if rhi.glyph_sampler != nil           do rhi.glyph_sampler->Release()
     if rhi.glyph_atlas_shader_view != nil do rhi.glyph_atlas_shader_view->Release()
     if rhi.glyph_atlas_texture != nil     do rhi.glyph_atlas_texture->Release()
@@ -291,11 +423,25 @@ rhi_glyph_atlas_upload_rect :: proc(
     rhi.device_context->UpdateSubresource(rhi.glyph_atlas_texture, 0, &box, pixels, row_pitch_bytes, 0)
 }
 
-rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
-    assert(rhi != nil && rhi.device_context != nil)
-    rtv := rhi.swapchain_rtv
-    assert(rtv != nil)
+@(private = "file")
+rhi_render_to_rtv :: proc(
+    rhi:       ^RHI_State,
+    rtv:       ^d3d11.IRenderTargetView,
+    prims:     []Primitive_Instance,
+    width_px:  i32,
+    height_px: i32,
+) {
+    assert(rhi != nil && rhi.device_context != nil && rtv != nil)
     assert(width_px > 0 && height_px > 0)
+
+    rhi_poll_timers(rhi)
+    slot_idx := rhi.timer_write_idx
+    slot     := &rhi.timer_slots[slot_idx]
+    use_timer := !slot.in_flight && slot.disjoint != nil
+    if use_timer {
+        rhi.device_context->Begin(slot.disjoint)
+        rhi.device_context->End(slot.start)
+    }
 
     rtv_target := rtv
     rhi.device_context->OMSetRenderTargets(1, &rtv_target, nil)
@@ -355,6 +501,64 @@ rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px,
         rhi.frame_draw_count     = 1
         rhi.frame_instance_count = u32(len(prims))
     }
+
+    if use_timer {
+        rhi.device_context->End(slot.end)
+        rhi.device_context->End(slot.disjoint)
+        slot.in_flight           = true
+        rhi.timer_last_submitted = slot_idx
+        rhi.timer_write_idx      = (slot_idx + 1) % RHI_GPU_TIMER_SLOTS
+    }
+}
+
+rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
+    rhi_render_to_rtv(rhi, rhi.swapchain_rtv, prims, width_px, height_px)
+}
+
+// Renders into a lazily-allocated offscreen RGBA8 target (reused across --bench frames, 0 per-frame allocs).
+rhi_submit_offscreen :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
+    rhi_ensure_offscreen(rhi, width_px, height_px)
+    rhi_render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
+}
+
+// Renders `prims` offscreen at exact `(width_px, height_px)` and writes an RGBA8 PNG to `out_path`.
+@(require_results)
+rhi_capture_png :: proc(
+    rhi:       ^RHI_State,
+    prims:     []Primitive_Instance,
+    width_px:  i32,
+    height_px: i32,
+    out_path:  string,
+) -> bool {
+    rhi_submit_offscreen(rhi, prims, width_px, height_px)
+
+    staging_desc := d3d11.TEXTURE2D_DESC{
+        Width          = u32(width_px),
+        Height         = u32(height_px),
+        MipLevels      = 1,
+        ArraySize      = 1,
+        Format         = .R8G8B8A8_UNORM,
+        SampleDesc     = { Count = 1 },
+        Usage          = .STAGING,
+        CPUAccessFlags = { .READ },
+    }
+    staging: ^d3d11.ITexture2D
+    if rhi.device->CreateTexture2D(&staging_desc, nil, &staging) < 0 || staging == nil {
+        return false
+    }
+    defer staging->Release()
+
+    rhi.device_context->CopyResource(staging, rhi.offscreen_tex)
+
+    mapped: d3d11.MAPPED_SUBRESOURCE
+    if rhi.device_context->Map(staging, 0, .READ, {}, &mapped) < 0 {
+        return false
+    }
+    defer rhi.device_context->Unmap(staging, 0)
+
+    cpath := strings.clone_to_cstring(out_path, context.temp_allocator)
+    ok := stbi.write_png(cpath, c.int(width_px), c.int(height_px), 4, mapped.pData, c.ptrdiff_t(mapped.RowPitch))
+    return ok != 0
 }
 
 rhi_present :: proc(rhi: ^RHI_State, sync_interval: u32) {

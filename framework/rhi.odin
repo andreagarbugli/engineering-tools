@@ -12,6 +12,7 @@ RHI_State :: struct {
     primitives_capacity:  u32,
     frame_draw_count:     u32,
     frame_instance_count: u32,
+    gpu_last_ms:          f32,
     using impl:           _RHI_State,
 }
 
@@ -29,4 +30,10 @@ rhi_set_text_gamma :: proc(rhi: ^RHI_State, gamma: f32) {
 rhi_frame_stats :: proc(rhi: ^RHI_State) -> (draw_count, instance_count: u32) {
     assert(rhi != nil)
     return rhi.frame_draw_count, rhi.frame_instance_count
+}
+
+@(require_results)
+rhi_gpu_last_ms :: proc(rhi: ^RHI_State) -> f32 {
+    assert(rhi != nil)
+    return rhi.gpu_last_ms
 }

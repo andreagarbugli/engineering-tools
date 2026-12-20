@@ -158,7 +158,8 @@ studio_build_scene :: proc(app: ^App_State) {
     // 4. Optional floating performance HUD (toggled with F3)
     if app.show_hud {
         draws, instances := fw.rhi_frame_stats(&app.host.rhi)
-        hud_w := 340.0 * scale
+        gpu_ms           := fw.rhi_gpu_last_ms(&app.host.rhi)
+        hud_w := 410.0 * scale
         hud_h := 28.0 * scale
         hud_rect := fw.UI_Rect{
             x_px      = ui.viewport_size_px.x - hud_w - 12.0 * scale,
@@ -178,8 +179,9 @@ studio_build_scene :: proc(app: ^App_State) {
         if fw.ui_overlay(ui, { id = "perf_hud", floating_rect = hud_rect, pad_px = { 10, 6 }, style = hud_style }) {
             fw.kit_mono_f(
                 k,
-                "cpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",
+                "cpu %.2fms · gpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",
                 time.duration_milliseconds(app.host.cpu_last_duration),
+                gpu_ms,
                 draws, instances,
                 app.host.ui_zoom * 100.0, alloc_counter.alloc_frame_count,
                 tone = .Primary,

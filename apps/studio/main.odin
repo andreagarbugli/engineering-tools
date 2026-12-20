@@ -91,29 +91,28 @@
             200-random-moves `@(test)` invariant fuzzer).
   - [x] Clean separation: `framework/` reusable package + `apps/studio/` + `apps/minimal/`.
 
-  [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (current pause)]
+  [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (COMPLETE!)]
   - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `UI_State` (~13 KB App),
         automatic UI redraw tracking, `UI_ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
         `kit_*_f` formatting helpers (with explicit allocator), `kit_row/col/card/well`, `size_*`.
-  - [x] Layer 2 (Docking & Overlays): Axis-agnostic `.Scroll_X`/`.Scroll_Y`, `ui_scroll_row`,
-        pinned tab-strip actions, edge overflow ticks, `▾` overflow tab-list popover, `<`/`>` scroll
-        buttons, auto-reveal active tab, `Dock_UI_Desc` (`tab_overflow`, `tab_close_mode`,
-        `tab_style`, `splitter_style` pill/cursor/dots/inset, `Dock_UI_Flags`).
-  - [x] Layer 3 (UI Core & Text):
-        * Generic 1-frame modal/overlay hit occlusion (`ui_overlay`) + clipped `hit_rect` in `rect_cache`
-        * Click-anywhere-to-focus dock panes (`input_peek_mouse_press_in_rect`)
-        * Clay-style 5-pass split X/Y layout (Fit X -> Grow/Shrink X -> Wrap -> Fit Y -> Grow/Shrink Y)
-        * Zero-alloc `UI_Text_Overflow` (`.Clip`, `.Wrap_Word`, `.Wrap_Char`, `.Ellipsis`, `.Ellipsis_Middle`)
-        * Text input polish (`Ctrl+Arrow`/`Ctrl+Shift+Arrow` word nav/select, `Ctrl+Backspace/Del`,
-          multi-click double/triple-click word/all selection) + `WM_SIZE`/`WM_DPICHANGED` redraw fix
-        * Study `text.odin`/`packer.odin` (Step 3D) -> fix mid-frame reset & cache-load guard.
-  - [ ] Layer 4 (RHI, Shaders, OS & Bench): Study `prim.hlsl` + `rhi_d3d11.odin` ->
-        * Refactor RHI globals into `RHI_State` (`using impl: _RHI_D3D11_State`)
-        * Restore `--bench`, `--shot`, and GPU timestamps to verify release budgets & goldens
-        * Widen `Key_Set` beyond `u128` when `Key_Code` > 128 keys
-        * Optional Win32 fiber message pump (`CreateFiber`/`SwitchToFiber`) for callback-free live resize
-        * Eskil Steenberg (Betray/Seduce) unified multi-pointer input (`Pointer_Id` table unifying
-          mouse + multi-touch + pen pressure/tilt via `WM_POINTER*`).
+  - [x] Layer 2 (Docking & Overlays): Axis-agnostic 2D `.Scroll_X`/`.Scroll_Y`, `WM_MOUSEHWHEEL`
+        touchpad scroll, automatic draggable 2D scrollbars, pinned tab-strip actions, edge overflow
+        ticks, `▾` overflow popover, `<`/`>` buttons, auto-reveal, `Dock_UI_Desc` & 4 splitter styles.
+  - [x] Layer 3 (UI Core & Text): 1-frame `ui_overlay` modal/overlay hit occlusion, clipped `hit_rect`,
+        click-anywhere pane focus, Clay-style 5-pass split X/Y layout + shrink, zero-alloc
+        `UI_Text_Overflow` (Clip/Wrap_Word/Wrap_Char/Ellipsis/Ellipsis_Middle), word nav/select/delete
+        + multi-click selection, `text.odin` cache-load & mid-frame reset hardening.
+  - [x] Layer 4 (RHI, Shaders & Bench): `RHI_State` (`rhi.odin` + `using impl: _RHI_State` in
+        `rhi_d3d11.odin`, zero RHI globals), explicit `prims: []Primitive_Instance` submission,
+        3-slot D3D11 GPU timestamp ring (live `gpu ms` in HUD/title), offscreen RGBA8 PNG capture
+        (`--shot <out.png> [dark|light]`), and `--bench [count]` GPU/CPU percentile harness.
+
+  [DEFERRED / ON-DEMAND PLATFORM POLISH]
+  - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.
+  - [ ] Optional Win32 fiber message pump (`CreateFiber`/`SwitchToFiber`) for callback-free live resize.
+  - [ ] Eskil Steenberg (Betray/Seduce) unified multi-pointer input (`Pointer_Id` table unifying
+        mouse + multi-touch + pen pressure/tilt via `WM_POINTER*`, paired with P2 canvas gestures).
+  - [ ] Evaluate `UI_Signal_Flags` (`bit_set`) when widget signals grow beyond ~15 states.
 
   [P1 — CORE GENERIC WIDGETS & DOCUMENT ARCHITECTURE]
   - [ ] Virtualized Table (10k+ rows in O(visible rows), sticky headers, column resize/sort,
@@ -167,6 +166,9 @@ package main
 
 import "core:fmt"
 import "core:mem"
+import "core:os"
+import "core:slice"
+import "core:strconv"
 import "core:time"
 
 import fw "../../framework"
@@ -231,14 +233,170 @@ counting_allocation_proc :: proc(
 }
 
 // =================================================================================================
-// Entry Point, Unified Shortcuts, & Frame Loop
+// CLI Modes (`--shot <out.png> [dark|light]`, `--bench [count]`) & Entry Point
 // =================================================================================================
+
+studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
+	SHOT_W :: i32(1280)
+	SHOT_H :: i32(720)
+
+	app := new(App_State)
+	defer free(app)
+	app.theme_kind = theme_kind
+	studio_init_sample_stream(&app.sample_stream)
+
+	if !fw.app_init(&app.host, { width_px = f32(SHOT_W), height_px = f32(SHOT_H), title = "Shot", theme_kind = theme_kind }) {
+		fmt.eprintln("shot: app_init failed")
+		return
+	}
+	defer fw.app_shutdown(&app.host)
+
+	fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+	defer fw.dock_shutdown(&app.dock)
+
+	// Run 2 settled frames so rect_cache and layout converge before capturing PNG.
+	for _ in 0 ..< 2 {
+		free_all(context.temp_allocator)
+		fw.text_begin_frame()
+		fw.prim_reset()
+		fw.ui_begin_frame(
+			&app.host.ui, &app.host.os, app.host.window, &app.host.input, &app.host.os.events,
+			SHOT_W, SHOT_H, 1.0, 1.0 / 60.0,
+		)
+		studio_build_scene(app)
+		_ = fw.ui_end_frame(&app.host.ui)
+	}
+
+	fw.rhi_set_clear_color(&app.host.rhi, app.host.theme.ground_f32)
+	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
+	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(), SHOT_W, SHOT_H, out_path)
+	if ok {
+		fmt.printfln("shot_ok path=%s size=%dx%d inst=%d", out_path, SHOT_W, SHOT_H, len(fw.prim_slice()))
+	} else {
+		fmt.eprintfln("shot_failed path=%s", out_path)
+	}
+}
+
+studio_run_bench :: proc(instance_count: int) {
+	BENCH_W       :: i32(2560)
+	BENCH_H       :: i32(1440)
+	WARMUP_FRAMES :: 20
+	TIMED_FRAMES  :: 60
+
+	count := clamp(instance_count, 1, 262_144)
+	cap_u32 := max(u32(count), 131_072)
+
+	app := new(fw.App)
+	defer free(app)
+	if !fw.app_init(app, { width_px = 640, height_px = 360, title = "Bench", prim_capacity = cap_u32 }) {
+		fmt.eprintln("bench: app_init failed")
+		return
+	}
+	defer fw.app_shutdown(app)
+
+	prims := make([]fw.Primitive_Instance, count)
+	defer delete(prims)
+
+	cols := max(int(BENCH_W) / 24, 1)
+	theme := fw.theme_make_dark()
+	fw.rhi_set_clear_color(&app.rhi, theme.ground_f32)
+	fw.rhi_set_text_gamma(&app.rhi, theme.text_gamma)
+
+	for i in 0 ..< count {
+		gx := f32((i % cols) * 24)
+		gy := f32(((i / cols) * 14) % int(BENCH_H - 16))
+		if i % 10 == 0 {
+			prims[i] = fw.Primitive_Instance{
+				pos_px     = { gx, gy + 6 },
+				size_px    = { gx + 20, gy + 6 },
+				radii_px   = { 2.0, 0, 0, 0 },
+				fill_color = theme.lime_line,
+				kind_flags = fw.PRIM_KIND_CAPSULE,
+			}
+		} else {
+			prims[i] = fw.Primitive_Instance{
+				pos_px       = { gx, gy },
+				size_px      = { 20, 10 },
+				radii_px     = fw.radii_all(3.0),
+				borders_px   = fw.borders_all(1.0) if (i % 4 == 0) else {},
+				fill_color   = theme.isle if (i % 2 == 0) else theme.face1,
+				border_color = theme.edge,
+				kind_flags   = fw.PRIM_KIND_RECT,
+			}
+		}
+	}
+
+	cpu_samples: [TIMED_FRAMES]f64
+	gpu_samples: [TIMED_FRAMES]f64
+	gpu_count := 0
+
+	alloc_counter.in_frame = true
+	defer { alloc_counter.in_frame = false }
+
+	total_allocs := 0
+	for frame in 0 ..< (WARMUP_FRAMES + TIMED_FRAMES) {
+		alloc_counter.alloc_frame_count = 0
+		t0 := time.tick_now()
+		fw.rhi_submit_offscreen(&app.rhi, prims, BENCH_W, BENCH_H)
+		t1 := time.tick_now()
+		gpu_ms, gpu_ok := fw.rhi_gpu_wait_last_ms(&app.rhi)
+
+		if frame >= WARMUP_FRAMES {
+			idx := frame - WARMUP_FRAMES
+			cpu_samples[idx] = time.duration_milliseconds(time.tick_diff(t0, t1))
+			if gpu_ok {
+				gpu_samples[gpu_count] = f64(gpu_ms)
+				gpu_count += 1
+			}
+			total_allocs += alloc_counter.alloc_frame_count
+		}
+	}
+
+	slice.sort(cpu_samples[:])
+	slice.sort(gpu_samples[:gpu_count])
+
+	pct :: proc(sorted: []f64, p: f64) -> f64 {
+		if len(sorted) == 0 do return 0
+		idx := clamp(int(f64(len(sorted) - 1) * p), 0, len(sorted) - 1)
+		return sorted[idx]
+	}
+
+	fmt.printfln(
+		"bench inst=%d res=%dx%d frames=%d | cpu p50=%.3fms p95=%.3fms p99=%.3fms | gpu p50=%.3fms p95=%.3fms p99=%.3fms (%d samples) | frame_allocs=%d",
+		count, BENCH_W, BENCH_H, TIMED_FRAMES,
+		pct(cpu_samples[:], 0.50), pct(cpu_samples[:], 0.95), pct(cpu_samples[:], 0.99),
+		pct(gpu_samples[:gpu_count], 0.50), pct(gpu_samples[:gpu_count], 0.95), pct(gpu_samples[:gpu_count], 0.99),
+		gpu_count, total_allocs,
+	)
+}
 
 main :: proc() {
 	alloc_counter.backing = context.allocator
 	context.allocator = mem.Allocator {
 		procedure = counting_allocation_proc,
 		data      = &alloc_counter,
+	}
+
+	// Optional headless CLI modes: `--shot <out.png> [dark|light]` or `--bench [count]`
+	if len(os.args) >= 2 {
+		if os.args[1] == "--shot" {
+			out_path := os.args[2] if len(os.args) >= 3 else "build/shot.png"
+			theme_kind := fw.Theme_Kind.Dark
+			if len(os.args) >= 4 && os.args[3] == "light" {
+				theme_kind = .Light
+			}
+			studio_run_shot(out_path, theme_kind)
+			return
+		} else if os.args[1] == "--bench" {
+			count := 100_000
+			if len(os.args) >= 3 {
+				if parsed, ok := strconv.parse_int(os.args[2]); ok && parsed > 0 {
+					count = parsed
+				}
+			}
+			studio_run_bench(count)
+			return
+		}
 	}
 
 	startup_start_tick := time.tick_now()
@@ -345,12 +503,14 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 studio_update_title :: proc(app: ^App_State) {
 	win := fw.os_window_get(&app.host.os, app.host.window)
 	draws, instances := fw.rhi_frame_stats(&app.host.rhi)
+	gpu_ms := fw.rhi_gpu_last_ms(&app.host.rhi)
 	title := fmt.tprintf(
-		"%dx%d @ %.0f%% | cpu %v | draws %v inst %v allocs %v",
+		"%dx%d @ %.0f%% | cpu %v | gpu %.2fms | draws %v inst %v allocs %v",
 		win.client_width_px,
 		win.client_height_px,
 		win.dpi_scale * 100,
 		app.host.cpu_last_duration,
+		gpu_ms,
 		draws,
 		instances,
 		alloc_counter.alloc_frame_count,
