@@ -197,6 +197,13 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 		host.os.should_quit = true
 		return
 	}
+	if fw.input_consume_key_press(&host.os.events, .F12) {
+		if host.ui.debug_flags == {} {
+			host.ui.debug_flags = {.Highlight_Overflow, .Highlight_Duplicate_Ids}
+		} else {
+			host.ui.debug_flags = {}
+		}
+	}
 
 	host.theme = build_preset_theme(state)
 	kit := fw.app_kit(host)
@@ -221,12 +228,12 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 					}
 				}
 			}
-			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_px = 18, cross_align = .Center}) {
+			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_px = 14, cross_align = .Center}) {
 				fw.kit_switch(kit, "Flat Surface Mode", &state.flat_mode)
 				fw.kit_label(kit, "Radius", .Dim)
-				_ = fw.kit_slider(kit, "rad_slider", &state.radius_px, f32(0.0), f32(12.0), "%.0fpx", fw.size_px(170))
+				_ = fw.kit_slider(kit, "rad_slider", &state.radius_px, f32(0.0), f32(12.0), "%.0fpx", fw.size_grow())
 				fw.kit_label(kit, "Shadow", .Dim)
-				_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_px, f32(0.0), f32(16.0), "%.0fpx", fw.size_px(170))
+				_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_px, f32(0.0), f32(16.0), "%.0fpx", fw.size_grow())
 			}
 		}
 
@@ -234,7 +241,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 		if fw.kit_row(kit, {id = "preview_split", width = fw.size_grow(), gap_px = 14}) {
 			if fw.kit_card(kit, {id = "controls_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 				fw.kit_heading(kit, "Live Controls Preview", 13.0)
-				if fw.kit_row(kit, {id = "btn_row", gap_px = 8, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "btn_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center}) {
 					if fw.kit_button_f(kit, "Primary (%d)", state.click_count, desc = {variant = .Primary}).clicked {
 						state.click_count += 1
 					}
@@ -247,13 +254,13 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 				fw.kit_label(kit, "Endpoint Name", .Secondary)
 				_ = fw.kit_text_field(kit, "ep_name", &state.sample_name)
 
-				if fw.kit_row(kit, {id = "port_row", width = fw.size_grow(), gap_px = 12, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "port_row", width = fw.size_grow(), gap_px = 10, cross_align = .Center}) {
 					fw.kit_label(kit, "TCP Port", .Secondary)
-					_ = fw.kit_u32_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", fw.size_px(130))
+					_ = fw.kit_u32_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", fw.size_grow())
 					fw.kit_switch(kit, "Active", &state.sample_enabled)
 				}
 
-				if fw.kit_well(kit, {id = "well_sample", width = fw.size_grow(), pad_px = {10, 8}, gap_px = 4}) {
+				if fw.kit_well(kit, {id = "well_sample", axis = .Col, width = fw.size_grow(), pad_px = {10, 8}, gap_px = 4}) {
 					fw.kit_mono_f(kit, "Active Theme: %s", THEME_PRESET_NAMES[state.preset], tone = .Accent)
 					fw.kit_mono_f(
 						kit,

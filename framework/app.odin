@@ -3,6 +3,9 @@ package framework
 import "core:mem"
 import "core:time"
 
+APP_DEFAULT_WIDTH_PX  :: f32(1280.0)
+APP_DEFAULT_HEIGHT_PX :: f32(720.0)
+
 App_Desc :: struct {
     width_px:      f32,
     height_px:     f32,
@@ -42,6 +45,20 @@ App :: struct {
 }
 
 @(private = "file")
+app_clipboard_get :: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool) {
+    app := cast(^App)user_data
+    if app == nil do return "", false
+    return os_clipboard_get(&app.os, app.window, allocator)
+}
+
+@(private = "file")
+app_clipboard_set :: proc(user_data: rawptr, text: string) -> bool {
+    app := cast(^App)user_data
+    if app == nil do return false
+    return os_clipboard_set(&app.os, app.window, text)
+}
+
+@(private = "file")
 app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
     app := cast(^App)user_data
     if app == nil || window != app.window || app.live_resize_proc == nil {
@@ -74,12 +91,17 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     defer if !ok do os_shutdown(&app.os)
 
     win, win_ok := os_window_create(&app.os, OS_Window_Desc{
-        width_px  = desc.width_px if desc.width_px > 0 else 1280,
-        height_px = desc.height_px if desc.height_px > 0 else 720,
+        width_px  = desc.width_px if desc.width_px > 0 else APP_DEFAULT_WIDTH_PX,
+        height_px = desc.height_px if desc.height_px > 0 else APP_DEFAULT_HEIGHT_PX,
         title     = desc.title if len(desc.title) > 0 else "App",
     })
     if !win_ok do return false
     app.window = win
+    app.ui.platform_io = UI_Platform_IO{
+        user_data     = app,
+        clipboard_get = app_clipboard_get,
+        clipboard_set = app_clipboard_set,
+    }
 
     prim_cap := desc.prim_capacity if desc.prim_capacity > 0 else u32(PRIM_COUNT_INTERACTIVE_MAX)
     prim_init(prim_cap)
@@ -180,7 +202,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
 
     effective_scale := win.dpi_scale * app.ui_zoom
     ui_begin_frame(
-        &app.ui, &app.os, app.window, &app.input, &app.os.events,
+        &app.ui, app.window, &app.input, &app.os.events,
         win.client_width_px, win.client_height_px, effective_scale, dt_s,
     )
 

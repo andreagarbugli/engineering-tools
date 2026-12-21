@@ -1,78 +1,108 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
+cd /d "%~dp0"
 
 if not exist build mkdir build
 
-set "MODE=%~1"
-if "%MODE%"=="" set "MODE=debug"
+rem RAD Debugger style: flatten every CLI arg into a flag variable (any order, combinable).
+rem Examples:
+rem   build.bat                       -> debug studio
+rem   build.bat release studio        -> release studio
+rem   build.bat demo_themes demo_data -> debug demo_themes + demo_data
+rem   build.bat release all           -> release all 6 apps
+rem   build.bat shaders studio        -> force shader recompile + debug studio
+rem   build.bat test                  -> run framework + studio unit tests
+for %%a in (%*) do set "%%a=1"
 
-set "APP=%~2"
-if "%APP%"=="" set "APP=studio"
+if not "%release%"=="1" set "debug=1"
+if "%release%"=="1"     set "debug=0"
 
-if /i "%APP%"=="studio" (
-    set "APP_DIR=apps\studio"
-    set "OUT_EXE=build\haze-studio.exe"
-) else if /i "%APP%"=="minimal" (
-    set "APP_DIR=apps\minimal"
-    set "OUT_EXE=build\minimal.exe"
-) else if /i "%APP%"=="demo_themes" (
-    set "APP_DIR=apps\demo_themes"
-    set "OUT_EXE=build\demo_themes.exe"
-) else if /i "%APP%"=="demo_widgets" (
-    set "APP_DIR=apps\demo_widgets"
-    set "OUT_EXE=build\demo_widgets.exe"
-) else if /i "%APP%"=="demo_docking" (
-    set "APP_DIR=apps\demo_docking"
-    set "OUT_EXE=build\demo_docking.exe"
-) else if /i "%APP%"=="demo_data" (
-    set "APP_DIR=apps\demo_data"
-    set "OUT_EXE=build\demo_data.exe"
-) else if /i "%APP%"=="all" (
-    call "%~f0" %MODE% studio       || exit /b 1
-    call "%~f0" %MODE% minimal      || exit /b 1
-    call "%~f0" %MODE% demo_themes  || exit /b 1
-    call "%~f0" %MODE% demo_widgets || exit /b 1
-    call "%~f0" %MODE% demo_docking || exit /b 1
-    call "%~f0" %MODE% demo_data    || exit /b 1
-    exit /b 0
-) else (
-    echo Usage: build.bat [debug^|release] [studio^|minimal^|demo_themes^|demo_widgets^|demo_docking^|demo_data^|all]
-    exit /b 1
+if "%all%"=="1" (
+    set "studio=1"
+    set "minimal=1"
+    set "demo_themes=1"
+    set "demo_widgets=1"
+    set "demo_docking=1"
+    set "demo_data=1"
 )
 
-rem Locate fxc.exe (PATH first, then latest installed Windows 10/11 SDK)
-set "FXC="
-where fxc >nul 2>&1
-if %ERRORLEVEL%==0 (
-    set "FXC=fxc"
-) else (
-    for /d %%D in ("C:\Program Files (x86)\Windows Kits\10\bin\10.*") do (
-        if exist "%%D\x64\fxc.exe" set "FXC=%%D\x64\fxc.exe"
+set "any_app=0"
+if "%studio%"=="1"       set "any_app=1"
+if "%minimal%"=="1"      set "any_app=1"
+if "%demo_themes%"=="1"  set "any_app=1"
+if "%demo_widgets%"=="1" set "any_app=1"
+if "%demo_docking%"=="1" set "any_app=1"
+if "%demo_data%"=="1"    set "any_app=1"
+if "%any_app%"=="0" if not "%test%"=="1" set "studio=1" & set "any_app=1"
+
+set "mode=debug"
+if "%release%"=="1" set "mode=release"
+
+rem --- 1. Incremental HLSL Shader Compile (once per invocation, skipped when up to date) ---
+if "%any_app%"=="1" (
+    set "need_shaders=0"
+    if "%shaders%"=="1"             set "need_shaders=1"
+    if not exist build\prim_vs.cso  set "need_shaders=1"
+    if not exist build\prim_ps.cso  set "need_shaders=1"
+    if not exist build\.shader_mode set "need_shaders=1"
+
+    if "!need_shaders!"=="0" (
+        set /p last_shader_mode=<build\.shader_mode
+        if /i not "!last_shader_mode!"=="!mode!" set "need_shaders=1"
+    )
+    if "!need_shaders!"=="0" (
+        powershell -NoProfile -Command "if ((Get-Item 'framework\prim.hlsl').LastWriteTimeUtc -gt (Get-Item 'build\prim_vs.cso').LastWriteTimeUtc -or (Get-Item 'framework\prim.hlsl').LastWriteTimeUtc -gt (Get-Item 'build\prim_ps.cso').LastWriteTimeUtc) { exit 1 } else { exit 0 }"
+        if errorlevel 1 set "need_shaders=1"
+    )
+    if "!need_shaders!"=="1" (
+        set "fxc="
+        where fxc >nul 2>&1
+        if !errorlevel!==0 (
+            set "fxc=fxc"
+        ) else (
+            for /d %%D in ("C:\Program Files (x86)\Windows Kits\10\bin\10.*") do (
+                if exist "%%D\x64\fxc.exe" set "fxc=%%D\x64\fxc.exe"
+            )
+        )
+        if "!fxc!"=="" (
+            echo ERROR: fxc.exe not found in PATH or Windows 10 SDK.
+            exit /b 1
+        )
+        set "fxc_flags=/nologo /Zi /Od"
+        if "%release%"=="1" set "fxc_flags=/nologo /O3"
+        "!fxc!" !fxc_flags! /T vs_5_0 /E vs_main /Fo build\prim_vs.cso framework\prim.hlsl || exit /b 1
+        "!fxc!" !fxc_flags! /T ps_5_0 /E ps_main /Fo build\prim_ps.cso framework\prim.hlsl || exit /b 1
+        > build\.shader_mode echo !mode!
     )
 )
-if "%FXC%"=="" (
-    echo ERROR: fxc.exe not found in PATH or Windows 10 SDK.
-    exit /b 1
-)
 
-if /i "%MODE%"=="debug" (
-    set "FXC_FLAGS=/nologo /Zi /Od"
-) else if /i "%MODE%"=="release" (
-    set "FXC_FLAGS=/nologo /O3"
+rem --- 2. Odin Builds (Odin already parallelizes LLVM codegen across all cores per app) ---
+set "odin_flags=-vet -subsystem:windows"
+if "%release%"=="1" (
+    set "odin_flags=%odin_flags% -o:speed"
 ) else (
-    echo Usage: build.bat [debug^|release] [studio^|minimal]
-    exit /b 1
+    set "odin_flags=%odin_flags% -debug"
+)
+if "%timings%"=="1" set "odin_flags=%odin_flags% -show-timings"
+
+if "%studio%"=="1"       call :build_one apps\studio       build\haze-studio.exe  || exit /b 1
+if "%minimal%"=="1"      call :build_one apps\minimal      build\minimal.exe      || exit /b 1
+if "%demo_themes%"=="1"  call :build_one apps\demo_themes  build\demo_themes.exe  || exit /b 1
+if "%demo_widgets%"=="1" call :build_one apps\demo_widgets build\demo_widgets.exe || exit /b 1
+if "%demo_docking%"=="1" call :build_one apps\demo_docking build\demo_docking.exe || exit /b 1
+if "%demo_data%"=="1"    call :build_one apps\demo_data    build\demo_data.exe    || exit /b 1
+
+rem --- 3. Optional Unit Tests ---
+if "%test%"=="1" (
+    echo [test] framework
+    odin test framework || exit /b 1
+    echo [test] apps\studio
+    odin test apps\studio || exit /b 1
 )
 
-"%FXC%" %FXC_FLAGS% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso framework\prim.hlsl || exit /b 1
-"%FXC%" %FXC_FLAGS% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso framework\prim.hlsl || exit /b 1
+exit /b 0
 
-set "COMMON=-out:%OUT_EXE% -vet"
-
-if /i "%MODE%"=="debug" (
-    odin build %APP_DIR% %COMMON% -debug -subsystem:windows
-) else if /i "%MODE%"=="release" (
-    odin build %APP_DIR% %COMMON% -o:speed -subsystem:windows
-)
-
-exit /b %ERRORLEVEL%
+:build_one
+echo [build %mode%] %~1 -^> %~2
+odin build %~1 -out:%~2 %odin_flags%
+exit /b %errorlevel%

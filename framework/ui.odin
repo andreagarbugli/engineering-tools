@@ -4,12 +4,15 @@ import "base:runtime"
 import "core:math"
 import "core:mem"
 import "core:strings"
+import "core:testing"
 import "core:unicode/utf8"
 
 // =================================================================================================
 // Generic Immediate-Mode UI Core: Box Tree, UI_Box_Flags Combinators, Flexbox-Lite Layout, Signals
-// (Zero theme/design-system coupling — widgets & themes compose on top via UI_Box_Style.)
+// (Zero OS/theme coupling — platform clipboard & keymaps plug in via UI_Platform_IO / action hooks.)
 // =================================================================================================
+
+INDEX_NONE                       :: -1
 
 UI_BOX_CAPACITY_DEFAULT          :: 2048
 UI_CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2 for bitmask probing
@@ -19,6 +22,58 @@ UI_PARENT_STACK_CAPACITY         :: 32
 UI_OVERLAY_CAPACITY              :: 16
 UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buffer (0 heap allocs)
 UI_LAYER_COUNT                   :: 3    // 0 = normal UI, 1 = overlays/popups/modals, 2 = tooltips
+UI_WHEEL_SCROLL_STEP_PX          :: f32(36.0)
+
+// Opt-in runtime layout/ID diagnostic flags (zero cost when empty; headless-testable counters).
+UI_Debug_Flag :: enum u8 {
+    Highlight_Overflow,      // Outline non-floating boxes spilling outside unclipped non-scroll parents
+    Highlight_Duplicate_Ids, // Outline boxes sharing a UI_Id within the same frame
+}
+UI_Debug_Flags :: bit_set[UI_Debug_Flag; u8]
+
+// Dear-ImGui-style platform IO seam so UI_State has zero direct dependency on OS_State.
+UI_Platform_IO :: struct {
+    user_data:     rawptr,
+    clipboard_get: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool),
+    clipboard_set: proc(user_data: rawptr, text: string) -> bool,
+}
+
+// Semantic text-editing actions (shared by single-line inputs & multi-line code editors; rebindable).
+UI_Edit_Action :: enum u8 {
+    None,
+    Move_Left,
+    Move_Right,
+    Move_Up,
+    Move_Down,
+    Word_Left,
+    Word_Right,
+    Line_Home,
+    Line_End,
+    Doc_Home,
+    Doc_End,
+    Page_Up,
+    Page_Down,
+    Delete_Prev,
+    Delete_Next,
+    Delete_Word_Prev,
+    Delete_Word_Next,
+    Select_All,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    Confirm,
+    Cancel,
+    Indent,
+    Unindent,
+}
+
+UI_Edit_Action_Mapper_Proc :: #type proc(
+    user_data:       rawptr,
+    events:          ^OS_Event_Queue,
+    allow_multiline: bool,
+) -> (action: UI_Edit_Action, extend_selection: bool)
 
 #assert((UI_CACHE_CAPACITY_DEFAULT & (UI_CACHE_CAPACITY_DEFAULT - 1)) == 0)
 #assert((UI_SCROLL_CACHE_CAPACITY_DEFAULT & (UI_SCROLL_CACHE_CAPACITY_DEFAULT - 1)) == 0)
@@ -154,7 +209,8 @@ UI_Box :: struct {
 
     axis:             UI_Axis,
     cross_align:      UI_Align,
-    layer:            u8,      // Z-order draw layer (0 = normal, 1 = overlay/modal, 2 = tooltip)
+    layer:            u8,             // Z-order draw layer (0 = normal, 1 = overlay/modal, 2 = tooltip)
+    debug_hits:       UI_Debug_Flags, // Diagnostic flags tripped this frame (fits in struct padding)
     size:             [2]UI_Size,
     min_size_px:      [2]f32, // Logical px
     pad_px:           [2]f32, // Logical { horiz, vert }
@@ -214,7 +270,9 @@ UI_Text_Edit_Result :: struct {
 }
 
 UI_State :: struct {
-    os:                   ^OS_State,
+    platform_io:          UI_Platform_IO,
+    edit_action_mapper:   UI_Edit_Action_Mapper_Proc, // nil -> ui_default_edit_action_mapper
+    edit_action_data:     rawptr,
     window:               OS_Window_Handle,
     input:                ^Input_State,
     events:               ^OS_Event_Queue,
@@ -224,6 +282,15 @@ UI_State :: struct {
     animating:            bool,
     needs_redraw:         bool,
     desired_cursor:       OS_Cursor,
+
+    // Opt-in visual + headless diagnostic state (zero overhead when debug_flags == {})
+    debug_flags:              UI_Debug_Flags,
+    debug_overflow_count:     int,
+    debug_duplicate_id_count: int,
+
+    // 1-frame Tab capture latch (lets active multi-line editors receive Tab instead of focus-stepping)
+    prev_capture_tab:     bool,
+    cur_capture_tab:      bool,
 
     hot_id:               UI_Id,
     frame_start_hot:      UI_Id,
@@ -415,17 +482,21 @@ ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
 }
 
 @(private = "file")
-ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, hit_rect: UI_Rect) {
-    if id == UI_ID_NIL do return
+ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, hit_rect: UI_Rect) -> (was_duplicate: bool) {
+    if id == UI_ID_NIL do return false
     cap  := len(ui.rect_cache)
     assert(cap > 0, "ui_init must be called before ui_begin_frame")
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
-        if !entry.occupied || entry.id == id {
+        if !entry.occupied {
             entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, occupied = true }
-            return
+            return false
+        }
+        if entry.id == id {
+            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, occupied = true }
+            return true
         }
         slot = (slot + 1) & mask
     }
@@ -508,7 +579,6 @@ ui_anim_rect :: proc(ui: ^UI_State, current: ^UI_Rect, target: UI_Rect, speed: f
 
 ui_begin_frame :: proc(
     ui:              ^UI_State,
-    os:              ^OS_State,
     window:          OS_Window_Handle,
     input:           ^Input_State,
     events:          ^OS_Event_Queue,
@@ -519,24 +589,25 @@ ui_begin_frame :: proc(
 ) {
     assert(ui != nil)
     assert(len(ui.boxes) > 0, "ui_init must be called before ui_begin_frame")
-    assert(os != nil)
     assert(input != nil)
     assert(events != nil)
 
-    ui.os                = os
-    ui.window            = window
-    ui.input             = input
-    ui.events            = events
-    ui.viewport_size_px  = { f32(viewport_width), f32(viewport_height) }
-    ui.dpi_scale         = dpi_scale
-    ui.dt_s              = clamp(dt_s, 0.001, 0.05)
-    ui.animating          = false
-    ui.needs_redraw       = false
-    ui.desired_cursor     = .Arrow
-    ui.frame_start_hot    = ui.hot_id
-    ui.frame_start_active = ui.active_id
-    ui.frame_start_focus  = ui.focus_id
-    ui.hot_id             = UI_ID_NIL
+    ui.window                   = window
+    ui.input                    = input
+    ui.events                   = events
+    ui.viewport_size_px         = { f32(viewport_width), f32(viewport_height) }
+    ui.dpi_scale                = dpi_scale
+    ui.dt_s                     = clamp(dt_s, 0.001, 0.05)
+    ui.animating                = false
+    ui.needs_redraw             = false
+    ui.desired_cursor           = .Arrow
+    ui.debug_overflow_count     = 0
+    ui.debug_duplicate_id_count = 0
+    ui.cur_capture_tab          = false
+    ui.frame_start_hot          = ui.hot_id
+    ui.frame_start_active       = ui.active_id
+    ui.frame_start_focus        = ui.focus_id
+    ui.hot_id                   = UI_ID_NIL
 
     ui.focus_step        = 0
     ui.focus_next_widget = false
@@ -548,10 +619,12 @@ ui_begin_frame :: proc(
     ui.cur_overlay_count = 0
     ui.cur_modal_active  = false
 
-    if input_consume_key_press(events, .Tab, { .Shift }) {
-        ui.focus_step = -1
-    } else if input_consume_key_press(events, .Tab) {
-        ui.focus_step = +1
+    if !ui.prev_capture_tab {
+        if input_consume_key_press(events, .Tab, { .Shift }) {
+            ui.focus_step = -1
+        } else if input_consume_key_press(events, .Tab) {
+            ui.focus_step = +1
+        }
     }
 
     // Seed root box (index 0) covering the full viewport.
@@ -608,6 +681,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
         ui.prev_overlays[i] = ui.cur_overlays[i]
     }
     ui.prev_modal_active = ui.cur_modal_active
+    ui.prev_capture_tab  = ui.cur_capture_tab
 
     return ui.needs_redraw ||
            ui.animating ||
@@ -684,10 +758,10 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc :
         if _, hit_rect, ok := ui_cache_get_entry(ui, id); ok && ui_pointer_allowed(ui) {
             if ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px) {
                 if ui.input.wheel_delta.x != 0 && has_scroll_x {
-                    entry.offset_px.x += ui.input.wheel_delta.x * 36.0 * ui.dpi_scale
+                    entry.offset_px.x += ui.input.wheel_delta.x * UI_WHEEL_SCROLL_STEP_PX * ui.dpi_scale
                 }
                 if ui.input.wheel_delta.y != 0 {
-                    step_y := ui.input.wheel_delta.y * 36.0 * ui.dpi_scale
+                    step_y := ui.input.wheel_delta.y * UI_WHEEL_SCROLL_STEP_PX * ui.dpi_scale
                     if has_scroll_x && has_scroll_y {
                         if .Shift in ui.input.modifiers {
                             entry.offset_px.x -= step_y
@@ -929,6 +1003,171 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
 }
 
 // =================================================================================================
+// Platform IO Helpers & Semantic Editing Keymap (Decoupled from Win32 / OS_State)
+// =================================================================================================
+
+@(require_results)
+ui_clipboard_get :: proc(ui: ^UI_State, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+    assert(ui != nil)
+    if ui.platform_io.clipboard_get == nil do return "", false
+    return ui.platform_io.clipboard_get(ui.platform_io.user_data, allocator)
+}
+
+ui_clipboard_set :: proc(ui: ^UI_State, text: string) -> bool {
+    assert(ui != nil)
+    if ui.platform_io.clipboard_set == nil do return false
+    return ui.platform_io.clipboard_set(ui.platform_io.user_data, text)
+}
+
+ui_capture_tab_next_frame :: proc(ui: ^UI_State) {
+    assert(ui != nil)
+    ui.cur_capture_tab = true
+}
+
+@(require_results)
+ui_primary_modifier :: proc() -> Key_Modifier {
+    when ODIN_OS == .Darwin {
+        return .Super
+    } else {
+        return .Ctrl
+    }
+}
+
+@(require_results)
+ui_default_edit_action_mapper :: proc(
+    _:               rawptr,
+    events:          ^OS_Event_Queue,
+    allow_multiline: bool,
+) -> (action: UI_Edit_Action, extend_selection: bool) {
+    if events == nil do return .None, false
+
+    primary       := Key_Modifier_Set{ ui_primary_modifier() }
+    shift         := Key_Modifier_Set{ .Shift }
+    primary_shift := primary | shift
+    mask          := u32(OS_EVENT_CAPACITY - 1)
+
+    // Single chronological FIFO pass: preserves exact keystroke ordering & avoids 35x queue rescans.
+    for event_idx := events.head; event_idx != events.tail; event_idx += 1 {
+        event := &events.items[event_idx & mask]
+        if event.consumed || event.kind != .Key || !event.is_down do continue
+
+        mods       := event.modifiers
+        matched    := UI_Edit_Action.None
+        extend_sel := false
+
+        #partial switch event.key {
+        case .Left:
+            if mods == primary             { matched = .Word_Left }
+            else if mods == primary_shift  { matched = .Word_Left; extend_sel = true }
+            else if mods == {}             { matched = .Move_Left }
+            else if mods == shift          { matched = .Move_Left; extend_sel = true }
+
+        case .Right:
+            if mods == primary             { matched = .Word_Right }
+            else if mods == primary_shift  { matched = .Word_Right; extend_sel = true }
+            else if mods == {}             { matched = .Move_Right }
+            else if mods == shift          { matched = .Move_Right; extend_sel = true }
+
+        case .Up:
+            if allow_multiline {
+                if mods == {}         { matched = .Move_Up }
+                else if mods == shift { matched = .Move_Up; extend_sel = true }
+            }
+
+        case .Down:
+            if allow_multiline {
+                if mods == {}         { matched = .Move_Down }
+                else if mods == shift { matched = .Move_Down; extend_sel = true }
+            }
+
+        case .Page_Up:
+            if allow_multiline {
+                if mods == {}         { matched = .Page_Up }
+                else if mods == shift { matched = .Page_Up; extend_sel = true }
+            }
+
+        case .Page_Down:
+            if allow_multiline {
+                if mods == {}         { matched = .Page_Down }
+                else if mods == shift { matched = .Page_Down; extend_sel = true }
+            }
+
+        case .Home:
+            if !event.is_repeat {
+                if allow_multiline && mods == primary            { matched = .Doc_Home }
+                else if allow_multiline && mods == primary_shift { matched = .Doc_Home; extend_sel = true }
+                else if mods == {}                               { matched = .Line_Home }
+                else if mods == shift                            { matched = .Line_Home; extend_sel = true }
+            }
+
+        case .End:
+            if !event.is_repeat {
+                if allow_multiline && mods == primary            { matched = .Doc_End }
+                else if allow_multiline && mods == primary_shift { matched = .Doc_End; extend_sel = true }
+                else if mods == {}                               { matched = .Line_End }
+                else if mods == shift                            { matched = .Line_End; extend_sel = true }
+            }
+
+        case .Tab:
+            if allow_multiline {
+                if mods == shift   { matched = .Unindent }
+                else if mods == {} { matched = .Indent }
+            }
+
+        case .A:
+            if !event.is_repeat && mods == primary { matched = .Select_All }
+        case .C:
+            if !event.is_repeat && mods == primary { matched = .Copy }
+        case .X:
+            if !event.is_repeat && mods == primary { matched = .Cut }
+        case .V:
+            if !event.is_repeat && mods == primary { matched = .Paste }
+
+        case .Z:
+            if allow_multiline {
+                if mods == primary_shift { matched = .Redo }
+                else if mods == primary  { matched = .Undo }
+            }
+        case .Y:
+            if allow_multiline && mods == primary { matched = .Redo }
+
+        case .Backspace:
+            if mods == primary                        { matched = .Delete_Word_Prev }
+            else if mods == {} || mods == shift       { matched = .Delete_Prev }
+
+        case .Delete:
+            if mods == primary { matched = .Delete_Word_Next }
+            else if mods == {} { matched = .Delete_Next }
+
+        case .Enter:
+            if mods == {} && (allow_multiline || !event.is_repeat) { matched = .Confirm }
+
+        case .Escape:
+            if mods == {} && !event.is_repeat { matched = .Cancel }
+        }
+
+        if matched != .None {
+            event.consumed = true
+            return matched, extend_sel
+        }
+    }
+
+    return .None, false
+}
+
+@(require_results)
+ui_consume_edit_action :: proc(
+    ui:              ^UI_State,
+    allow_multiline: bool = false,
+) -> (action: UI_Edit_Action, extend_selection: bool) {
+    assert(ui != nil)
+    if ui.edit_action_mapper != nil {
+        return ui.edit_action_mapper(ui.edit_action_data, ui.events, allow_multiline)
+    }
+    return ui_default_edit_action_mapper(nil, ui.events, allow_multiline)
+}
+
+// =================================================================================================
 // Single-Line UTF-8 Text Editing Engine (Zero Heap Allocs, Clipboard, Mouse Select, Scroll)
 // =================================================================================================
 
@@ -1124,163 +1363,140 @@ ui_text_edit_step :: proc(
         ed.cursor = ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
     }
 
-    // Navigation & selection keys (char + Ctrl word + Shift selection)
-    shift      := Key_Modifier_Set{ .Shift }
-    ctrl       := Key_Modifier_Set{ .Ctrl }
-    ctrl_shift := Key_Modifier_Set{ .Ctrl, .Shift }
+    // Semantic editing actions (decoupled from raw keybindings via ui_consume_edit_action)
+    for _ in 0 ..< OS_EVENT_CAPACITY {
+        action, extend_sel := ui_consume_edit_action(ui, allow_multiline = false)
+        if action == .None do break
 
-    if input_consume_key_press(ui.events, .Left, ctrl, true) {
-        ed.cursor = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
-        ed.mark   = ed.cursor
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Left, ctrl_shift, true) {
-        ed.cursor = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Left, {}, true) {
-        if ed.cursor != ed.mark {
-            ed.cursor = min(ed.cursor, ed.mark)
-        } else {
-            ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
-        }
-        ed.mark = ed.cursor
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Left, shift, true) {
-        ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
-        ui.needs_redraw = true
-    }
+        #partial switch action {
+        case .Word_Left:
+            ed.cursor = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
+            if !extend_sel do ed.mark = ed.cursor
+            ui.needs_redraw = true
 
-    if input_consume_key_press(ui.events, .Right, ctrl, true) {
-        ed.cursor = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
-        ed.mark   = ed.cursor
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Right, ctrl_shift, true) {
-        ed.cursor = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Right, {}, true) {
-        if ed.cursor != ed.mark {
-            ed.cursor = max(ed.cursor, ed.mark)
-        } else {
-            ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
-        }
-        ed.mark = ed.cursor
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Right, shift, true) {
-        ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
-        ui.needs_redraw = true
-    }
+        case .Move_Left:
+            if !extend_sel && ed.cursor != ed.mark {
+                ed.cursor = min(ed.cursor, ed.mark)
+            } else {
+                ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
+            }
+            if !extend_sel do ed.mark = ed.cursor
+            ui.needs_redraw = true
 
-    if input_consume_key_press(ui.events, .Home) {
-        ed.cursor = 0
-        ed.mark   = 0
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .Home, shift) {
-        ed.cursor = 0
-        ui.needs_redraw = true
-    }
+        case .Word_Right:
+            ed.cursor = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
+            if !extend_sel do ed.mark = ed.cursor
+            ui.needs_redraw = true
 
-    if input_consume_key_press(ui.events, .End) {
-        ed.cursor = ed.len
-        ed.mark   = ed.len
-        ui.needs_redraw = true
-    } else if input_consume_key_press(ui.events, .End, shift) {
-        ed.cursor = ed.len
-        ui.needs_redraw = true
-    }
+        case .Move_Right:
+            if !extend_sel && ed.cursor != ed.mark {
+                ed.cursor = max(ed.cursor, ed.mark)
+            } else {
+                ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
+            }
+            if !extend_sel do ed.mark = ed.cursor
+            ui.needs_redraw = true
 
-    // Select All / Copy / Cut / Paste
-    if input_consume_key_press(ui.events, .A, ctrl) {
-        ed.mark   = 0
-        ed.cursor = ed.len
-    }
-    if input_consume_key_press(ui.events, .C, ctrl) {
-        if ed.cursor != ed.mark {
-            a := min(ed.cursor, ed.mark)
-            b := max(ed.cursor, ed.mark)
-            _ = os_clipboard_set(ui.os, ui.window, string(ed.buf[a:b]))
-        }
-    }
-    if input_consume_key_press(ui.events, .X, ctrl) {
-        if ed.cursor != ed.mark {
-            a := min(ed.cursor, ed.mark)
-            b := max(ed.cursor, ed.mark)
-            _ = os_clipboard_set(ui.os, ui.window, string(ed.buf[a:b]))
-            if ui_text_edit_delete_selection(ed) do res.changed = true
-        }
-    }
-    if input_consume_key_press(ui.events, .V, ctrl) {
-        if clip, ok := os_clipboard_get(ui.os, ui.window, context.temp_allocator); ok && len(clip) > 0 {
-            // Strip CR/LF so single-line inputs stay single-line.
-            for r in clip {
-                if r == '\r' || r == '\n' do continue
-                enc_buf, enc_len := utf8.encode_rune(r)
-                if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
-                    res.changed = true
+        case .Line_Home:
+            ed.cursor = 0
+            if !extend_sel do ed.mark = 0
+            ui.needs_redraw = true
+
+        case .Line_End:
+            ed.cursor = ed.len
+            if !extend_sel do ed.mark = ed.len
+            ui.needs_redraw = true
+
+        case .Select_All:
+            ed.mark   = 0
+            ed.cursor = ed.len
+            ui.needs_redraw = true
+
+        case .Copy:
+            if ed.cursor != ed.mark {
+                sel_lo := min(ed.cursor, ed.mark)
+                sel_hi := max(ed.cursor, ed.mark)
+                _ = ui_clipboard_set(ui, string(ed.buf[sel_lo:sel_hi]))
+            }
+
+        case .Cut:
+            if ed.cursor != ed.mark {
+                sel_lo := min(ed.cursor, ed.mark)
+                sel_hi := max(ed.cursor, ed.mark)
+                _ = ui_clipboard_set(ui, string(ed.buf[sel_lo:sel_hi]))
+                if ui_text_edit_delete_selection(ed) do res.changed = true
+            }
+
+        case .Paste:
+            if clip, clip_ok := ui_clipboard_get(ui, context.temp_allocator); clip_ok && len(clip) > 0 {
+                // Strip CR/LF so single-line inputs stay single-line.
+                for ch in clip {
+                    if ch == '\r' || ch == '\n' do continue
+                    enc_buf, enc_len := utf8.encode_rune(ch)
+                    if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
+                        res.changed = true
+                    }
                 }
             }
-        }
-    }
 
-    // Deletion keys (char + Ctrl word delete)
-    if input_consume_key_press(ui.events, .Backspace, ctrl, true) {
-        if ui_text_edit_delete_selection(ed) {
-            res.changed = true
-        } else if ed.cursor > 0 {
-            ed.mark = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
-            if ui_text_edit_delete_selection(ed) do res.changed = true
-        }
-    } else if input_consume_key_press(ui.events, .Backspace, {}, true) ||
-              input_consume_key_press(ui.events, .Backspace, shift, true) {
-        if ui_text_edit_delete_selection(ed) {
-            res.changed = true
-        } else if ed.cursor > 0 {
-            prev := ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
-            ed.mark = prev
-            if ui_text_edit_delete_selection(ed) do res.changed = true
-        }
-    }
-    if input_consume_key_press(ui.events, .Delete, ctrl, true) {
-        if ui_text_edit_delete_selection(ed) {
-            res.changed = true
-        } else if ed.cursor < ed.len {
-            ed.mark = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
-            if ui_text_edit_delete_selection(ed) do res.changed = true
-        }
-    } else if input_consume_key_press(ui.events, .Delete, {}, true) {
-        if ui_text_edit_delete_selection(ed) {
-            res.changed = true
-        } else if ed.cursor < ed.len {
-            next := ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
-            ed.mark = next
-            if ui_text_edit_delete_selection(ed) do res.changed = true
+        case .Delete_Word_Prev:
+            if ui_text_edit_delete_selection(ed) {
+                res.changed = true
+            } else if ed.cursor > 0 {
+                ed.mark = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
+                if ui_text_edit_delete_selection(ed) do res.changed = true
+            }
+
+        case .Delete_Prev:
+            if ui_text_edit_delete_selection(ed) {
+                res.changed = true
+            } else if ed.cursor > 0 {
+                ed.mark = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
+                if ui_text_edit_delete_selection(ed) do res.changed = true
+            }
+
+        case .Delete_Word_Next:
+            if ui_text_edit_delete_selection(ed) {
+                res.changed = true
+            } else if ed.cursor < ed.len {
+                ed.mark = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
+                if ui_text_edit_delete_selection(ed) do res.changed = true
+            }
+
+        case .Delete_Next:
+            if ui_text_edit_delete_selection(ed) {
+                res.changed = true
+            } else if ed.cursor < ed.len {
+                ed.mark = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
+                if ui_text_edit_delete_selection(ed) do res.changed = true
+            }
+
+        case .Confirm:
+            res.committed = true
+            res.editing   = false
+            ui.focus_id   = UI_ID_NIL
+            ed.id         = UI_ID_NIL
+            ed.invalid    = false
+            return res
+
+        case .Cancel:
+            res.cancelled = true
+            res.editing   = false
+            ui.focus_id   = UI_ID_NIL
+            ed.id         = UI_ID_NIL
+            ed.invalid    = false
+            return res
         }
     }
 
     // Typed characters (`WM_CHAR`)
     for _ in 0 ..< OS_EVENT_CAPACITY {
-        r, ok := input_consume_text_char(ui.events, ui.window)
-        if !ok do break
-        enc_buf, enc_len := utf8.encode_rune(r)
+        ch, char_ok := input_consume_text_char(ui.events, ui.window)
+        if !char_ok do break
+        enc_buf, enc_len := utf8.encode_rune(ch)
         if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
             res.changed = true
         }
-    }
-
-    // Commit (`Enter`) or Cancel (`Escape`)
-    if input_consume_key_press(ui.events, .Enter) {
-        res.committed = true
-        res.editing   = false
-        ui.focus_id   = UI_ID_NIL
-        ed.id         = UI_ID_NIL
-        ed.invalid    = false
-        return res
-    }
-    if input_consume_key_press(ui.events, .Escape) {
-        res.cancelled = true
-        res.editing   = false
-        ui.focus_id   = UI_ID_NIL
-        ed.id         = UI_ID_NIL
-        ed.invalid    = false
-        return res
     }
 
     // Keep caret scrolled inside the visible padded box width
@@ -1628,10 +1844,36 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 
     // Pass 5 (Top-Down Y + Final Placement): Resolve Y Percent/Grow/Shrink, place rects, clip, & cache.
     mem.zero_slice(ui.rect_cache)
+    check_diag := ui.debug_flags != {}
     for box_idx := 0; box_idx < ui.box_count; box_idx += 1 {
         b        := &ui.boxes[box_idx]
         hit_rect := ui_rect_intersect_clip(b.rect, b.clip_px)
-        ui_cache_put(ui, b.id, b.rect, hit_rect)
+        was_dup  := ui_cache_put(ui, b.id, b.rect, hit_rect)
+        if was_dup {
+            ui.debug_duplicate_id_count += 1
+            if .Highlight_Duplicate_Ids in ui.debug_flags {
+                b.debug_hits += { .Highlight_Duplicate_Ids }
+            }
+        }
+
+        // Detect unclipped visual spill past a non-scrollable parent container (only when enabled).
+        if check_diag && box_idx > 0 && b.parent >= 0 && .Floating not_in b.flags {
+            parent_box := &ui.boxes[b.parent]
+            parent_rect := parent_box.rect
+            parent_clips := .Clip_Children in parent_box.flags
+            overflow_x := !parent_clips && .Scroll_X not_in parent_box.flags &&
+                (b.rect.x_px < parent_rect.x_px - 1.0 ||
+                 b.rect.x_px + b.rect.width_px > parent_rect.x_px + parent_rect.width_px + 1.0)
+            overflow_y := !parent_clips && .Scroll_Y not_in parent_box.flags &&
+                (b.rect.y_px < parent_rect.y_px - 1.0 ||
+                 b.rect.y_px + b.rect.height_px > parent_rect.y_px + parent_rect.height_px + 1.0)
+            if overflow_x || overflow_y {
+                ui.debug_overflow_count += 1
+                if .Highlight_Overflow in ui.debug_flags {
+                    b.debug_hits += { .Highlight_Overflow }
+                }
+            }
+        }
 
         if b.first_child < 0 do continue
 
@@ -1817,6 +2059,119 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 draw_text(pos, font_px, s.text_color, b.text, text_clip, s.font_id)
             }
         }
+
+        // Opt-in diagnostic outline overlay (magenta = container spill, amber = duplicate UI_Id).
+        if b.debug_hits != {} {
+            diag_color := rgba8(255, 32, 160, 235) if (.Highlight_Overflow in b.debug_hits) else rgba8(255, 196, 0, 235)
+            push_primitive(Primitive_Instance{
+                pos_px       = { r.x_px, r.y_px },
+                size_px      = { max(r.width_px, 2.0), max(r.height_px, 2.0) },
+                borders_px   = borders_all(max(2.0 * scale, 1.0)),
+                clip_px      = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
+                border_color = diag_color,
+                kind_flags   = PRIM_KIND_RECT,
+            })
+        }
         }
     }
+}
+
+// =================================================================================================
+// Headless Automated UI Tests (Zero OS Window, Zero GPU — Verifies Layout, Diagnostics, & Input IO)
+// =================================================================================================
+
+@(test)
+test_ui_layout_overflow_and_duplicate_id_detection :: proc(testing_ctx: ^testing.T) {
+    prim_init(128)
+    defer prim_shutdown()
+
+    ui_state: UI_State
+    ui_init(&ui_state)
+    defer ui_shutdown(&ui_state)
+    ui_state.debug_flags = { .Highlight_Overflow, .Highlight_Duplicate_Ids }
+
+    input_state: Input_State
+    event_queue: OS_Event_Queue
+
+    // Frame 1: Clean layout -> 0 overflows, 0 duplicate IDs
+    prim_reset()
+    ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
+    if ui_row(&ui_state, { id = "card_clean", width = size_px(200), height = size_px(40) }) {
+        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "item_a"), size = { size_px(80), size_px(20) } })
+        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "item_b"), size = { size_px(80), size_px(20) } })
+    }
+    _ = ui_end_frame(&ui_state)
+    testing.expect_value(testing_ctx, ui_state.debug_overflow_count, 0)
+    testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 0)
+
+    // Frame 2: Intentional fixed-width child spilling past non-scroll parent + duplicate ID
+    prim_reset()
+    ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
+    if ui_row(&ui_state, { id = "card_spill", width = size_px(100), height = size_px(40) }) {
+        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "dup_item"), size = { size_px(160), size_px(20) } })
+        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "dup_item"), size = { size_px(20), size_px(20) } })
+    }
+    _ = ui_end_frame(&ui_state)
+    testing.expect(testing_ctx, ui_state.debug_overflow_count >= 1, "expected unclipped spill to be detected")
+    testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 1)
+}
+
+@(test)
+test_ui_edit_action_and_clipboard_io_headless :: proc(testing_ctx: ^testing.T) {
+    Mock_Clipboard :: struct {
+        storage: [64]u8,
+        length:  int,
+    }
+    mock_clip_get :: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool) {
+        clip := cast(^Mock_Clipboard)user_data
+        if clip.length <= 0 do return "", false
+        return strings.clone(string(clip.storage[:clip.length]), allocator), true
+    }
+    mock_clip_set :: proc(user_data: rawptr, text: string) -> bool {
+        clip := cast(^Mock_Clipboard)user_data
+        copy_len := min(len(text), len(clip.storage))
+        copy(clip.storage[:copy_len], transmute([]u8)text[:copy_len])
+        clip.length = copy_len
+        return true
+    }
+
+    ui_state: UI_State
+    ui_init(&ui_state)
+    defer ui_shutdown(&ui_state)
+
+    clipboard: Mock_Clipboard
+    ui_state.platform_io = UI_Platform_IO{
+        user_data     = &clipboard,
+        clipboard_get = mock_clip_get,
+        clipboard_set = mock_clip_set,
+    }
+
+    input_state: Input_State
+    event_queue: OS_Event_Queue
+    primary_mod := Key_Modifier_Set{ ui_primary_modifier() }
+
+    // Queue synthetic Ctrl+A, Ctrl+C, Right, Ctrl+V without any OS window
+    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .A, modifiers = primary_mod })
+    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .C, modifiers = primary_mod })
+    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .Right })
+    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .V, modifiers = primary_mod })
+
+    ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
+    action_1, _ := ui_consume_edit_action(&ui_state)
+    action_2, _ := ui_consume_edit_action(&ui_state)
+    action_3, _ := ui_consume_edit_action(&ui_state)
+    action_4, _ := ui_consume_edit_action(&ui_state)
+    action_5, _ := ui_consume_edit_action(&ui_state)
+
+    testing.expect_value(testing_ctx, action_1, UI_Edit_Action.Select_All)
+    testing.expect_value(testing_ctx, action_2, UI_Edit_Action.Copy)
+    testing.expect_value(testing_ctx, action_3, UI_Edit_Action.Move_Right)
+    testing.expect_value(testing_ctx, action_4, UI_Edit_Action.Paste)
+    testing.expect_value(testing_ctx, action_5, UI_Edit_Action.None)
+
+    // Verify Platform IO clipboard round-trip
+    testing.expect(testing_ctx, ui_clipboard_set(&ui_state, "tsn_stream_01"))
+    pasted, paste_ok := ui_clipboard_get(&ui_state, context.temp_allocator)
+    testing.expect(testing_ctx, paste_ok)
+    testing.expect_value(testing_ctx, pasted, "tsn_stream_01")
 }

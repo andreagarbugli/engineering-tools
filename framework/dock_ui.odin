@@ -6,6 +6,12 @@ import "core:fmt"
 // Dock Workspace UI Chrome (Groups, Tabs, Splitters, Animated Drag-Drop, & Add-View Popover)
 // =================================================================================================
 
+DOCK_DRAG_THRESHOLD_PX          :: f32(6.0)
+DOCK_MIN_PANE_PX                :: f32(120.0)
+DOCK_PREVIEW_ANIM_SPEED         :: f32(26.0)
+DOCK_ADD_POPUP_COL_WIDTH_PX     :: f32(156.0)
+DOCK_OVERFLOW_POPUP_MAX_H_PX    :: f32(320.0)
+
 // Generic callback invoked by `kit_dock_group` to render any docked view's contents.
 // Returns `handled = true` if the view drew itself (`false` falls back to metadata placeholder).
 Dock_View_Draw_Proc :: #type proc(user_data: rawptr, k: UI_Kit, view_id: string, group_idx: i32) -> (handled: bool, changed: bool)
@@ -191,7 +197,7 @@ kit_dock_group :: proc(
                             changed            = true
                         }
                         if tab_sig.dragging && !dock.drag.active {
-                            threshold_px := 6.0 * k.ui.dpi_scale
+                            threshold_px := DOCK_DRAG_THRESHOLD_PX * k.ui.dpi_scale
                             dx           := tab_sig.drag_total_px.x
                             dy           := tab_sig.drag_total_px.y
                             if dx * dx + dy * dy >= threshold_px * threshold_px {
@@ -575,7 +581,7 @@ kit_dock_workspace :: proc(
     // 1. Splitter interaction BEFORE rendering groups so dragged panes track cursor with 0-frame lag.
     splitter_sigs: [DOCK_SPLITTER_MAX]UI_Signal
     splitter_moved := false
-    min_pane_px    := 120.0 * scale
+    min_pane_px    := DOCK_MIN_PANE_PX * scale
 
     if !dock.drag.active {
         for si in 0 ..< tree.splitter_count {
@@ -776,7 +782,7 @@ kit_dock_workspace :: proc(
                         dock.drag.preview_rect   = target.preview_rect
                         dock.drag.preview_inited = true
                     } else {
-                        _ = ui_anim_rect(ui, &dock.drag.preview_rect, target.preview_rect, 26.0)
+                        _ = ui_anim_rect(ui, &dock.drag.preview_rect, target.preview_rect, DOCK_PREVIEW_ANIM_SPEED)
                     }
                     _ = ui_anim_f32(ui, &dock.drag.preview_alpha, 1.0, 24.0, 0.01)
                 } else {
@@ -874,7 +880,7 @@ kit_dock_workspace :: proc(
         } else {
             COLS      :: 3
             rows      := (dock.view_count + COLS - 1) / COLS
-            col_w_px  := 156.0 * scale
+            col_w_px  := DOCK_ADD_POPUP_COL_WIDTH_PX * scale
             row_h_px  := 22.0 * scale
             pad_px    := 8.0 * scale
             header_px := 24.0 * scale
@@ -973,7 +979,7 @@ kit_dock_workspace :: proc(
             row_h_px  := 24.0 * scale
             pad_px    := 6.0 * scale
             pop_w_px  := 200.0 * scale
-            pop_h_px  := min(f32(g.tab_count) * row_h_px + pad_px * 2 + 20.0 * scale, 320.0 * scale)
+            pop_h_px  := min(f32(g.tab_count) * row_h_px + pad_px * 2 + 20.0 * scale, DOCK_OVERFLOW_POPUP_MAX_H_PX * scale)
 
             pop_x := clamp(dock.overflow_popup_anchor_px.x - pop_w_px, 8.0 * scale, max(ui.viewport_size_px.x - pop_w_px - 8.0 * scale, 8.0 * scale))
             pop_y := clamp(dock.overflow_popup_anchor_px.y + 4.0 * scale, 8.0 * scale, max(ui.viewport_size_px.y - pop_h_px - 8.0 * scale, 8.0 * scale))

@@ -310,7 +310,6 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 		fw.prim_reset()
 		fw.ui_begin_frame(
 			&app.host.ui,
-			&app.host.os,
 			app.host.window,
 			&app.host.input,
 			&app.host.os.events,

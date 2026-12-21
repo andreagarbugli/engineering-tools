@@ -158,6 +158,7 @@ kit_col :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> b
 kit_card :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
     d := desc
     if d.style == {} do d.style = style_island(k.theme)
+    d.flags += { .Clip_Children }
     return ui_push_container(k.ui, .Col, d, loc)
 }
 
@@ -165,6 +166,7 @@ kit_card :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> 
 kit_well :: proc(k: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
     d := desc
     if d.style == {} do d.style = style_well(k.theme)
+    d.flags += { .Clip_Children }
     return ui_push_container(k.ui, d.axis, d, loc)
 }
 
@@ -767,6 +769,8 @@ kit_f32_field :: proc(
 // Draggable Scrollbar Overlay
 // =================================================================================================
 
+UI_SCROLLBAR_MIN_THUMB_PX :: f32(20.0)
+
 // Draws sleek draggable 4 px vertical and/or horizontal scrollbar thumbs for any scrollable box.
 kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags = { .Scroll_Y }) {
     ui := k.ui
@@ -788,7 +792,7 @@ kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags =
 
     if show_y {
         track_h    := max(rect.height_px - pad * 2 - corner_gap, 1.0)
-        thumb_h    := clamp(track_h * (view.y / content.y), 20.0 * scale, track_h)
+        thumb_h    := clamp(track_h * (view.y / content.y), UI_SCROLLBAR_MIN_THUMB_PX * scale, track_h)
         max_scroll := max(content.y - view.y, 1.0)
         scroll_y   := offset.y
         thumb_y    := rect.y_px + pad + (track_h - thumb_h) * clamp(scroll_y / max_scroll, 0.0, 1.0)
@@ -816,7 +820,7 @@ kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags =
 
     if show_x {
         track_w    := max(rect.width_px - pad * 2 - corner_gap, 1.0)
-        thumb_w    := clamp(track_w * (view.x / content.x), 20.0 * scale, track_w)
+        thumb_w    := clamp(track_w * (view.x / content.x), UI_SCROLLBAR_MIN_THUMB_PX * scale, track_w)
         max_scroll := max(content.x - view.x, 1.0)
         scroll_x   := offset.x
         thumb_x    := rect.x_px + pad + (track_w - thumb_w) * clamp(scroll_x / max_scroll, 0.0, 1.0)
@@ -1174,9 +1178,9 @@ kit_slider :: proc(
                     changed = true
                 }
             }
-            os_set_cursor(ui.os, .Hand)
+            ui.desired_cursor = .Hand
         } else if track_sig.hovered {
-            os_set_cursor(ui.os, .Hand)
+            ui.desired_cursor = .Hand
         }
 
         norm := f32(clamp((f64(value^) - min_f) / (max_f - min_f), 0.0, 1.0))
@@ -1256,9 +1260,9 @@ kit_drag :: proc(
             value^  = new_val
             changed = true
         }
-        os_set_cursor(ui.os, .Resize_EW)
+        ui.desired_cursor = .Resize_EW
     } else if signal.hovered {
-        os_set_cursor(ui.os, .Resize_EW)
+        ui.desired_cursor = .Resize_EW
     }
 
     box_style := style_well(theme)

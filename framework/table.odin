@@ -8,7 +8,14 @@ import "core:testing"
 // Shared O(1) Virtualized List Clipper & Generic Virtualized Table (`kit_table`)
 // =================================================================================================
 
-TABLE_COLUMN_CAPACITY :: 16
+TABLE_COLUMN_CAPACITY          :: 16
+TABLE_DEFAULT_ROW_HEIGHT_PX    :: f32(24.0)
+TABLE_DEFAULT_HEADER_HEIGHT_PX :: f32(26.0)
+TABLE_DEFAULT_COL_WIDTH_PX     :: f32(100.0)
+TABLE_DEFAULT_COL_MIN_WIDTH_PX :: f32(40.0)
+TABLE_RESIZE_GRAB_WIDTH_PX     :: f32(6.0)
+TABLE_FALLBACK_VIEW_HEIGHT_PX  :: f32(600.0)
+TABLE_FALLBACK_PAGE_ROWS       :: 10
 
 Kit_List_Range :: struct {
 	first_row:      int,
@@ -53,7 +60,7 @@ kit_list_range :: proc(
 	scale := max(ui.dpi_scale, 0.25)
 	offset_px, _, view_px, has_scroll := ui_scroll_info(ui, scroll_id)
 	scroll_y_logical_px := (offset_px.y / scale) if has_scroll else 0.0
-	view_height_logical_px := (view_px.y / scale) if (has_scroll && view_px.y > 0) else 600.0
+	view_height_logical_px := (view_px.y / scale) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_VIEW_HEIGHT_PX
 
 	return kit_list_range_compute(
 		scroll_y_logical_px,
@@ -126,21 +133,21 @@ Kit_Table_State :: struct {
 kit_table_init :: proc(
 	state: ^Kit_Table_State,
 	columns: []Kit_Table_Column,
-	row_height_px: f32 = 24.0,
+	row_height_px: f32 = TABLE_DEFAULT_ROW_HEIGHT_PX,
 ) {
 	assert(state != nil && len(columns) <= TABLE_COLUMN_CAPACITY)
 	state^ = {}
 	state.column_count     = len(columns)
-	state.sort_column      = -1
+	state.sort_column      = INDEX_NONE
 	state.row_height_px    = row_height_px
-	state.header_height_px = 26.0
-	state.resizing_column  = -1
-	state.clicked_row      = -1
+	state.header_height_px = TABLE_DEFAULT_HEADER_HEIGHT_PX
+	state.resizing_column  = INDEX_NONE
+	state.clicked_row      = INDEX_NONE
 
 	for col_idx in 0 ..< len(columns) {
 		column := columns[col_idx]
-		if column.width_px <= 0     do column.width_px = 100.0
-		if column.min_width_px <= 0 do column.min_width_px = 40.0
+		if column.width_px <= 0     do column.width_px = TABLE_DEFAULT_COL_WIDTH_PX
+		if column.min_width_px <= 0 do column.min_width_px = TABLE_DEFAULT_COL_MIN_WIDTH_PX
 		state.columns[col_idx] = column
 	}
 }
@@ -200,17 +207,17 @@ kit_table :: proc(
 	state.active_flags    = desc.flags
 	state.active_row_h_px = row_h_px
 	state.sort_changed    = false
-	state.clicked_row     = -1
+	state.clicked_row     = INDEX_NONE
 
 	// Active column resize drag (0-lag mouse delta)
 	if state.resizing_column >= 0 {
 		if .Left not_in ui.input.mouse_down {
-			state.resizing_column = -1
+			state.resizing_column = INDEX_NONE
 		} else {
 			column := &state.columns[state.resizing_column]
 			delta_x_logical := (ui.input.mouse_pos_px.x - state.resize_start_x_px) / max(scale, 0.25)
 			column.width_px = max(state.resize_start_w_px + delta_x_logical, column.min_width_px)
-			os_set_cursor(ui.os, .Resize_EW)
+			ui.desired_cursor = .Resize_EW
 			ui_request_redraw(ui)
 		}
 	}
@@ -281,7 +288,7 @@ kit_table :: proc(
 					} else if state.sort_direction == .Asc {
 						state.sort_direction = .Desc
 					} else {
-						state.sort_column    = -1
+						state.sort_column    = INDEX_NONE
 						state.sort_direction = .None
 					}
 					state.sort_changed = true
@@ -324,7 +331,7 @@ kit_table :: proc(
 				// 6 px invisible drag handle on right edge of resizable column
 				if column.resizable {
 					if hdr_rect, has_rect := ui_last_rect(ui, hdr_id); has_rect && hdr_rect.width_px > 0 {
-						grab_width_px := 6.0 * scale
+						grab_width_px := TABLE_RESIZE_GRAB_WIDTH_PX * scale
 						grab_rect := UI_Rect{
 							x_px      = hdr_rect.x_px + hdr_rect.width_px - grab_width_px * 0.5,
 							y_px      = hdr_rect.y_px,
@@ -334,7 +341,7 @@ kit_table :: proc(
 						resize_id     := ui_id_from_string(ui, fmt.tprintf("__col_res_%d", col_idx))
 						resize_signal := ui_interact(ui, resize_id, {.Clickable, .Draggable})
 						if resize_signal.hovered || state.resizing_column == col_idx {
-							os_set_cursor(ui.os, .Resize_EW)
+							ui.desired_cursor = .Resize_EW
 						}
 						if resize_signal.pressed {
 							state.resizing_column   = col_idx
@@ -513,7 +520,7 @@ kit_table_navigate :: proc(
 
 	row_h_phys := max(state.active_row_h_px, 16.0) * max(ui.dpi_scale, 0.25)
 	offset_px, _, view_px, has_scroll := ui_scroll_info(ui, state.body_id)
-	page_rows := max(int(view_px.y / row_h_phys) - 1, 1) if (has_scroll && view_px.y > 0) else 10
+	page_rows := max(int(view_px.y / row_h_phys) - 1, 1) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_PAGE_ROWS
 
 	target := current_row
 	if target < 0 do target = 0

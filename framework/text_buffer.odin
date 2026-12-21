@@ -11,6 +11,7 @@ import "core:testing"
 // =================================================================================================
 
 TEXT_BUFFER_INITIAL_GAP_BYTES :: 4096
+TEXT_BUFFER_INITIAL_LINES_CAP :: 256
 
 Text_Buffer :: struct {
 	allocator:    mem.Allocator, // Document memory policy (heap, virtual.Arena, fixed mem.Arena, etc.)
@@ -41,7 +42,7 @@ text_buffer_init :: proc(
 	}
 	buf.gap_start   = len(initial)
 	buf.gap_end     = cap_bytes
-	buf.line_starts = make([]u32, 256, allocator)
+	buf.line_starts = make([]u32, TEXT_BUFFER_INITIAL_LINES_CAP, allocator)
 	buf.lines_dirty = true
 	buf.revision    = 1
 }
@@ -92,7 +93,7 @@ text_buffer_ensure_gap :: proc(buf: ^Text_Buffer, needed_bytes: int) {
 @(private = "file")
 text_buffer_push_line_start :: proc(buf: ^Text_Buffer, byte_offset: u32) {
 	if buf.line_count >= len(buf.line_starts) {
-		new_cap    := max(len(buf.line_starts) * 2, 256)
+		new_cap    := max(len(buf.line_starts) * 2, TEXT_BUFFER_INITIAL_LINES_CAP)
 		new_starts := make([]u32, new_cap, buf.allocator)
 		copy(new_starts[:buf.line_count], buf.line_starts[:buf.line_count])
 		delete(buf.line_starts, buf.allocator)
