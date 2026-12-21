@@ -1,12 +1,11 @@
 package framework
 
-import "core:c"
 import "core:fmt"
+import "core:image"
+import "core:image/png"
 import "core:mem"
-import "core:strings"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
-import stbi "vendor:stb/image"
 
 // =================================================================================================
 // D3D11 Backend Implementation (nbio-style `_RHI_State` embedded in `RHI_State`)
@@ -556,9 +555,26 @@ rhi_capture_png :: proc(
     }
     defer rhi.device_context->Unmap(staging, 0)
 
-    cpath := strings.clone_to_cstring(out_path, context.temp_allocator)
-    ok := stbi.write_png(cpath, c.int(width_px), c.int(height_px), 4, mapped.pData, c.ptrdiff_t(mapped.RowPitch))
-    return ok != 0
+    row_bytes   := int(width_px) * 4
+    total_bytes := row_bytes * int(height_px)
+    pixels      := make([dynamic]byte, total_bytes)
+    defer delete(pixels)
+
+    src_base := cast([^]u8)mapped.pData
+    for row_idx in 0 ..< int(height_px) {
+        src_row := src_base[row_idx * int(mapped.RowPitch):]
+        dst_row := pixels[row_idx * row_bytes : (row_idx + 1) * row_bytes]
+        copy(dst_row, src_row[:row_bytes])
+    }
+
+    img := image.Image{
+        width    = int(width_px),
+        height   = int(height_px),
+        channels = 4,
+        depth    = 8,
+        pixels   = pixels,
+    }
+    return png.save_to_file(out_path, &img) == nil
 }
 
 rhi_present :: proc(rhi: ^RHI_State, sync_interval: u32) {

@@ -1,10 +1,12 @@
 package framework
 
 import "base:runtime"
+import "core:hash"
 import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:testing"
+import "core:unicode"
 import "core:unicode/utf8"
 
 // =================================================================================================
@@ -74,6 +76,9 @@ UI_Edit_Action_Mapper_Proc :: #type proc(
     events:          ^OS_Event_Queue,
     allow_multiline: bool,
 ) -> (action: UI_Edit_Action, extend_selection: bool)
+
+// Tier-2 RAD-style custom draw hook invoked in exact Z-order after layout solve (0-frame lag).
+UI_Box_Custom_Draw_Proc :: #type proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 
 #assert((UI_CACHE_CAPACITY_DEFAULT & (UI_CACHE_CAPACITY_DEFAULT - 1)) == 0)
 #assert((UI_SCROLL_CACHE_CAPACITY_DEFAULT & (UI_SCROLL_CACHE_CAPACITY_DEFAULT - 1)) == 0)
@@ -220,6 +225,8 @@ UI_Box :: struct {
 
     style:            UI_Box_Style,
     text:             string,
+    custom_draw:      UI_Box_Custom_Draw_Proc,
+    custom_draw_data: rawptr,
 
     // Solved physical-pixel geometry (filled by 5-pass ui_layout_solve)
     text_size_px:     [2]f32,
@@ -386,19 +393,16 @@ ui_draw_flags_from_style :: proc(s: UI_Box_Style, has_text := false) -> UI_Box_F
     return flags
 }
 
+UI_HASH_SEED :: u64(0xcbf29ce484222325)
+
 @(require_results)
 ui_hash_combine :: proc(seed: u64, data: string) -> u64 {
-    hash := seed
-    for i in 0 ..< len(data) {
-        hash ~= u64(data[i])
-        hash *= 0x100000001b3
-    }
-    return hash
+    return hash.fnv64a(transmute([]u8)data, seed)
 }
 
 @(require_results)
 ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) -> UI_Id {
-    parent_seed: u64 = 0xcbf29ce484222325
+    parent_seed: u64 = UI_HASH_SEED
     if ui.parent_depth > 0 {
         parent_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
         if parent_id != UI_ID_NIL {
@@ -407,17 +411,17 @@ ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) 
     }
 
     // "Label###stable_id" hashes only "stable_id" so focus/active survive label text changes.
-    hash: u64
+    combined: u64
     if idx := strings.index(text, "###"); idx >= 0 {
-        hash = ui_hash_combine(parent_seed, text[idx + 3:])
+        combined = ui_hash_combine(parent_seed, text[idx + 3:])
     } else if len(text) > 0 {
-        hash = ui_hash_combine(parent_seed, text)
+        combined = ui_hash_combine(parent_seed, text)
     } else {
-        hash = ui_hash_combine(parent_seed, loc.file_path)
-        hash = (hash ~ u64(loc.line))   * 0x100000001b3
-        hash = (hash ~ u64(loc.column)) * 0x100000001b3
+        combined = ui_hash_combine(parent_seed, loc.file_path)
+        loc_pair := [2]i32{ loc.line, loc.column }
+        combined = hash.fnv64a(mem.any_to_bytes(loc_pair), combined)
     }
-    return UI_Id(hash != 0 ? hash : 1)
+    return UI_Id(combined != 0 ? combined : 1)
 }
 
 @(require_results)
@@ -1171,29 +1175,23 @@ ui_consume_edit_action :: proc(
 // Single-Line UTF-8 Text Editing Engine (Zero Heap Allocs, Clipboard, Mouse Select, Scroll)
 // =================================================================================================
 
-@(private = "file")
-ui_utf8_prev_boundary :: proc(s: string, pos: int) -> int {
-    i := clamp(pos, 0, len(s))
-    if i == 0 do return 0
-    i -= 1
-    for i > 0 && (s[i] & 0xC0) == 0x80 {
-        i -= 1
-    }
-    return i
+@(private)
+ui_utf8_prev_boundary :: proc(text: string, byte_pos: int) -> int {
+    clamped := clamp(byte_pos, 0, len(text))
+    if clamped == 0 do return 0
+    _, rune_size := utf8.decode_last_rune_in_string(text[:clamped])
+    return clamped - max(rune_size, 1)
 }
 
-@(private = "file")
-ui_utf8_next_boundary :: proc(s: string, pos: int) -> int {
-    i := clamp(pos, 0, len(s))
-    if i >= len(s) do return len(s)
-    i += 1
-    for i < len(s) && (s[i] & 0xC0) == 0x80 {
-        i += 1
-    }
-    return i
+@(private)
+ui_utf8_next_boundary :: proc(text: string, byte_pos: int) -> int {
+    clamped := clamp(byte_pos, 0, len(text))
+    if clamped >= len(text) do return len(text)
+    _, rune_size := utf8.decode_rune_in_string(text[clamped:])
+    return min(clamped + max(rune_size, 1), len(text))
 }
 
-@(private = "file")
+@(private)
 ui_text_edit_delete_selection :: proc(ed: ^UI_Text_Edit_State) -> bool {
     if ed.cursor == ed.mark do return false
     a := min(ed.cursor, ed.mark)
@@ -1208,7 +1206,7 @@ ui_text_edit_delete_selection :: proc(ed: ^UI_Text_Edit_State) -> bool {
     return true
 }
 
-@(private = "file")
+@(private)
 ui_text_edit_insert_bytes :: proc(ed: ^UI_Text_Edit_State, bytes: []u8) -> bool {
     if len(bytes) == 0 do return false
     _ = ui_text_edit_delete_selection(ed)
@@ -1225,61 +1223,68 @@ ui_text_edit_insert_bytes :: proc(ed: ^UI_Text_Edit_State, bytes: []u8) -> bool 
     return true
 }
 
-@(private = "file")
-ui_is_word_byte :: proc(c: u8) -> bool {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+@(private)
+ui_is_word_rune :: proc(ch: rune) -> bool {
+    return unicode.is_letter(ch) || unicode.is_number(ch) || ch == '_'
 }
 
-@(private = "file")
-ui_utf8_prev_word :: proc(s: string, pos: int) -> int {
-    i := clamp(pos, 0, len(s))
-    for i > 0 {
-        prev := ui_utf8_prev_boundary(s, i)
-        if ui_is_word_byte(s[prev]) do break
-        i = prev
+@(private)
+ui_utf8_prev_word :: proc(text: string, byte_pos: int) -> int {
+    cursor := clamp(byte_pos, 0, len(text))
+    for cursor > 0 {
+        ch, rune_size := utf8.decode_last_rune_in_string(text[:cursor])
+        if ui_is_word_rune(ch) do break
+        cursor -= max(rune_size, 1)
     }
-    for i > 0 {
-        prev := ui_utf8_prev_boundary(s, i)
-        if !ui_is_word_byte(s[prev]) do break
-        i = prev
+    for cursor > 0 {
+        ch, rune_size := utf8.decode_last_rune_in_string(text[:cursor])
+        if !ui_is_word_rune(ch) do break
+        cursor -= max(rune_size, 1)
     }
-    return i
+    return cursor
 }
 
-@(private = "file")
-ui_utf8_next_word :: proc(s: string, pos: int) -> int {
-    i := clamp(pos, 0, len(s))
-    for i < len(s) && ui_is_word_byte(s[i]) {
-        i = ui_utf8_next_boundary(s, i)
+@(private)
+ui_utf8_next_word :: proc(text: string, byte_pos: int) -> int {
+    cursor := clamp(byte_pos, 0, len(text))
+    for cursor < len(text) {
+        ch, rune_size := utf8.decode_rune_in_string(text[cursor:])
+        if !ui_is_word_rune(ch) do break
+        cursor = min(cursor + max(rune_size, 1), len(text))
     }
-    for i < len(s) && !ui_is_word_byte(s[i]) {
-        i = ui_utf8_next_boundary(s, i)
+    for cursor < len(text) {
+        ch, rune_size := utf8.decode_rune_in_string(text[cursor:])
+        if ui_is_word_rune(ch) do break
+        cursor = min(cursor + max(rune_size, 1), len(text))
     }
-    return i
+    return cursor
 }
 
-@(private = "file")
-ui_utf8_word_bounds_at :: proc(s: string, pos: int) -> (start, end: int) {
-    if len(s) == 0 do return 0, 0
-    i := clamp(pos, 0, len(s))
-    if i == len(s) do i = ui_utf8_prev_boundary(s, i)
+@(private)
+ui_utf8_word_bounds_at :: proc(text: string, byte_pos: int) -> (start, end: int) {
+    if len(text) == 0 do return 0, 0
+    cursor := clamp(byte_pos, 0, len(text))
+    if cursor == len(text) do cursor = ui_utf8_prev_boundary(text, cursor)
 
-    want_word := ui_is_word_byte(s[i])
-    start = i
+    pivot_rune, _ := utf8.decode_rune_in_string(text[cursor:])
+    want_word := ui_is_word_rune(pivot_rune)
+
+    start = cursor
     for start > 0 {
-        prev := ui_utf8_prev_boundary(s, start)
-        if ui_is_word_byte(s[prev]) != want_word do break
-        start = prev
+        ch, rune_size := utf8.decode_last_rune_in_string(text[:start])
+        if ui_is_word_rune(ch) != want_word do break
+        start -= max(rune_size, 1)
     }
-    end = i
-    for end < len(s) {
-        if ui_is_word_byte(s[end]) != want_word do break
-        end = ui_utf8_next_boundary(s, end)
+    end = cursor
+    for end < len(text) {
+        ch, rune_size := utf8.decode_rune_in_string(text[end:])
+        if ui_is_word_rune(ch) != want_word do break
+        end = min(end + max(rune_size, 1), len(text))
     }
     return start, end
 }
 
-@(private = "file")
+@(private)
 ui_text_byte_for_x :: proc(font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
     if len(text) == 0 || target_x_px <= 0 do return 0
     prev_x: f32 = 0
@@ -2004,6 +2009,10 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 inset_px         = (s.inset_px * scale) if draw_bg else 0,
                 kind_flags       = PRIM_KIND_RECT | s.kind_flags,
             })
+        }
+
+        if b.custom_draw != nil {
+            b.custom_draw(ui, b, b.custom_draw_data)
         }
 
         if .Draw_Text in b.flags && len(b.text) > 0 && s.font_size_px > 0 {
