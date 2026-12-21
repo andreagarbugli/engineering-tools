@@ -1488,13 +1488,14 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
 }
 
 Kit_Image_Desc :: struct {
-    width:        UI_Size,
-    height:       UI_Size,
-    uv_rect:      [4]f32,           // {0,0,0,0} -> full {0,0,1,1} (set sub-rect for sprite/icon atlases)
-    radii_px:     f32,              // Logical corner radius
-    border_px:    f32,              // Optional 1 px border
-    border_color: Color_Rgba8_Packed,
-    tint:         Color_Rgba8_Packed, // 0 -> opaque white (untinted)
+    width:         UI_Size,
+    height:        UI_Size,
+    uv_rect:       [4]f32,           // {0,0,0,0} -> full {0,0,1,1} (set sub-rect for sprite/icon atlases)
+    radii_px:      f32,              // Logical corner radius
+    border_px:     f32,              // Optional 1 px border
+    border_color:  Color_Rgba8_Packed,
+    tint:          Color_Rgba8_Packed, // 0 -> opaque white (untinted)
+    force_nearest: bool,               // Override texture filter to crisp pixel-grid nearest sampling
 }
 
 @(private = "file")
@@ -1549,7 +1550,7 @@ kit_image :: proc(
     ctx := new(Kit_Image_Draw_Ctx, context.temp_allocator)
     ctx^ = Kit_Image_Draw_Ctx{
         tex_slot     = tex_slot,
-        nearest      = filter == .Nearest,
+        nearest      = desc.force_nearest || filter == .Nearest,
         uv_rect      = uv,
         radii_px     = desc.radii_px,
         border_px    = desc.border_px,

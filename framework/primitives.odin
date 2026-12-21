@@ -16,8 +16,9 @@ Primitive_Kind :: enum u8 {
 }
 
 Primitive_Flag :: enum u8 {
-    Hatch   = 0, // bit 0 of flags -> bit 8 of HLSL kind_flags
-    Nearest = 1, // bit 1 of flags -> bit 9 of HLSL kind_flags
+    Hatch   = 0, // bit 0 of flags -> bit 8  of HLSL kind_flags
+    Nearest = 1, // bit 1 of flags -> bit 9  of HLSL kind_flags
+    Glass   = 2, // bit 2 of flags -> bit 10 of HLSL kind_flags (frosted blur + liquid edge refraction)
 }
 Primitive_Flags :: bit_set[Primitive_Flag; u8]
 

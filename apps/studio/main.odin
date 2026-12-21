@@ -397,7 +397,7 @@ studio_run_bench :: proc(instance_count: int) {
 				size_px    = {gx + 20, gy + 6},
 				radii_px   = {2.0, 0, 0, 0},
 				fill_color = theme.lime_line,
-				kind_flags = fw.PRIM_KIND_CAPSULE,
+				kind       = .Capsule,
 			}
 		} else {
 			prims[i] = fw.Primitive_Instance {
@@ -407,7 +407,7 @@ studio_run_bench :: proc(instance_count: int) {
 				borders_px   = fw.borders_all(1.0) if (i % 4 == 0) else {},
 				fill_color   = theme.isle if (i % 2 == 0) else theme.face1,
 				border_color = theme.edge,
-				kind_flags   = fw.PRIM_KIND_RECT,
+				kind         = .Rect,
 			}
 		}
 	}

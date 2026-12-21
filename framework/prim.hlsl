@@ -5,6 +5,7 @@
 #define PRIM_KIND_IMAGE   3u
 #define PRIM_FLAG_HATCH   (1u << 8)
 #define PRIM_FLAG_NEAREST (1u << 9)
+#define PRIM_FLAG_GLASS   (1u << 10)
 
 Texture2D<float>  glyph_atlas    : register(t1);
 Texture2D<float4> image_tex      : register(t2);
@@ -347,6 +348,107 @@ float4 ps_main(PS_Input input) : SV_Target {
 
         case PRIM_KIND_IMAGE: {
             uint tex_slot = p.kind_flags >> 16;
+
+            // Frosted Acrylic & Liquid Glass path (PRIM_FLAG_GLASS):
+            //   inset_px       -> frost blur radius in px (0 = clear liquid lens, 6..20 = frosted acrylic)
+            //   grad_stop      -> liquid curved-rim refraction & chromatic dispersion strength (0..2)
+            //   fill_color     -> glass tint wash (RGB + wash alpha)
+            //   fill_color_mid -> studio specular rim highlight (RGB + strength)
+            [branch] if ((p.kind_flags & PRIM_FLAG_GLASS) != 0u && tex_slot != 0u) {
+                float2 box_min   = p.pos_px;
+                float2 half_size = p.size_px * 0.5;
+                float2 center    = box_min + half_size;
+                float2 rel       = input.px_pos - center;
+                float  d_outer   = sd_rounded_box_4(rel, half_size, p.radii_px);
+                float  outer_cov = smoothstep(0.5, -0.5, d_outer);
+
+                float4 surf_pm = 0;
+                [branch] if (outer_cov > 0.0) {
+                    // 2D SDF outward normal for curved liquid rim refraction & studio specular highlight
+                    float  dx        = sd_rounded_box_4(rel + float2(1.0, 0.0), half_size, p.radii_px) - d_outer;
+                    float  dy        = sd_rounded_box_4(rel + float2(0.0, 1.0), half_size, p.radii_px) - d_outer;
+                    float2 normal_2d = normalize(float2(dx, dy) + 1e-5);
+
+                    float2 uv_per_px = (p.uv_rect.zw - p.uv_rect.xy) / max(p.size_px, 1e-4);
+                    float  rim_px    = clamp(min(half_size.x, half_size.y) * 0.45, 8.0, 28.0);
+                    float  edge_t    = saturate(1.0 + d_outer / rim_px);
+                    float  bend      = edge_t * edge_t * edge_t * p.grad_stop;
+
+                    float2 sample_uv = input.uv - normal_2d * (bend * 18.0) * uv_per_px;
+                    float2 chrom_uv  = -normal_2d * (bend * 3.5) * uv_per_px;
+
+                    float3 bg_rgb;
+                    [branch] if (p.inset_px > 0.25) {
+                        // 13-tap dual-ring Vogel disc frosted blur (smooth isotropic bokeh, zero grid banding)
+                        static const float2 RING[12] = {
+                            float2( 1.0000,  0.0000), float2( 0.5000,  0.8660), float2(-0.5000,  0.8660),
+                            float2(-1.0000,  0.0000), float2(-0.5000, -0.8660), float2( 0.5000, -0.8660),
+                            float2( 0.8660,  0.5000), float2( 0.0000,  1.0000), float2(-0.8660,  0.5000),
+                            float2(-0.8660, -0.5000), float2( 0.0000, -1.0000), float2( 0.8660, -0.5000)
+                        };
+                        float2 blur_uv = uv_per_px * p.inset_px;
+                        float3 acc = image_tex.SampleLevel(linear_sampler, sample_uv, 0).rgb * 2.0;
+                        float  wsum = 2.0;
+                        [unroll] for (int ring_inner_idx = 0; ring_inner_idx < 6; ring_inner_idx++) {
+                            acc  += image_tex.SampleLevel(linear_sampler, sample_uv + RING[ring_inner_idx] * blur_uv * 0.5, 0).rgb * 1.2;
+                            wsum += 1.2;
+                        }
+                        [unroll] for (int ring_outer_idx = 6; ring_outer_idx < 12; ring_outer_idx++) {
+                            acc  += image_tex.SampleLevel(linear_sampler, sample_uv + RING[ring_outer_idx] * blur_uv, 0).rgb * 0.8;
+                            wsum += 0.8;
+                        }
+                        bg_rgb = acc / wsum;
+                        if (p.grad_stop > 0.01) {
+                            // Blend subtle chromatic edge prism onto blurred glass
+                            float r_c = image_tex.SampleLevel(linear_sampler, sample_uv + chrom_uv, 0).r;
+                            float b_c = image_tex.SampleLevel(linear_sampler, sample_uv - chrom_uv, 0).b;
+                            bg_rgb.r  = lerp(bg_rgb.r, r_c, saturate(edge_t * 0.55));
+                            bg_rgb.b  = lerp(bg_rgb.b, b_c, saturate(edge_t * 0.55));
+                        }
+                    } else {
+                        // Crystal-clear Liquid Glass lens: sharp refractive RGB prism sampling
+                        bg_rgb.r = image_tex.SampleLevel(linear_sampler, sample_uv + chrom_uv, 0).r;
+                        bg_rgb.g = image_tex.SampleLevel(linear_sampler, sample_uv, 0).g;
+                        bg_rgb.b = image_tex.SampleLevel(linear_sampler, sample_uv - chrom_uv, 0).b;
+                    }
+
+                    // Translucent tint wash + top-down subtle liquid sheen + curved Fresnel specular rim
+                    float4 tint      = unpack_rgba8(p.fill_color);
+                    float3 glass_rgb = lerp(bg_rgb, tint.rgb, tint.a);
+
+                    float4 spec_col  = unpack_rgba8(p.fill_color_mid);
+                    float  rim_mask  = smoothstep(-3.0, -0.35, d_outer);
+                    float  spec_dir  = pow(saturate(dot(normal_2d, normalize(float2(-0.62, -0.78)))), 2.0);
+                    float  back_dir  = pow(saturate(dot(normal_2d, normalize(float2( 0.62,  0.78)))), 3.0) * 0.45;
+                    float  sheen_t   = saturate(1.0 - (input.px_pos.y - box_min.y) / max(p.size_px.y * 0.45, 1.0));
+                    glass_rgb       += spec_col.rgb * (spec_col.a * rim_mask * (0.25 + 0.75 * (spec_dir + back_dir)));
+                    glass_rgb       += spec_col.rgb * (spec_col.a * sheen_t * 0.07);
+
+                    surf_pm = float4(saturate(glass_rgb), 1.0);
+
+                    [branch] if (any(p.borders_px > 0.0)) {
+                        float  d_inner    = d_outer + p.borders_px.x;
+                        float  inner_cov  = smoothstep(0.5, -0.5, d_inner);
+                        float4 border_col = unpack_rgba8(p.border_color);
+                        float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
+                        surf_pm = lerp(border_pm + surf_pm * (1.0 - border_pm.a), surf_pm, inner_cov);
+                    }
+                    surf_pm *= outer_cov;
+                }
+
+                [branch] if (p.shadow_blur_px > 0.0 && surf_pm.a < 0.999) {
+                    float  d_sh       = sd_rounded_box_4(rel - p.shadow_offset_px, half_size, p.radii_px);
+                    float  shadow_cov = smoothstep(p.shadow_blur_px, -p.shadow_blur_px, d_sh);
+                    float4 sh_col     = unpack_rgba8(p.shadow_color);
+                    float  sh_a       = sh_col.a * shadow_cov;
+                    float4 shadow_pm  = float4(sh_col.rgb * sh_a, sh_a);
+                    surf_pm = surf_pm + shadow_pm * (1.0 - surf_pm.a);
+                }
+
+                out_color = surf_pm;
+                break;
+            }
+
             float4 tex_col;
             [branch] if (tex_slot == 0u) {
                 // Nil / destroyed texture sentinel -> diagnostic magenta checkerboard

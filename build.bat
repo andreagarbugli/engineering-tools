@@ -9,7 +9,8 @@ rem Examples:
 rem   build.bat                       -> debug studio
 rem   build.bat release studio        -> release studio
 rem   build.bat demo_themes demo_data -> debug demo_themes + demo_data
-rem   build.bat release all           -> release all 6 apps
+rem   build.bat release all           -> release all 8 apps
+rem   build.bat arch                  -> build all 6 architecture examples (examples/arch_*)
 rem   build.bat shaders studio        -> force shader recompile + debug studio
 rem   build.bat test                  -> run framework + studio unit tests
 for %%a in (%*) do set "%%a=1"
@@ -24,6 +25,17 @@ if "%all%"=="1" (
     set "demo_widgets=1"
     set "demo_docking=1"
     set "demo_data=1"
+    set "demo_image=1"
+    set "demo_effects=1"
+)
+
+if "%arch%"=="1" (
+    set "arch_1=1"
+    set "arch_2=1"
+    set "arch_3=1"
+    set "arch_4=1"
+    set "arch_5=1"
+    set "arch_6=1"
 )
 
 set "any_app=0"
@@ -33,6 +45,14 @@ if "%demo_themes%"=="1"  set "any_app=1"
 if "%demo_widgets%"=="1" set "any_app=1"
 if "%demo_docking%"=="1" set "any_app=1"
 if "%demo_data%"=="1"    set "any_app=1"
+if "%demo_image%"=="1"   set "any_app=1"
+if "%demo_effects%"=="1" set "any_app=1"
+if "%arch_1%"=="1"       set "any_app=1"
+if "%arch_2%"=="1"       set "any_app=1"
+if "%arch_3%"=="1"       set "any_app=1"
+if "%arch_4%"=="1"       set "any_app=1"
+if "%arch_5%"=="1"       set "any_app=1"
+if "%arch_6%"=="1"       set "any_app=1"
 if "%any_app%"=="0" if not "%test%"=="1" set "studio=1" & set "any_app=1"
 
 set "mode=debug"
@@ -91,6 +111,14 @@ if "%demo_themes%"=="1"  call :build_one apps\demo_themes  build\demo_themes.exe
 if "%demo_widgets%"=="1" call :build_one apps\demo_widgets build\demo_widgets.exe || exit /b 1
 if "%demo_docking%"=="1" call :build_one apps\demo_docking build\demo_docking.exe || exit /b 1
 if "%demo_data%"=="1"    call :build_one apps\demo_data    build\demo_data.exe    || exit /b 1
+if "%demo_image%"=="1"   call :build_one apps\demo_image   build\demo_image.exe   || exit /b 1
+if "%demo_effects%"=="1" call :build_one apps\demo_effects build\demo_effects.exe || exit /b 1
+if "%arch_1%"=="1"       call :build_one examples\arch_1_layers         build\arch_1_layers.exe         || exit /b 1
+if "%arch_2%"=="1"       call :build_one examples\arch_2_commands       build\arch_2_commands.exe       || exit /b 1
+if "%arch_3%"=="1"       call :build_one examples\arch_3_soa_tables     build\arch_3_soa_tables.exe     || exit /b 1
+if "%arch_4%"=="1"       call :build_one examples\arch_4_schema_ui      build\arch_4_schema_ui.exe      || exit /b 1
+if "%arch_5%"=="1"       call :build_one examples\arch_5_async_snapshot build\arch_5_async_snapshot.exe || exit /b 1
+if "%arch_6%"=="1"       call :build_one examples\arch_6_combined       build\arch_6_combined.exe       || exit /b 1
 
 rem --- 3. Optional Unit Tests ---
 if "%test%"=="1" (

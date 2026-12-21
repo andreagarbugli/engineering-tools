@@ -824,3 +824,13 @@ rhi_texture_info :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (width_
     entry := &rhi.textures[slot_idx]
     return entry.width_px, entry.height_px, entry.filter, true
 }
+
+@(require_results)
+rhi_texture_live_count :: proc(rhi: ^RHI_State) -> u32 {
+    if rhi == nil do return 0
+    count := u32(0)
+    for slot_idx in 1 ..< RHI_TEXTURE_CAPACITY {
+        if rhi.textures[slot_idx].in_use do count += 1
+    }
+    return count
+}

@@ -1,0 +1,199 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import fw "../../framework"
+
+// =================================================================================================
+// Architecture Demo 5: Lock-Free Generation-Stamped Snapshot Worker + SPSC_Ring + app_wake
+// Build & run: `build.bat arch && build\arch_5_async_snapshot.exe`
+// =================================================================================================
+
+BUCKET_COUNT :: 8
+
+// Immutable POD snapshot shipped Main -> Worker (zero locks, zero shared mutable pointers!).
+Solve_Job :: struct {
+	source_gen:  u64,
+	iterations:  u32,
+	seed:        u32,
+	target_load: f32,
+}
+
+// Immutable POD result shipped Worker -> Main (main swaps if `source_gen == doc_gen`, drops stale!).
+Solve_Result :: struct {
+	source_gen:   u64,
+	elapsed_ms:   f32,
+	peak_bucket:  f32,
+	avg_bucket:   f32,
+	bucket_loads: [BUCKET_COUNT]f32,
+}
+
+App_State :: struct {
+	host:            ^fw.App,
+
+	// Main-owned document parameters
+	doc_gen:         u64,
+	iterations:      u32,
+	seed:            u32,
+	target_load:     f32,
+
+	// Async tracking (main thread only)
+	submitted_gen:   u64,
+	active:          Solve_Result,
+	stale_discarded: u32,
+	jobs_completed:  u32,
+
+	// Lock-free channels + shutdown flag
+	jobs_in:         fw.SPSC_Ring(Solve_Job, 16),
+	results_out:     fw.SPSC_Ring(Solve_Result, 16),
+	quit_flag:       bool,
+}
+
+// Background worker: pure compute on POD snapshot, wakes sleeping UI loop via `app_wake`!
+solver_worker_proc :: proc(thr: ^thread.Thread) {
+	state := cast(^App_State)thr.data
+	for !sync.atomic_load_explicit(&state.quit_flag, .Acquire) {
+		job, has_job := fw.spsc_pop(&state.jobs_in)
+		if !has_job {
+			time.sleep(2 * time.Millisecond)
+			continue
+		}
+		// Coalesce bursty slider drags: if newer jobs are already queued, jump straight to latest!
+		for {
+			if newer, ok := fw.spsc_pop(&state.jobs_in); ok {
+				job = newer
+			} else {
+				break
+			}
+		}
+
+		t0 := time.tick_now()
+		buckets: [BUCKET_COUNT]f32
+		acc := f32(job.seed) * 0.13 + 0.5
+		iters := clamp(job.iterations, 50_000, 12_000_000)
+		for step in u32(0) ..< iters {
+			acc = math.sin(acc * 1.07 + f32(step & 255) * 0.013) * 0.5 + 0.5
+			if (step & 1023) == 0 {
+				b := int((step >> 10) % BUCKET_COUNT)
+				buckets[b] = clamp(buckets[b] * 0.85 + acc * job.target_load * 0.25, 0.0, 1.0)
+			}
+		}
+		peak: f32 = 0
+		sum:  f32 = 0
+		for val in buckets {
+			peak = max(peak, val)
+			sum += val
+		}
+
+		res := Solve_Result{
+			source_gen   = job.source_gen,
+			elapsed_ms   = f32(time.duration_milliseconds(time.tick_diff(t0, time.tick_now()))),
+			peak_bucket  = peak,
+			avg_bucket   = sum / f32(BUCKET_COUNT),
+			bucket_loads = buckets,
+		}
+		_ = fw.spsc_push(&state.results_out, res)
+		fw.app_wake(state.host) // Wakes idle Win32 message loop immediately!
+	}
+}
+
+arch_frame :: proc(host: ^fw.App, state: ^App_State) {
+	if fw.input_consume_key_press(&host.os.events, .Escape) {
+		host.os.should_quit = true
+		return
+	}
+
+	// 1. Drain completed results at frame start — discard stale generations cleanly!
+	for {
+		res, ok := fw.spsc_pop(&state.results_out)
+		if !ok do break
+		state.jobs_completed += 1
+		if res.source_gen < state.doc_gen {
+			state.stale_discarded += 1
+		} else {
+			state.active = res
+		}
+	}
+
+	kit   := fw.app_kit(host)
+	busy  := state.active.source_gen != state.doc_gen
+
+	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 18, 16 }, gap_px = 12 }) {
+		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+			fw.kit_heading(kit, "5. Lock-Free Snapshot Worker + SPSC_Ring + app_wake", 15.0)
+			fw.kit_spacer(kit)
+			fw.kit_badge(kit, "SOLVING..." if busy else "SYNCED", .Warn if busy else .Success)
+			fw.kit_badge(kit, fmt.tprintf("doc=%d active=%d stale_dropped=%d", state.doc_gen, state.active.source_gen, state.stale_discarded), .Neutral)
+		}
+		fw.kit_paragraph(kit, "Drag sliders aggressively — even with a heavy 6M-iteration worker pass, the UI stays 100% responsive with zero mutexes. Worker coalesces bursts, tags results with `source_gen`, and wakes the idle UI via PostMessageW.", .Secondary)
+
+		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_px = 12 }) {
+			if fw.kit_card(kit, { id = "inputs", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 10 }) {
+				fw.kit_heading(kit, "Document Inputs (Push Snapshot on Edit)", 13.0)
+				if fw.kit_slider(kit, "iters", &state.iterations, u32(500_000), u32(8_000_000), "%d iters") {
+					state.doc_gen += 1
+				}
+				if fw.kit_slider(kit, "seed", &state.seed, u32(1), u32(100), "Seed #%d") {
+					state.doc_gen += 1
+				}
+				if fw.kit_slider(kit, "load", &state.target_load, f32(0.2), f32(1.4), "Load %.2fx") {
+					state.doc_gen += 1
+				}
+				fw.kit_mono_f(kit, "Worker last solve: %.1f ms  |  Completed: %d", state.active.elapsed_ms, state.jobs_completed, tone = .Dim, size_px = 11.5)
+			}
+
+			if fw.kit_card(kit, { id = "out", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 6 }) {
+				fw.kit_heading(kit, "Active Swapped Result (Zero Locks)", 13.0)
+				fw.kit_mono_f(kit, "Avg %.0f%%  |  Peak %.0f%%  |  From gen #%d", state.active.avg_bucket * 100, state.active.peak_bucket * 100, state.active.source_gen, tone = .Accent, size_px = 11.5)
+				for val, idx in state.active.bucket_loads {
+					if fw.kit_row(kit, { id = fmt.tprintf("bk_%d", idx), width = fw.size_grow() }) {
+						fw.kit_progress_bar(kit, val, fmt.tprintf("Lane %d: %.0f%%", idx, val * 100))
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Submit latest snapshot whenever `doc_gen` advanced
+	if state.submitted_gen != state.doc_gen {
+		job := Solve_Job{
+			source_gen  = state.doc_gen,
+			iterations  = state.iterations,
+			seed        = state.seed,
+			target_load = state.target_load,
+		}
+		if fw.spsc_push(&state.jobs_in, job) {
+			state.submitted_gen = state.doc_gen
+		}
+	}
+}
+
+main :: proc() {
+	host: fw.App
+	if !fw.app_init(&host, { width_px = 960, height_px = 500, title = "Arch 5 — Lock-Free Async Snapshot Worker" }) {
+		return
+	}
+	defer fw.app_shutdown(&host)
+
+	state := App_State{
+		host        = &host,
+		doc_gen     = 1,
+		iterations  = 2_500_000,
+		seed        = 17,
+		target_load = 0.85,
+	}
+
+	worker := thread.create(solver_worker_proc)
+	worker.data = &state
+	thread.start(worker)
+	defer {
+		sync.atomic_store_explicit(&state.quit_flag, true, .Release)
+		thread.join(worker)
+		thread.destroy(worker)
+	}
+
+	fw.app_run(&host, &state, arch_frame)
+}

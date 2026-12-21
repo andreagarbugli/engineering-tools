@@ -899,7 +899,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			clip_px      = ed_clip,
 			fill_color   = theme.face1,
 			border_color = theme.hair,
-			kind_flags   = PRIM_KIND_RECT,
+			kind         = .Rect,
 		})
 	}
 
@@ -923,7 +923,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 				size_px    = { max(ed_rect.width_px - ctx.gutter_w_px, 0), ctx.line_height_px },
 				clip_px    = text_clip,
 				fill_color = color_with_alpha(theme.face2, 110),
-				kind_flags = PRIM_KIND_RECT,
+				kind       = .Rect,
 			})
 		}
 
@@ -953,7 +953,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 					size_px    = { x1 - x0, ctx.line_height_px },
 					clip_px    = text_clip,
 					fill_color = color_with_alpha(theme.lime, 75),
-					kind_flags = PRIM_KIND_RECT,
+					kind       = .Rect,
 				})
 			}
 		}
@@ -1002,7 +1002,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 				size_px    = { max(2.0 * scale, 1.5), max(ctx.line_height_px - 4.0 * scale, 4.0) },
 				clip_px    = text_clip,
 				fill_color = theme.lime_line,
-				kind_flags = PRIM_KIND_RECT,
+				kind       = .Rect,
 			})
 		}
 	}

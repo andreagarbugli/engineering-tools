@@ -146,8 +146,8 @@ UI_Box_Style :: struct {
     shadow_offset_px: [2]f32, // Logical px
     shadow_blur_px:   f32,    // Logical px
     inset_color:      Color_Rgba8_Packed,
-    inset_px:         f32,    // Logical px
-    kind_flags:       u32,    // Extra primitive flags (e.g. PRIM_FLAG_HATCH)
+    inset_px:         f32,             // Logical px
+    flags:            Primitive_Flags, // Extra primitive flags (e.g. {.Hatch})
 
     text_color:       Color_Rgba8_Packed,
     font_id:          Font_Id,
@@ -262,6 +262,7 @@ UI_State :: struct {
     edit_action_data:     rawptr,
     prims:                ^Prim_Buffer,               // Non-owning pointer wired by App or headless test
     text:                 ^Text_State,                // Non-owning pointer wired by App or headless test
+    rhi:                  ^RHI_State,                 // Non-owning pointer wired by App (nil in headless tests)
     metrics:              UI_Metrics,                 // Synced from UI_Theme.metrics each frame
     window:               OS_Window_Handle,
     input:                ^Input_State,
@@ -1676,7 +1677,8 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                     shadow_color     = style.shadow_color if draw_shadow else 0,
                     inset_color      = style.inset_color if draw_bg else 0,
                     inset_px         = (style.inset_px * scale) if draw_bg else 0,
-                    kind_flags       = PRIM_KIND_RECT | style.kind_flags,
+                    kind             = .Rect,
+                    flags            = style.flags,
                 })
             }
 
@@ -1745,7 +1747,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                     borders_px   = borders_all(max(2.0 * scale, 1.0)),
                     clip_px      = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
                     border_color = diag_color,
-                    kind_flags   = PRIM_KIND_RECT,
+                    kind         = .Rect,
                 })
             }
         }

@@ -7,13 +7,15 @@ APP_DEFAULT_WIDTH_PX  :: f32(1280.0)
 APP_DEFAULT_HEIGHT_PX :: f32(720.0)
 
 App_Desc :: struct {
-    width_px:      f32,
-    height_px:     f32,
-    title:         string,
-    prim_capacity: u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
-    ui:            UI_Desc,    // 0 fields -> default UI capacities
-    theme_kind:    Theme_Kind, // default .Dark (ignored if `theme.ground != 0`)
-    theme:         UI_Theme,   // Optional custom user-defined theme
+    width_px:          f32,
+    height_px:         f32,
+    title:             string,
+    prim_capacity:     u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
+    ui:                UI_Desc,    // 0 fields -> default UI capacities
+    theme_kind:        Theme_Kind, // default .Dark (ignored if `theme.ground != 0`)
+    theme:             UI_Theme,   // Optional custom user-defined theme
+    show_debug_hud:    bool,       // Start with Telemetry HUD open (otherwise press F11)
+    disable_debug_hud: bool,       // Completely disable built-in F11 Telemetry HUD
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -22,6 +24,7 @@ App_Flag :: enum u8 {
     Window_Shown,
     Was_Minimized,
     In_Live_Resize,
+    Disable_Debug_Hud,
 }
 App_Flags :: bit_set[App_Flag; u8]
 
@@ -34,11 +37,13 @@ App :: struct {
     ui:                UI_State,
     theme:             UI_Theme,
     window:            OS_Window_Handle,
+    debug_hud:         Debug_Hud_State,
 
     ui_zoom:           f32,
     last_frame_tick:   time.Tick,
     frame_start_tick:  time.Tick,
     cpu_last_duration: time.Duration,
+    frame_alloc_count: int, // Optional: caller can write per-frame alloc counter here for HUD display
 
     flags:             App_Flags,
 
@@ -124,6 +129,11 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     app.os.on_live_resize_data = app
     app.os.needs_redraw        = true // render first frame before showing window
     app.last_frame_tick        = time.tick_now()
+    if desc.disable_debug_hud {
+        app.flags += { .Disable_Debug_Hud }
+    } else if desc.show_debug_hud {
+        app.debug_hud.open = true
+    }
     return true
 }
 
@@ -219,6 +229,16 @@ app_begin_frame :: proc(app: ^App) -> bool {
 app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     win := os_window_get(&app.os, app.window)
 
+    if .Disable_Debug_Hud not_in app.flags {
+        if input_consume_key_press(&app.os.events, .F11) {
+            app.debug_hud.open = !app.debug_hud.open
+            app.os.needs_redraw = true
+        }
+        if app.debug_hud.open {
+            kit_debug_hud(app)
+        }
+    }
+
     if ui_end_frame(&app.ui) {
         app.os.needs_redraw = true
     }
@@ -229,6 +249,14 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     rhi_submit_frame(&app.rhi, prim_slice(&app.prims), win.client_width_px, win.client_height_px)
 
     app.cpu_last_duration = time.tick_diff(app.frame_start_tick, time.tick_now())
+    draw_calls, instances := rhi_frame_stats(&app.rhi)
+    debug_hud_record_frame(
+        &app.debug_hud,
+        f32(time.duration_milliseconds(app.cpu_last_duration)),
+        rhi_gpu_last_ms(&app.rhi),
+        draw_calls,
+        instances,
+    )
     rhi_present(&app.rhi, sync_interval)
 
     if .Window_Shown not_in app.flags {
