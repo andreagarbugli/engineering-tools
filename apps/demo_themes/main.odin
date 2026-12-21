@@ -224,9 +224,9 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_px = 18, cross_align = .Center}) {
 				fw.kit_switch(kit, "Flat Surface Mode", &state.flat_mode)
 				fw.kit_label(kit, "Radius", .Dim)
-				_ = fw.kit_slider_f32(kit, "rad_slider", &state.radius_px, 0.0, 12.0, "%.0fpx", fw.size_px(170))
+				_ = fw.kit_slider(kit, "rad_slider", &state.radius_px, f32(0.0), f32(12.0), "%.0fpx", fw.size_px(170))
 				fw.kit_label(kit, "Shadow", .Dim)
-				_ = fw.kit_slider_f32(kit, "shd_slider", &state.shadow_blur_px, 0.0, 16.0, "%.0fpx", fw.size_px(170))
+				_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_px, f32(0.0), f32(16.0), "%.0fpx", fw.size_px(170))
 			}
 		}
 

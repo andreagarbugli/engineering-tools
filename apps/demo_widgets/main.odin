@@ -36,6 +36,7 @@ Widgets_Demo_State :: struct {
 	segment_idx:      int,
 	dropdown_idx:     int,
 	slider_val:       f32,
+	slider_u32:       u32,
 	drag_val:         f32,
 	section_inputs:   bool,
 	section_advanced: bool,
@@ -176,13 +177,16 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				}
 
 				if fw.kit_col(kit, {id = "t1_right", width = fw.size_grow(), gap_px = 8}) {
-					fw.kit_label(kit, "Slider (Click or Drag Track)", .Dim)
-					_ = fw.kit_slider_f32(kit, "load_slider", &state.slider_val, 0.0, 1.0, "%.0f%%")
+					fw.kit_label(kit, "Generic Float Slider (f32: 0.0 .. 1.0)", .Dim)
+					_ = fw.kit_slider(kit, "load_slider", &state.slider_val, f32(0.0), f32(1.0), "%.2f")
 
 					fw.kit_progress_bar(kit, state.slider_val, fmt.tprintf("Utilization %.0f%%", state.slider_val * 100.0))
 
-					fw.kit_label(kit, "Drag Scrubber (Drag Left/Right, Shift = Fine)", .Dim)
-					_ = fw.kit_drag_f32(kit, "gain_drag", &state.drag_val, -50.0, 50.0, 0.1, "%.2f", "dB")
+					fw.kit_label(kit, "Generic Integer Slider (u32: 0 .. 100)", .Dim)
+					_ = fw.kit_slider(kit, "int_slider", &state.slider_u32, u32(0), u32(100), "%d%%")
+
+					fw.kit_label(kit, "Generic Drag Scrubber (Drag Left/Right, Shift = Fine)", .Dim)
+					_ = fw.kit_drag(kit, "gain_drag", &state.drag_val, f32(-50.0), f32(50.0), 0.1, "%.2f", "dB")
 				}
 			}
 		}
@@ -262,6 +266,7 @@ main :: proc() {
 		segment_idx      = 1,
 		dropdown_idx     = 1,
 		slider_val       = 0.68,
+		slider_u32       = 42,
 		drag_val         = -3.5,
 		section_inputs   = true,
 		section_advanced = true,

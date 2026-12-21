@@ -18,6 +18,7 @@ UI_WRAPPED_LINES_DEFAULT         :: 2048 // Per-frame wrapped text line spans (0
 UI_PARENT_STACK_CAPACITY         :: 32
 UI_OVERLAY_CAPACITY              :: 16
 UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buffer (0 heap allocs)
+UI_LAYER_COUNT                   :: 3    // 0 = normal UI, 1 = overlays/popups/modals, 2 = tooltips
 
 #assert((UI_CACHE_CAPACITY_DEFAULT & (UI_CACHE_CAPACITY_DEFAULT - 1)) == 0)
 #assert((UI_SCROLL_CACHE_CAPACITY_DEFAULT & (UI_SCROLL_CACHE_CAPACITY_DEFAULT - 1)) == 0)
@@ -153,6 +154,7 @@ UI_Box :: struct {
 
     axis:             UI_Axis,
     cross_align:      UI_Align,
+    layer:            u8,      // Z-order draw layer (0 = normal, 1 = overlay/modal, 2 = tooltip)
     size:             [2]UI_Size,
     min_size_px:      [2]f32, // Logical px
     pad_px:           [2]f32, // Logical { horiz, vert }
@@ -228,7 +230,7 @@ UI_State :: struct {
     active_id:            UI_Id,
     frame_start_active:   UI_Id,
     active_drag_start_px: [2]f32,
-    drag_start_value:     f32,   // Scrubber start value for kit_drag_f32 (0 caller state)
+    drag_start_value:     f64,   // Scrubber start value for generic kit_drag (0 caller state)
     open_popup_id:        UI_Id, // Active dropdown/popover ID (0 caller state)
     focus_id:             UI_Id,
     frame_start_focus:    UI_Id,
@@ -633,6 +635,9 @@ ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
         b.text = strings.clone(b.text, context.temp_allocator)
     }
     b.parent       = parent_idx
+    if b.layer == 0 && ui.overlay_depth > 0 {
+        b.layer = u8(min(ui.overlay_depth, UI_LAYER_COUNT - 1))
+    }
     b.first_child  = -1
     b.last_child   = -1
     b.next_sibling = -1
@@ -650,7 +655,7 @@ ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
     return idx
 }
 
-@(private = "file")
+@(private)
 ui_push_parent :: proc(ui: ^UI_State, box_idx: i32) {
     assert(ui.parent_depth < UI_PARENT_STACK_CAPACITY, "UI_PARENT_STACK_CAPACITY exceeded")
     ui.parent_stack[ui.parent_depth] = box_idx
@@ -772,11 +777,12 @@ ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Box_Desc, _: bool, _: runtime.Source
     if entered {
         assert(ui.overlay_depth > 0, "UI overlay stack underflow")
         ui.overlay_depth -= 1
-        ui_pop_parent(ui)
+        ui_pop_parent(ui) // Pop overlay box
+        ui_pop_parent(ui) // Pop temporary root anchor (restores caller's parent stack)
     }
 }
 
-// Floating overlay container that automatically occludes background pointer & wheel hits.
+// Floating overlay container parented to root (never clipped by scroll ancestors, always draws on top).
 // Set `modal = true` for popovers/menus/dialogs that block all background interaction while open.
 @(deferred_in_out = ui_pop_overlay)
 ui_overlay :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, modal := false, loc := #caller_location) -> bool {
@@ -788,7 +794,13 @@ ui_overlay :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, modal := false, loc :=
     }
     if modal do ui.cur_modal_active = true
     ui.overlay_depth += 1
-    return ui_push_container(ui, .Col, d, loc)
+    ui_push_parent(ui, 0) // Anchor overlay directly to root so ancestor scroll clips never cut it off
+    if !ui_push_container(ui, .Col, d, loc) {
+        ui_pop_parent(ui)
+        ui.overlay_depth -= 1
+        return false
+    }
+    return true
 }
 
 // Vertically scrollable column container (mouse wheel + clamped offset + Clip_Children).
@@ -1710,9 +1722,11 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
 
-    for box_idx := 1; box_idx < ui.box_count; box_idx += 1 {
-        b := &ui.boxes[box_idx]
-        if b.clip_px.z <= b.clip_px.x || b.clip_px.w <= b.clip_px.y do continue
+    for draw_layer in u8(0) ..< UI_LAYER_COUNT {
+        for box_idx := 1; box_idx < ui.box_count; box_idx += 1 {
+            b := &ui.boxes[box_idx]
+            if b.layer != draw_layer do continue
+            if b.clip_px.z <= b.clip_px.x || b.clip_px.w <= b.clip_px.y do continue
 
         r := b.rect
         s := b.style
@@ -1802,6 +1816,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
             } else {
                 draw_text(pos, font_px, s.text_color, b.text, text_clip, s.font_id)
             }
+        }
         }
     }
 }

@@ -122,8 +122,9 @@
         nav + auto-scroll, POD `Kit_Table_Desc`) + non-recursive Flat Tree View (`kit_tree`, guides,
         keyboard nav, POD `Kit_Tree_Desc`), stressed in `streams` & `project` + 4 standalone demos.
   - [x] Tier-1 Atomic Widgets Pack: `kit_checkbox` (indeterminate), `kit_segmented`, `kit_dropdown`
-        (also powering `kit_inspect_struct` enums), `kit_slider_f32`, `kit_drag_f32`, `kit_section`,
-        `kit_divider`, `kit_badge`, `kit_progress_bar`, `kit_tooltip`.
+        (also powering `kit_inspect_struct` enums, Z-layered above all normal boxes), generic numeric
+        `kit_slider($T)` & `kit_drag($T)`, `kit_section`, `kit_divider`, `kit_badge`,
+        `kit_progress_bar`, `kit_tooltip` (topmost layer).
   - [ ] Multi-line Text Area / Code Editor (buffer design: Gap Buffer vs Piece Table vs Rope,
         line index, selection, virtualized scroll, syntax highlight spans, generic `Undo_Tree($T)`).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):

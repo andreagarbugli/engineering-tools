@@ -1,5 +1,6 @@
 package framework
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:math"
@@ -1137,29 +1138,37 @@ kit_section :: proc(
     }, loc)
 }
 
-// Interactive horizontal f32 slider with click/drag track, accent fill, thumb, and readout.
-kit_slider_f32 :: proc(
+// Generic horizontal numeric slider supporting any float or integer type (`f32`, `f64`, `int`, `u32`, etc.).
+kit_slider :: proc(
     kit:     UI_Kit,
     id_str:  string,
-    value:   ^f32,
-    min_val: f32,
-    max_val: f32,
-    format:  string  = "%.2f",
+    value:   ^$T,
+    min_val: T,
+    max_val: T,
+    format:  string  = "",
     width:   UI_Size = { .Grow, 1.0 },
     loc      := #caller_location,
-) -> (changed: bool) {
+) -> (changed: bool) where intrinsics.type_is_numeric(T) {
     assert(value != nil && max_val > min_val)
     theme := kit.theme
     ui    := kit.ui
     scale := ui.dpi_scale
+    min_f := f64(min_val)
+    max_f := f64(max_val)
 
     if ui_row(ui, { id = fmt.tprintf("%s_row", id_str), width = width, height = size_px(22), gap_px = 8, cross_align = .Center }, loc) {
         track_id  := ui_id_from_string(ui, id_str, loc)
         track_sig := ui_interact(ui, track_id, { .Clickable, .Draggable, .Focusable })
         if track_sig.pressed || track_sig.dragging {
             if track_sig.rect.width_px > 1.0 {
-                norm    := clamp((ui.input.mouse_pos_px.x - track_sig.rect.x_px) / track_sig.rect.width_px, 0.0, 1.0)
-                new_val := min_val + norm * (max_val - min_val)
+                norm_f  := clamp(f64(ui.input.mouse_pos_px.x - track_sig.rect.x_px) / f64(track_sig.rect.width_px), 0.0, 1.0)
+                raw_val := min_f + norm_f * (max_f - min_f)
+                new_val: T
+                when intrinsics.type_is_integer(T) {
+                    new_val = T(clamp(math.round(raw_val), min_f, max_f))
+                } else {
+                    new_val = T(clamp(raw_val, min_f, max_f))
+                }
                 if new_val != value^ {
                     value^  = new_val
                     changed = true
@@ -1170,7 +1179,7 @@ kit_slider_f32 :: proc(
             os_set_cursor(ui.os, .Hand)
         }
 
-        norm := clamp((value^ - min_val) / (max_val - min_val), 0.0, 1.0)
+        norm := f32(clamp((f64(value^) - min_f) / (max_f - min_f), 0.0, 1.0))
         track_style := style_well(theme)
         track_style.radii_px = radii_all(3)
         if ui_row(ui, { id = id_str, width = size_grow(), height = size_px(6), flags = { .Clickable, .Draggable, .Focusable }, style = track_style }, loc) {
@@ -1202,37 +1211,47 @@ kit_slider_f32 :: proc(
                 })
             }
         }
-        kit_mono_f(kit, format, value^, tone = .Primary if track_sig.dragging else .Secondary, size_px = 11.5)
+        default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
+        active_fmt  := format if len(format) > 0 else default_fmt
+        kit_mono_f(kit, active_fmt, value^, tone = .Primary if track_sig.dragging else .Secondary, size_px = 11.5)
     }
     return changed
 }
 
-// Blender/ImGui-style horizontal drag scrubber (drag left/right; hold Shift for 0.1x precision).
-kit_drag_f32 :: proc(
+// Generic Blender/ImGui-style horizontal drag scrubber supporting any float or integer type (Shift = 0.1x fine).
+kit_drag :: proc(
     kit:     UI_Kit,
     id_str:  string,
-    value:   ^f32,
-    min_val: f32     = -1e9,
-    max_val: f32     = 1e9,
-    speed:   f32     = 0.05,
-    format:  string  = "%.2f",
+    value:   ^$T,
+    min_val: T       = min(T),
+    max_val: T       = max(T),
+    speed:   f64     = 0.05,
+    format:  string  = "",
     unit:    string  = "",
     width:   UI_Size = { .Grow, 1.0 },
     loc      := #caller_location,
-) -> (changed: bool) {
+) -> (changed: bool) where intrinsics.type_is_numeric(T) {
     assert(value != nil)
     theme  := kit.theme
     ui     := kit.ui
     box_id := ui_id_from_string(ui, id_str, loc)
     signal := ui_interact(ui, box_id, { .Clickable, .Draggable, .Focusable })
+    min_f  := f64(min_val)
+    max_f  := f64(max_val)
 
     if signal.pressed {
-        ui.drag_start_value = value^
+        ui.drag_start_value = f64(value^)
     }
     if signal.dragging {
         step_scale := speed * (0.1 if (.Shift in ui.input.modifiers) else 1.0)
-        delta_px   := signal.drag_total_px.x / max(ui.dpi_scale, 0.25)
-        new_val    := clamp(ui.drag_start_value + delta_px * step_scale, min_val, max_val)
+        delta_px   := f64(signal.drag_total_px.x) / f64(max(ui.dpi_scale, 0.25))
+        raw_val    := clamp(ui.drag_start_value + delta_px * step_scale, min_f, max_f)
+        new_val: T
+        when intrinsics.type_is_integer(T) {
+            new_val = T(clamp(math.round(raw_val), min_f, max_f))
+        } else {
+            new_val = T(raw_val)
+        }
         if new_val != value^ {
             value^  = new_val
             changed = true
@@ -1253,7 +1272,10 @@ kit_drag_f32 :: proc(
         box_style.border_color = theme.lit
     }
 
-    display := fmt.tprintf(format, value^) if len(unit) == 0 else fmt.tprintf("%s %s", fmt.tprintf(format, value^), unit)
+    default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
+    active_fmt  := format if len(format) > 0 else default_fmt
+    formatted   := fmt.tprintf(active_fmt, value^)
+    display     := formatted if len(unit) == 0 else fmt.tprintf("%s %s", formatted, unit)
     _ = ui_push_box(ui, UI_Box{
         id     = box_id,
         flags  = { .Clickable, .Draggable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children },
@@ -1374,9 +1396,12 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
         text_centered    = true,
         text_color       = theme.ink,
     }
+    ui_push_parent(ui, 0)
+    defer ui_pop_parent(ui)
     _ = ui_push_box(ui, UI_Box{
         id            = ui_id_from_string(ui, "__tooltip", loc),
         flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text },
+        layer         = UI_LAYER_COUNT - 1, // Topmost layer (above modals & dropdowns)
         floating_rect = { tip_x, tip_y, tip_w, tip_h },
         style         = tip_style,
         text          = text,
