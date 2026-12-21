@@ -16,6 +16,7 @@ App_Desc :: struct {
     theme:             UI_Theme,   // Optional custom user-defined theme
     show_debug_hud:    bool,       // Start with Telemetry HUD open (otherwise press F11)
     disable_debug_hud: bool,       // Completely disable built-in F11 Telemetry HUD
+    custom_title_bar:  bool,       // Opt-in frameless Win32 title bar (use `kit_title_bar` in frame)
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -98,9 +99,10 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     defer if !ok do os_shutdown(&app.os)
 
     win, win_ok := os_window_create(&app.os, OS_Window_Desc{
-        width_px  = desc.width_px if desc.width_px > 0 else APP_DEFAULT_WIDTH_PX,
-        height_px = desc.height_px if desc.height_px > 0 else APP_DEFAULT_HEIGHT_PX,
-        title     = desc.title if len(desc.title) > 0 else "App",
+        width_px         = desc.width_px if desc.width_px > 0 else APP_DEFAULT_WIDTH_PX,
+        height_px        = desc.height_px if desc.height_px > 0 else APP_DEFAULT_HEIGHT_PX,
+        title            = desc.title if len(desc.title) > 0 else "App",
+        custom_title_bar = desc.custom_title_bar,
     })
     if !win_ok do return false
     app.window = win
@@ -241,6 +243,9 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
 
     if ui_end_frame(&app.ui) {
         app.os.needs_redraw = true
+    }
+    if .Custom_Title_Bar in win.flags {
+        app_sync_title_bar_hit_rects(app, win)
     }
     os_set_cursor(&app.os, app.ui.desired_cursor)
 

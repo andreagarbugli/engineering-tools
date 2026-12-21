@@ -19,11 +19,13 @@ FONT_SANS_600_TTF :: #load("fonts/ibm-plex-sans-latin-600.ttf")
 FONT_MONO_400_TTF :: #load("fonts/ibm-plex-mono-latin-400.ttf")
 FONT_MONO_500_TTF :: #load("fonts/ibm-plex-mono-latin-500.ttf")
 FONT_MONO_600_TTF :: #load("fonts/ibm-plex-mono-latin-600.ttf")
+// System UIcons (The Unlicense / Public Domain, 430 crisp 21x21 monochrome UI glyphs)
+FONT_ICONS_TTF    :: #load("fonts/system-uicons.ttf")
 
 GLYPH_CACHE_CAPACITY          :: 8192       // Power of 2 for bitmask probing
 GLYPH_SCRATCH_MAX_PX          :: 256        // Single-glyph upload scratch (64 KB vs 4 MB full shadow)
 TEXT_SHAPE_MEM_PER_FONT_BYTES :: 96 * 1024  // Fixed per-font kb_text_shape context arena
-TEXT_FONT_TABLE_ARENA_BYTES   :: 192 * 1024 // Startup arena for lazy kbts.FontFromMemory
+TEXT_FONT_TABLE_ARENA_BYTES   :: 256 * 1024 // Startup arena for lazy kbts.FontFromMemory
 TEXT_RUN_CACHE_CAPACITY       :: 4096       // Power of 2 for shaped-run cache
 TEXT_RUN_GLYPH_POOL_CAPACITY  :: 65536      // Flat pool of font-unit shaped glyphs
 #assert((GLYPH_CACHE_CAPACITY & (GLYPH_CACHE_CAPACITY - 1)) == 0)
@@ -36,6 +38,7 @@ Font_Id :: enum u8 {
 	Mono_400,
 	Mono_500,
 	Mono_600,
+	Icons,
 }
 
 Text_Font :: struct {
@@ -153,6 +156,7 @@ text_init :: proc(
 		.Mono_400 = FONT_MONO_400_TTF,
 		.Mono_500 = FONT_MONO_500_TTF,
 		.Mono_600 = FONT_MONO_600_TTF,
+		.Icons    = FONT_ICONS_TTF,
 	}
 	for id in Font_Id {
 		state.font_blobs[id] = custom_blobs[id] if len(custom_blobs[id]) > 0 else defaults[id]

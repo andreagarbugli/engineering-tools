@@ -80,6 +80,20 @@ w32_vk_to_key := [256]Key_Code{
 // =================================================================================================
 
 foreign import user32 "system:user32.lib"
+foreign import dwmapi "system:dwmapi.lib"
+
+W32_DWM_MARGINS :: struct {
+    cxLeftWidth:    w32.c_int,
+    cxRightWidth:   w32.c_int,
+    cyTopHeight:    w32.c_int,
+    cyBottomHeight: w32.c_int,
+}
+
+W32_NCCALCSIZE_PARAMS :: struct {
+    rgrc:  [3]w32.RECT,
+    lppos: rawptr,
+}
+
 @(default_calling_convention = "system")
 foreign user32 {
     MsgWaitForMultipleObjectsEx :: proc(
@@ -89,6 +103,35 @@ foreign user32 {
         dwWakeMask:     w32.DWORD,
         dwFlags:        w32.DWORD,
     ) -> w32.DWORD ---
+
+    GetSystemMetricsForDpi :: proc(nIndex: w32.c_int, dpi: w32.UINT) -> w32.c_int ---
+    IsZoomed               :: proc(hWnd: w32.HWND) -> w32.BOOL ---
+}
+
+@(default_calling_convention = "system")
+foreign dwmapi {
+    DwmExtendFrameIntoClientArea :: proc(hWnd: w32.HWND, pMarInset: ^W32_DWM_MARGINS) -> w32.HRESULT ---
+}
+
+W32_SM_CXFRAME       :: 32
+W32_SM_CYFRAME       :: 33
+W32_SM_CXPADDEDBORDER :: 92
+W32_WM_NCMOUSELEAVE  :: 0x02A2
+W32_HTCLIENT         :: 1
+W32_HTCAPTION        :: 2
+W32_HTMAXBUTTON      :: 9
+W32_HTLEFT           :: 10
+W32_HTRIGHT          :: 11
+W32_HTTOP            :: 12
+W32_HTTOPLEFT        :: 13
+W32_HTTOPRIGHT       :: 14
+W32_HTBOTTOM         :: 15
+W32_HTBOTTOMLEFT     :: 16
+W32_HTBOTTOMRIGHT    :: 17
+
+@(private = "file")
+w32_rect4_contains :: proc(rect: [4]i32, x, y: i32) -> bool {
+    return rect[2] > rect[0] && rect[3] > rect[1] && x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3]
 }
 
 // =================================================================================================
@@ -162,7 +205,108 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             w32.PostQuitMessage(0)
         }
 
+    case w32.WM_NCCALCSIZE:
+        if wparam != 0 && .Custom_Title_Bar in win.flags && .FullScreen not_in win.flags {
+            params := cast(^W32_NCCALCSIZE_PARAMS)uintptr(lparam)
+            if IsZoomed(hwnd) != w32.FALSE {
+                dpi       := w32.GetDpiForWindow(hwnd)
+                if dpi == 0 do dpi = 96
+                pad_frame := GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)
+                frame_x   := GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + pad_frame
+                frame_y   := GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + pad_frame
+                params.rgrc[0].left   += frame_x
+                params.rgrc[0].right  -= frame_x
+                params.rgrc[0].top    += frame_y
+                params.rgrc[0].bottom -= frame_y
+            }
+            result = 0
+        } else {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+    case w32.WM_NCHITTEST:
+        if .Custom_Title_Bar in win.flags && .FullScreen not_in win.flags {
+            pt := w32.POINT{ x = w32.GET_X_LPARAM(lparam), y = w32.GET_Y_LPARAM(lparam) }
+            w32.ScreenToClient(hwnd, &pt)
+            crect: w32.RECT
+            w32.GetClientRect(hwnd, &crect)
+
+            dpi := w32.GetDpiForWindow(hwnd)
+            if dpi == 0 do dpi = 96
+            border_x := max(i32(GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
+            border_y := max(i32(GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
+            top_grip := min(border_y, 5) // Slim top resize grip so title bar controls stay easy to click
+
+            maximized := IsZoomed(hwnd) != w32.FALSE
+            if !maximized {
+                on_left   := pt.x < border_x
+                on_right  := pt.x >= crect.right - border_x
+                on_top    := pt.y < top_grip
+                on_bottom := pt.y >= crect.bottom - border_y
+
+                if on_top && on_left        do return W32_HTTOPLEFT
+                if on_top && on_right       do return W32_HTTOPRIGHT
+                if on_bottom && on_left     do return W32_HTBOTTOMLEFT
+                if on_bottom && on_right    do return W32_HTBOTTOMRIGHT
+                if on_left                  do return W32_HTLEFT
+                if on_right                 do return W32_HTRIGHT
+                if on_top                   do return W32_HTTOP
+                if on_bottom                do return W32_HTBOTTOM
+            }
+
+            if win.title_bar_height_px > 0 && pt.y >= 0 && pt.y < win.title_bar_height_px {
+                if w32_rect4_contains(win.title_bar_max_rect_px, pt.x, pt.y) {
+                    return W32_HTMAXBUTTON // Native Windows 11 Snap Layouts flyout!
+                }
+                for rect_idx in 0 ..< win.title_bar_client_rect_count {
+                    if w32_rect4_contains(win.title_bar_client_rects_px[rect_idx], pt.x, pt.y) {
+                        return W32_HTCLIENT
+                    }
+                }
+                return W32_HTCAPTION
+            }
+            return W32_HTCLIENT
+        } else {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+    case w32.WM_NCMOUSEMOVE:
+        if .Custom_Title_Bar in win.flags {
+            hover_max := wparam == W32_HTMAXBUTTON
+            if win.title_bar_max_hovered != hover_max {
+                win.title_bar_max_hovered = hover_max
+                os.needs_redraw = true
+            }
+        }
+        result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    case W32_WM_NCMOUSELEAVE:
+        if win.title_bar_max_hovered {
+            win.title_bar_max_hovered = false
+            os.needs_redraw = true
+        }
+        result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    case w32.WM_NCLBUTTONDOWN:
+        if .Custom_Title_Bar in win.flags && wparam == W32_HTMAXBUTTON {
+            // Suppress legacy Win32 non-client button chrome; toggle on release instead.
+            result = 0
+        } else {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+    case w32.WM_NCLBUTTONUP:
+        if .Custom_Title_Bar in win.flags && wparam == W32_HTMAXBUTTON {
+            os_window_toggle_maximize(os, handle)
+            result = 0
+        } else {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
     case w32.WM_MOUSEMOVE:
+        if win.title_bar_max_hovered {
+            win.title_bar_max_hovered = false
+        }
         client_x_px := w32.GET_X_LPARAM(lparam)
         client_y_px := w32.GET_Y_LPARAM(lparam)
         screen_pt   := w32.POINT{ x = client_x_px, y = client_y_px }
@@ -309,6 +453,11 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         }
 
         win.is_minimized = wparam == w32.SIZE_MINIMIZED || width_px == 0 || height_px == 0
+        if wparam == w32.SIZE_MAXIMIZED {
+            win.flags += { .Maximized }
+        } else if wparam == w32.SIZE_RESTORED {
+            win.flags -= { .Maximized }
+        }
         if win.needs_resize && os.on_live_resize != nil {
             os.on_live_resize(os.on_live_resize_data, handle)
         }
@@ -450,6 +599,7 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         gen       = next_gen,
         occupied  = true,
         dpi_scale = dpi_scale,
+        flags     = { .Custom_Title_Bar } if desc.custom_title_bar else {},
     }
 
     window_style := w32.WS_OVERLAPPEDWINDOW
@@ -493,6 +643,20 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
     dark_true := w32.TRUE
     w32.DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_true, size_of(dark_true))
 
+    if desc.custom_title_bar {
+        // 1 px DWM frame extension keeps crisp Win11 rounded corners + drop shadow without glass bleed.
+        margins := W32_DWM_MARGINS{ cyTopHeight = 1 }
+        DwmExtendFrameIntoClientArea(hwnd, &margins)
+        w32.SetWindowPos(
+            hwnd, nil, 0, 0, 0, 0,
+            w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOZORDER | w32.SWP_FRAMECHANGED,
+        )
+        if w32.GetClientRect(hwnd, &client_rect) {
+            slot.client_width_px  = client_rect.right  - client_rect.left
+            slot.client_height_px = client_rect.bottom - client_rect.top
+        }
+    }
+
     return OS_Window_Handle{ index = u16(slot_index), gen = slot.gen }, true
 }
 
@@ -513,6 +677,31 @@ os_window_set_title :: proc(os: ^OS_State, handle: OS_Window_Handle, title: stri
     win := os_window_get(os, handle)
     title_wstr := w32.utf8_to_wstring(title)
     w32.SetWindowTextW(win.hwnd, title_wstr)
+}
+
+os_window_minimize :: proc(os: ^OS_State, handle: OS_Window_Handle) {
+    win := os_window_get(os, handle)
+    w32.ShowWindow(win.hwnd, w32.SW_MINIMIZE)
+}
+
+os_window_toggle_maximize :: proc(os: ^OS_State, handle: OS_Window_Handle) {
+    win := os_window_get(os, handle)
+    if IsZoomed(win.hwnd) != w32.FALSE {
+        w32.ShowWindow(win.hwnd, w32.SW_RESTORE)
+    } else {
+        w32.ShowWindow(win.hwnd, w32.SW_MAXIMIZE)
+    }
+}
+
+os_window_close :: proc(os: ^OS_State, handle: OS_Window_Handle) {
+    win := os_window_get(os, handle)
+    w32.PostMessageW(win.hwnd, w32.WM_CLOSE, 0, 0)
+}
+
+@(require_results)
+os_window_is_maximized :: proc(os: ^OS_State, handle: OS_Window_Handle) -> bool {
+    win := os_window_get(os, handle)
+    return .Maximized in win.flags
 }
 
 @(require_results)

@@ -364,19 +364,9 @@ studio_build_scene :: proc(app: ^App_State) {
 	TOPBAR_H_PX :: f32(36)
 	STATUSBAR_H_PX :: f32(24)
 
-	// 1. Title / workspace bar
-	if fw.kit_row(
-		k,
-		{
-			id = "topbar",
-			width = fw.size_grow(),
-			height = fw.size_px(TOPBAR_H_PX),
-			pad_px = {10, 0},
-			gap_px = 10,
-			cross_align = .Center,
-		},
-	) {
-		fw.kit_mono(k, "haze", .Primary, 13.0)
+	// 1. Integrated frameless title / workspace bar (native drag, Aero Snap, Win11 HTMAXBUTTON!)
+	if fw.kit_title_bar(&app.host, TOPBAR_H_PX) {
+		fw.kit_mono(k, "haze", .Accent, 13.0)
 
 		ws_well_style := fw.style_well(t)
 		ws_well_style.radii_px = fw.radii_all(7)
@@ -399,13 +389,18 @@ studio_build_scene :: proc(app: ^App_State) {
 		}
 
 		fw.kit_spacer(k)
-		if fw.kit_button(k, "Reset###ws_reset").clicked {
+		if fw.kit_icon_button(k, "ws_reset", .Refresh, {variant = .Ghost, size = .Sm}, 14.0).clicked {
 			fw.dock_select_workspace(&app.dock, app.dock.active_workspace)
 		}
+		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Primary if app.host.debug_hud.open else .Ghost, size = .Sm}, 14.0).clicked {
+			app.host.debug_hud.open = !app.host.debug_hud.open
+		}
 		fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
-		if fw.kit_button(k, "Light###theme" if app.theme_kind == .Dark else "Dark###theme").clicked {
+		theme_icon: fw.UI_Icon = .Sun if app.theme_kind == .Dark else .Moon
+		if fw.kit_icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm}, 14.0).clicked {
 			app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
 		}
+		fw.kit_title_bar_window_controls(&app.host)
 	}
 
 	// 2. Solve headless Dock_Tree into exact viewport bounds and render every docked group

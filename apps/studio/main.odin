@@ -143,9 +143,10 @@
         text-area mode), wired into `studio` (`script` + `log`) & `demo_data`.
         (Future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
         `core:diff` schedule/config diff view + Find/Replace via `core:text/match`.)
-  - [ ] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `RHI_Texture_Handle` + RGBA8 SRV +
-        `PRIM_KIND_IMAGE` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
-        unlocks Pattern A offscreen 3D/custom-shader viewports with zero UI batch splitting).
+  - [x] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `RHI_Texture_Handle` + RGBA8 SRV +
+        `Primitive_Kind.Image` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
+        unlocks Pattern A offscreen viewports + frosted/liquid glass effects) + embedded public-domain
+        System UIcons TTF (`Font_Id.Icons`, `kit_icon`, `kit_icon_button`, The Unlicense).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
         * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
@@ -161,7 +162,8 @@
 
   [P3 — STUDIO SHELL, COMMANDS & PACKS (M5)]
   - [ ] Shared workspace selection + Back/Forward navigation + Find + `Ctrl+K` Command Palette.
-  - [ ] Custom Win32 title bar (`WM_NCCALCSIZE` / `WM_NCHITTEST` preserving Win11 `HTMAXBUTTON`).
+  - [x] Custom Win32 title bar (`WM_NCCALCSIZE` / `WM_NCHITTEST` preserving Win11 `HTMAXBUTTON`
+        Snap Layouts, DWM shadow/rounded corners, and automatic interactive control hit-testing).
   - [ ] Sub-package split & compile-time vertical `packs/` (`automation`, `telco` stub).
   - [ ] Workspace persistence: Save custom layouts ("Mine N") + round-trip reload.
 
@@ -509,10 +511,11 @@ main :: proc() {
 	if fw.app_init(
 		&app.host,
 		{
-			width_px = 1280,
-			height_px = 720,
-			title = "Engineering Tools",
-			theme_kind = app.theme_kind,
+			width_px         = 1280,
+			height_px        = 720,
+			title            = "Engineering Tools",
+			theme_kind       = app.theme_kind,
+			custom_title_bar = true,
 		},
 	) {
 		defer fw.app_shutdown(&app.host)

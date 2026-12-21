@@ -236,7 +236,7 @@ kit_dock_group :: proc(
                             }
 
                             close_style := UI_Box_Style{
-                                font_id       = .Sans_500,
+                                font_id       = .Icons,
                                 font_size_px  = 12.0,
                                 text_centered = true,
                                 text_color    = theme.ink if close_sig.hovered else theme.dim,
@@ -253,7 +253,7 @@ kit_dock_group :: proc(
                                 flags = close_flags,
                                 size  = { size_px(18), size_px(18) },
                                 style = close_style,
-                                text  = "×" if show_close else "",
+                                text  = ui_icon_str(.Close) if show_close else "",
                             })
                         }
                     }
@@ -397,7 +397,7 @@ kit_dock_group :: proc(
                 }
 
                 add_style := UI_Box_Style{
-                    font_id       = .Sans_500,
+                    font_id       = .Icons,
                     font_size_px  = 13.5,
                     text_centered = true,
                     text_color    = theme.lime_line if add_open else (theme.ink if add_sig.hovered else theme.dim),
@@ -412,44 +412,36 @@ kit_dock_group :: proc(
                     flags = add_flags,
                     size  = { size_px(22), size_px(20) },
                     style = add_style,
-                    text  = "+",
+                    text  = ui_icon_str(.Plus),
                 })
             }
 
             if .Hide_Max_Button not_in desc.flags {
-                max_flags := UI_Box_Flags{ .Clickable }
+                max_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
                 max_id    := ui_id_from_int(ui, "dock_max", int(group_idx))
                 max_sig   := ui_interact(ui, max_id, max_flags)
                 if max_sig.clicked {
                     toggle_max = true
                 }
 
-                max_btn_style := UI_Box_Style{ radii_px = radii_all(4) }
+                max_btn_style := UI_Box_Style{
+                    font_id       = .Icons,
+                    font_size_px  = 12.5,
+                    text_centered = true,
+                    text_color    = theme.lime_line if is_maximized else (theme.ink if max_sig.hovered else theme.dim),
+                    radii_px      = radii_all(4),
+                }
                 if max_sig.hovered || is_maximized {
+                    max_flags += { .Draw_Background }
                     max_btn_style.fill_color = theme.face2
                 }
-                if ui_row(ui, {
-                    id_override = max_id,
-                    width       = size_px(22),
-                    height      = size_px(20),
-                    pad_px      = { 6, 0 },
-                    cross_align = .Center,
-                    flags       = max_flags,
-                    style       = max_btn_style,
-                }) {
-                    icon_color := theme.lime_line if is_maximized else (theme.ink if max_sig.hovered else theme.dim)
-                    _ = ui_push_box(ui, {
-                        id    = ui_id_from_string(ui, "__max_ico"),
-                        flags = { .Draw_Border } | ({ .Draw_Background } if is_maximized else {}),
-                        size  = { size_px(9), size_px(9) },
-                        style = UI_Box_Style{
-                            fill_color   = theme.sel2 if is_maximized else 0,
-                            border_color = icon_color,
-                            borders_px   = { 2, 1, 1, 1 },
-                            radii_px     = radii_all(1.5),
-                        },
-                    })
-                }
+                _ = ui_push_box(ui, {
+                    id    = max_id,
+                    flags = max_flags,
+                    size  = { size_px(22), size_px(20) },
+                    style = max_btn_style,
+                    text  = ui_icon_str(.Contract if is_maximized else .Maximise),
+                })
             }
         }
 
