@@ -76,15 +76,15 @@ kit_make :: proc(ui: ^UI_State, theme: ^UI_Theme) -> UI_Kit {
     }
 }
 
-@(private = "file")
-kit_tone_color :: proc(t: ^UI_Theme, tone: Kit_Tone) -> Color_Rgba8_Packed {
+@(private)
+kit_tone_color :: proc(theme: ^UI_Theme, tone: Kit_Tone) -> Color_Rgba8_Packed {
     switch tone {
-    case .Primary:   return t.ink
-    case .Secondary: return t.ink2
-    case .Dim:       return t.dim
-    case .Accent:    return t.lime_line
+    case .Primary:   return theme.ink
+    case .Secondary: return theme.ink2
+    case .Dim:       return theme.dim
+    case .Accent:    return theme.lime_line
     }
-    return t.ink
+    return theme.ink
 }
 
 // =================================================================================================

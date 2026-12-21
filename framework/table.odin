@@ -1,0 +1,472 @@
+package framework
+
+import "base:runtime"
+import "core:fmt"
+import "core:testing"
+
+// =================================================================================================
+// Shared O(1) Virtualized List Clipper & Generic Virtualized Table (`kit_table`)
+// =================================================================================================
+
+TABLE_COLUMN_CAPACITY :: 16
+
+Kit_List_Range :: struct {
+	first_row:      int,
+	last_row:       int, // Exclusive: iterate `for row_idx in range.first_row ..< range.last_row`
+	top_spacer_px:  f32, // Logical px spacer above visible rows
+	bot_spacer_px:  f32, // Logical px spacer below visible rows
+}
+
+@(require_results)
+kit_list_range_compute :: proc(
+	scroll_y_logical_px: f32,
+	view_height_logical_px: f32,
+	row_count: int,
+	row_height_px: f32,
+	overscan_rows := 2,
+) -> Kit_List_Range {
+	if row_count <= 0 || row_height_px <= 0 do return {}
+
+	first_row := clamp(int(scroll_y_logical_px / row_height_px) - overscan_rows, 0, row_count)
+	last_row := clamp(
+		int((scroll_y_logical_px + view_height_logical_px) / row_height_px) + 1 + overscan_rows,
+		first_row,
+		row_count,
+	)
+
+	return Kit_List_Range{
+		first_row     = first_row,
+		last_row      = last_row,
+		top_spacer_px = f32(first_row) * row_height_px,
+		bot_spacer_px = f32(row_count - last_row) * row_height_px,
+	}
+}
+
+@(require_results)
+kit_list_range :: proc(
+	ui: ^UI_State,
+	scroll_id: UI_Id,
+	row_count: int,
+	row_height_px: f32,
+	overscan_rows := 2,
+) -> Kit_List_Range {
+	scale := max(ui.dpi_scale, 0.25)
+	offset_px, _, view_px, has_scroll := ui_scroll_info(ui, scroll_id)
+	scroll_y_logical_px := (offset_px.y / scale) if has_scroll else 0.0
+	view_height_logical_px := (view_px.y / scale) if (has_scroll && view_px.y > 0) else 600.0
+
+	return kit_list_range_compute(
+		scroll_y_logical_px,
+		view_height_logical_px,
+		row_count,
+		row_height_px,
+		overscan_rows,
+	)
+}
+
+Kit_Sort_Direction :: enum u8 {
+	None,
+	Asc,
+	Desc,
+}
+
+Kit_Table_Align :: enum u8 {
+	Left,
+	Right,
+	Center,
+}
+
+Kit_Table_Column :: struct {
+	title:        string,
+	width_px:     f32,
+	min_width_px: f32,
+	align:        Kit_Table_Align,
+	sortable:     bool,
+	resizable:    bool,
+}
+
+Kit_Table_State :: struct {
+	columns:             [TABLE_COLUMN_CAPACITY]Kit_Table_Column,
+	column_count:        int,
+	sort_column:         int, // -1 = unsorted
+	sort_direction:      Kit_Sort_Direction,
+	row_height_px:       f32,
+	header_height_px:    f32,
+
+	// Per-frame outputs populated by kit_table:
+	range:               Kit_List_Range,
+	sort_changed:        bool,
+	clicked_row:         int, // -1 if none
+
+	// Internal column resize drag state:
+	resizing_column:     int, // -1 = none
+	resize_start_x_px:   f32,
+	resize_start_w_px:   f32,
+}
+
+kit_table_init :: proc(
+	state: ^Kit_Table_State,
+	columns: []Kit_Table_Column,
+	row_height_px: f32 = 24.0,
+) {
+	assert(state != nil && len(columns) <= TABLE_COLUMN_CAPACITY)
+	state^ = {}
+	state.column_count     = len(columns)
+	state.sort_column      = -1
+	state.row_height_px    = row_height_px
+	state.header_height_px = 26.0
+	state.resizing_column  = -1
+	state.clicked_row      = -1
+
+	for col_idx in 0 ..< len(columns) {
+		column := columns[col_idx]
+		if column.width_px <= 0     do column.width_px = 100.0
+		if column.min_width_px <= 0 do column.min_width_px = 40.0
+		state.columns[col_idx] = column
+	}
+}
+
+@(private = "file")
+kit_table_total_width_px :: proc(state: ^Kit_Table_State) -> f32 {
+	total_width_px := f32(0)
+	for col_idx in 0 ..< state.column_count {
+		total_width_px += state.columns[col_idx].width_px
+	}
+	return total_width_px
+}
+
+@(private = "file")
+kit_table_pop :: proc(
+	kit: UI_Kit,
+	_: string,
+	state: ^Kit_Table_State,
+	_: int,
+	_: runtime.Source_Code_Location,
+	entered: bool,
+) {
+	if !entered do return
+	if state.range.bot_spacer_px > 0 {
+		_ = ui_push_box(
+			kit.ui,
+			UI_Box{
+				id   = ui_id_from_string(kit.ui, "__tbl_bot"),
+				size = {size_px(1), size_px(state.range.bot_spacer_px)},
+			},
+		)
+	}
+	// Emit automatic 2D scrollbars for body, then pop body + outer table column.
+	body_box := &kit.ui.boxes[kit.ui.parent_stack[kit.ui.parent_depth - 1]]
+	kit_scrollbar_overlay(kit, body_box.id, body_box.flags)
+	ui_pop_parent(kit.ui) // body
+	ui_pop_parent(kit.ui) // outer table col
+}
+
+@(deferred_in_out = kit_table_pop)
+kit_table :: proc(
+	kit: UI_Kit,
+	id_str: string,
+	state: ^Kit_Table_State,
+	row_count: int,
+	loc := #caller_location,
+) -> bool {
+	assert(state != nil && state.column_count > 0)
+	theme := kit.theme
+	ui    := kit.ui
+	scale := ui.dpi_scale
+
+	state.sort_changed = false
+	state.clicked_row  = -1
+
+	// Active column resize drag (0-lag mouse delta)
+	if state.resizing_column >= 0 {
+		if .Left not_in ui.input.mouse_down {
+			state.resizing_column = -1
+		} else {
+			column := &state.columns[state.resizing_column]
+			delta_x_logical := (ui.input.mouse_pos_px.x - state.resize_start_x_px) / max(scale, 0.25)
+			column.width_px = max(state.resize_start_w_px + delta_x_logical, column.min_width_px)
+			os_set_cursor(ui.os, .Resize_EW)
+			ui_request_redraw(ui)
+		}
+	}
+
+	outer_style := UI_Box_Style{
+		fill_color   = theme.well,
+		border_color = theme.edge,
+		borders_px   = borders_all(1),
+		radii_px     = radii_all(theme.radius_key_px),
+	}
+	if !ui_push_container(
+		ui,
+		.Col,
+		{
+			id     = id_str,
+			width  = size_grow(),
+			height = size_grow(),
+			flags  = {.Clip_Children},
+			style  = outer_style,
+		},
+		loc,
+	) {
+		return false
+	}
+
+	// Read body's scroll_x so sticky header tracks horizontal scrolling cleanly.
+	body_id := ui_id_from_string(ui, "__tbl_body")
+	body_scroll_px, _, _, has_body_scroll := ui_scroll_info(ui, body_id)
+	scroll_x_px := body_scroll_px.x if has_body_scroll else 0.0
+
+	// 1. Sticky Header Row (clipped, scrolled horizontally via offset)
+	header_style := UI_Box_Style{
+		fill_color   = theme.face1,
+		borders_px   = {0, 0, 1, 0},
+		border_color = theme.edge,
+	}
+	if ui_push_container(
+		ui,
+		.Row,
+		{
+			id          = "__tbl_hdr",
+			width       = size_grow(),
+			height      = size_px(state.header_height_px),
+			cross_align = .Center,
+			flags       = {.Clip_Children},
+			style       = header_style,
+		},
+	) {
+		// Sync sticky header horizontal shift with body's scroll_x.
+		header_box := &ui.boxes[ui.parent_stack[ui.parent_depth - 1]]
+		header_box.scroll_offset_px.x = scroll_x_px
+
+		for col_idx in 0 ..< state.column_count {
+			column     := &state.columns[col_idx]
+			hdr_id_str := fmt.tprintf("__hdr_%d", col_idx)
+			hdr_flags  := UI_Box_Flags{.Draw_Text, .Clip_Children} | ({.Clickable} if column.sortable else {})
+			hdr_id     := ui_id_from_string(ui, hdr_id_str)
+			hdr_signal := ui_interact(ui, hdr_id, hdr_flags) if column.sortable else {}
+
+			if column.sortable && hdr_signal.clicked {
+				if state.sort_column != col_idx {
+					state.sort_column    = col_idx
+					state.sort_direction = .Asc
+				} else if state.sort_direction == .Asc {
+					state.sort_direction = .Desc
+				} else {
+					state.sort_column    = -1
+					state.sort_direction = .None
+				}
+				state.sort_changed = true
+			}
+
+			label := column.title
+			is_sorted := state.sort_column == col_idx && state.sort_direction != .None
+			if is_sorted {
+				arrow := " ▲" if state.sort_direction == .Asc else " ▼"
+				label = fmt.tprintf("%s%s", column.title, arrow)
+			}
+
+			cell_style := UI_Box_Style{
+				font_id        = .Sans_600,
+				font_size_px   = 11.5,
+				text_vcentered = true,
+				text_centered  = column.align == .Center,
+				text_overflow  = .Ellipsis,
+				text_color     = theme.lime_line if is_sorted else (theme.ink if hdr_signal.hovered else theme.ink2),
+				borders_px     = {0, 1, 0, 0},
+				border_color   = theme.hair,
+			}
+			if hdr_signal.hovered {
+				hdr_flags += {.Draw_Background}
+				cell_style.fill_color = theme.face2
+			}
+
+			_ = ui_push_box(
+				ui,
+				UI_Box{
+					id     = hdr_id,
+					flags  = hdr_flags | {.Draw_Border},
+					size   = {size_px(column.width_px), size_px(state.header_height_px)},
+					pad_px = {8, 0},
+					style  = cell_style,
+					text   = label,
+				},
+			)
+
+			// 6 px invisible drag handle on right edge of resizable column
+			if column.resizable {
+				if hdr_rect, has_rect := ui_last_rect(ui, hdr_id); has_rect && hdr_rect.width_px > 0 {
+					grab_width_px := 6.0 * scale
+					grab_rect := UI_Rect{
+						x_px      = hdr_rect.x_px + hdr_rect.width_px - grab_width_px * 0.5,
+						y_px      = hdr_rect.y_px,
+						width_px  = grab_width_px,
+						height_px = hdr_rect.height_px,
+					}
+					resize_id     := ui_id_from_string(ui, fmt.tprintf("__col_res_%d", col_idx))
+					resize_signal := ui_interact(ui, resize_id, {.Clickable, .Draggable})
+					if resize_signal.hovered || state.resizing_column == col_idx {
+						os_set_cursor(ui.os, .Resize_EW)
+					}
+					if resize_signal.pressed {
+						state.resizing_column   = col_idx
+						state.resize_start_x_px = ui.input.mouse_pos_px.x
+						state.resize_start_w_px = column.width_px
+					}
+					_ = ui_push_box(
+						ui,
+						UI_Box{id = resize_id, flags = {.Floating}, floating_rect = grab_rect},
+					)
+				}
+			}
+		}
+		ui_pop_parent(ui)
+	}
+
+	// 2. Virtualized Scroll Body
+	_ = ui_push_container(
+		ui,
+		.Col,
+		{
+			id     = "__tbl_body",
+			width  = size_grow(),
+			height = size_grow(),
+			flags  = {.Scroll_X, .Scroll_Y},
+		},
+	)
+
+	state.range = kit_list_range(ui, body_id, row_count, state.row_height_px)
+	if state.range.top_spacer_px > 0 {
+		_ = ui_push_box(
+			ui,
+			UI_Box{
+				id   = ui_id_from_string(ui, "__tbl_top"),
+				size = {size_px(kit_table_total_width_px(state)), size_px(state.range.top_spacer_px)},
+			},
+		)
+	}
+	return true
+}
+
+@(private = "file")
+kit_table_row_pop :: proc(
+	kit: UI_Kit,
+	_: ^Kit_Table_State,
+	_: int,
+	_: bool,
+	_: runtime.Source_Code_Location,
+	entered: bool,
+) {
+	if entered do ui_pop_parent(kit.ui)
+}
+
+@(deferred_in_out = kit_table_row_pop)
+kit_table_row :: proc(
+	kit: UI_Kit,
+	state: ^Kit_Table_State,
+	row_idx: int,
+	selected: bool,
+	loc := #caller_location,
+) -> bool {
+	theme  := kit.theme
+	id_str := fmt.tprintf("__r_%d", row_idx)
+	row_id := ui_id_from_string(kit.ui, id_str, loc)
+	signal := ui_interact(kit.ui, row_id, {.Clickable})
+	if signal.clicked {
+		state.clicked_row = row_idx
+	}
+
+	row_style := UI_Box_Style{
+		borders_px   = {0, 0, 1, 0},
+		border_color = theme.hair,
+	}
+	if selected {
+		row_style.fill_color   = theme.sel1
+		row_style.borders_px   = {0, 0, 1, 2}
+		row_style.border_color = theme.lime_line
+	} else if signal.hovered {
+		row_style.fill_color = theme.face1
+	} else if (row_idx & 1) == 1 {
+		row_style.fill_color = color_with_alpha(theme.face1, 80)
+	}
+
+	return ui_push_container(
+		kit.ui,
+		.Row,
+		{
+			id          = id_str,
+			width       = size_px(kit_table_total_width_px(state)),
+			height      = size_px(state.row_height_px),
+			cross_align = .Center,
+			flags       = {.Clickable},
+			style       = row_style,
+		},
+		loc,
+	)
+}
+
+kit_table_cell :: proc(
+	kit: UI_Kit,
+	state: ^Kit_Table_State,
+	col_idx: int,
+	text: string,
+	tone: Kit_Tone = .Primary,
+	mono := false,
+	loc := #caller_location,
+) {
+	assert(col_idx >= 0 && col_idx < state.column_count)
+	column := &state.columns[col_idx]
+	_ = ui_push_box(
+		kit.ui,
+		UI_Box{
+			id     = ui_id_from_string(kit.ui, fmt.tprintf("__c_%d", col_idx), loc),
+			flags  = {.Draw_Text, .Clip_Children},
+			size   = {size_px(column.width_px), size_px(state.row_height_px)},
+			pad_px = {8, 0},
+			text   = text,
+			style  = UI_Box_Style{
+				font_id        = .Mono_400 if mono else .Sans_400,
+				font_size_px   = 11.5 if mono else 12.0,
+				text_color     = kit_tone_color(kit.theme, tone),
+				text_vcentered = true,
+				text_centered  = column.align == .Center,
+				text_overflow  = .Ellipsis,
+			},
+		},
+	)
+}
+
+kit_table_cell_f :: proc(
+	kit: UI_Kit,
+	state: ^Kit_Table_State,
+	col_idx: int,
+	format: string,
+	args: ..any,
+	tone: Kit_Tone = .Primary,
+	mono := false,
+	allocator := context.temp_allocator,
+	loc := #caller_location,
+) {
+	kit_table_cell(
+		kit,
+		state,
+		col_idx,
+		fmt.aprintf(format, ..args, allocator = allocator),
+		tone,
+		mono,
+		loc,
+	)
+}
+
+@(test)
+test_kit_list_range :: proc(testing_ctx: ^testing.T) {
+	empty_range := kit_list_range_compute(0, 400, 0, 24)
+	testing.expect_value(testing_ctx, empty_range.first_row, 0)
+	testing.expect_value(testing_ctx, empty_range.last_row, 0)
+
+	// 10,000 rows scrolled halfway down (120,000 px / 24 px = row 5000)
+	mid_range := kit_list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
+	testing.expect_value(testing_ctx, mid_range.first_row, 4998)
+	testing.expect_value(testing_ctx, mid_range.last_row, 5013)
+	testing.expect_value(testing_ctx, mid_range.top_spacer_px, f32(4998 * 24))
+	testing.expect_value(testing_ctx, mid_range.bot_spacer_px, f32((10_000 - 5013) * 24))
+}

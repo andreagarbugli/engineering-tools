@@ -115,7 +115,7 @@
   - [ ] Evaluate `UI_Signal_Flags` (`bit_set`) when widget signals grow beyond ~15 states.
 
   [P1 — CORE GENERIC WIDGETS & DOCUMENT ARCHITECTURE]
-  - [ ] Pure-data Project Document (`model`) + POD `App_Command` union + VCS-style flat-pool Commit
+  - [x] Pure-data Project Document (`model`) + POD `App_Command` union + VCS-style flat-pool Commit
         DAG (`Undo_Tree` with branching, coalescing, deterministic before/after POD deltas, `Ctrl+Z/Y`)
         + `SPSC_Ring` + background worker with `app_wake` (`PostMessageW`) for heavy compute & I/O.
   - [ ] Virtualized Table (10k+ rows in O(visible rows), sticky headers, column resize/sort,
@@ -169,6 +169,11 @@
         UIPainter backend behind the same primitive interface.
   - [ ] Domain vertical: TSN schedule synthesis, discrete-event simulation, YANG/NETCONF deploy,
         PCAP dissector, real-time plots/OPC UA telemetry.
+  - [ ] Auto-Updates & Private Distribution (background worker + `app_wake`, zero startup block):
+        * Signed static manifest (Ed25519 + SHA-256 via `core:crypto`), versioned per-user install
+          (`%LOCALAPPDATA%` + atomic `current` flip + automatic crash rollback + `--restore-session`)
+        * Private releases via Cloudflare R2 / Backblaze B2 (zero egress) + tiny Worker pre-signed
+          URLs, plus `--no-update` & on-prem mirror URL for air-gapped industrial/OT networks.
   - [ ] Parallel C implementation of the OS layer and scheduler/simulator (hash-verified vs Odin).
   - [ ] Cross-platform & extras: Linux (X11/Wayland) + Vulkan + macOS Metal, Lua scripting,
         glTF 3D plant twin (`cgltf`), and screen-reader accessibility (AccessKit / UI Automation).

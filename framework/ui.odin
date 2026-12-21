@@ -662,7 +662,7 @@ ui_pop_parent :: proc(ui: ^UI_State) {
 }
 
 @(private)
-ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc: runtime.Source_Code_Location) -> bool {
+ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc := #caller_location) -> bool {
     id           := ui_id_from_string(ui, desc.id, loc)
     flags        := desc.flags | ui_draw_flags_from_style(desc.style)
     has_scroll_x := .Scroll_X in flags
@@ -1541,138 +1541,130 @@ ui_resolve_main_axis_sizes :: proc(
 }
 
 @(private = "file")
+ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
+    axis_idx    := int(axis)
+    scroll_flag := UI_Box_Flag.Scroll_X if axis == .Row else .Scroll_Y
+
+    for box_idx := ui.box_count - 1; box_idx >= 1; box_idx -= 1 {
+        box := &ui.boxes[box_idx]
+        if axis == .Row {
+            box.text_size_px   = {}
+            box.first_line     = 0
+            box.line_count     = 0
+            box.line_height_px = 0
+        }
+
+        if .Floating in box.flags {
+            if axis == .Row {
+                box.computed_size_px = { box.floating_rect.width_px, box.floating_rect.height_px }
+            }
+            continue
+        }
+
+        if axis == .Row && .Draw_Text in box.flags && len(box.text) > 0 && box.style.font_size_px > 0 {
+            box.text_size_px = text_measure(box.style.font_size_px * scale, box.text, box.style.font_id)
+        }
+
+        children_px: f32 = 0
+        flow_child_count: u32 = 0
+        for child_idx := box.first_child; child_idx >= 0; child_idx = ui.boxes[child_idx].next_sibling {
+            child := &ui.boxes[child_idx]
+            if .Floating in child.flags do continue
+            flow_child_count += 1
+            if box.axis == axis {
+                children_px += child.computed_size_px[axis_idx]
+            } else if child.computed_size_px[axis_idx] > children_px {
+                children_px = child.computed_size_px[axis_idx]
+            }
+        }
+        if box.axis == axis && flow_child_count > 1 {
+            children_px += box.gap_px * scale * f32(flow_child_count - 1)
+        }
+
+        pad_px := box.pad_px[axis_idx] * scale
+        min_px := box.min_size_px[axis_idx] * scale
+        text_dim_px: f32
+        if axis == .Row {
+            text_dim_px = 0.0 if (box.style.text_overflow != .Clip && box.size[0].kind == .Grow) else math.ceil(box.text_size_px.x)
+        } else {
+            text_dim_px = f32(box.line_count) * box.line_height_px if box.line_count > 0 else box.text_size_px.y
+        }
+        intrinsic_px := max(text_dim_px, children_px) + pad_px * 2
+
+        switch box.size[axis_idx].kind {
+        case .Fixed_Px:
+            box.computed_size_px[axis_idx] = box.size[axis_idx].value * scale
+        case .Fit:
+            box.computed_size_px[axis_idx] = max(intrinsic_px, min_px)
+        case .Grow:
+            box.computed_size_px[axis_idx] = min_px if (scroll_flag in box.flags) else max(intrinsic_px, min_px)
+        case .Percent:
+            box.computed_size_px[axis_idx] = min_px
+        }
+    }
+}
+
+@(private = "file")
+ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_px, gap_px, scale: f32) {
+    axis_idx    := int(axis)
+    scroll_flag := UI_Box_Flag.Scroll_X if axis == .Row else .Scroll_Y
+
+    if box.axis == axis {
+        ui_resolve_main_axis_sizes(ui, box, axis_idx, inner_px, gap_px, scroll_flag not_in box.flags, scale)
+        return
+    }
+
+    for child_idx := box.first_child; child_idx >= 0; child_idx = ui.boxes[child_idx].next_sibling {
+        child := &ui.boxes[child_idx]
+        if .Floating in child.flags do continue
+        child_min_px := child.min_size_px[axis_idx] * scale
+        switch child.size[axis_idx].kind {
+        case .Percent:
+            child.computed_size_px[axis_idx] = max(child_min_px, inner_px * child.size[axis_idx].value)
+        case .Grow:
+            child.computed_size_px[axis_idx] = max(child_min_px, inner_px)
+        case .Fit:
+            if axis == .Row && child.style.text_overflow != .Clip && child.computed_size_px.x > inner_px {
+                child.computed_size_px.x = max(child_min_px, inner_px)
+            }
+        case .Fixed_Px:
+        }
+    }
+}
+
+@(private = "file")
 ui_layout_solve :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
 
     // Pass 1 (Bottom-Up X): Measure single-line text + intrinsic widths.
-    for i := ui.box_count - 1; i >= 1; i -= 1 {
-        b := &ui.boxes[i]
-        b.text_size_px   = {}
-        b.first_line     = 0
-        b.line_count     = 0
-        b.line_height_px = 0
-
-        if .Floating in b.flags {
-            b.computed_size_px = { b.floating_rect.width_px, b.floating_rect.height_px }
-            continue
-        }
-
-        if .Draw_Text in b.flags && len(b.text) > 0 && b.style.font_size_px > 0 {
-            b.text_size_px = text_measure(b.style.font_size_px * scale, b.text, b.style.font_id)
-        }
-
-        children_w_px: f32 = 0
-        flow_child_count: u32 = 0
-        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-            child := &ui.boxes[c]
-            if .Floating in child.flags do continue
-            flow_child_count += 1
-            if b.axis == .Row {
-                children_w_px += child.computed_size_px.x
-            } else if child.computed_size_px.x > children_w_px {
-                children_w_px = child.computed_size_px.x
-            }
-        }
-        if b.axis == .Row && flow_child_count > 1 {
-            children_w_px += b.gap_px * scale * f32(flow_child_count - 1)
-        }
-
-        pad_x_px := b.pad_px.x * scale
-        min_x_px := b.min_size_px.x * scale
-        text_w   := 0.0 if (b.style.text_overflow != .Clip && b.size.x.kind == .Grow) else math.ceil(b.text_size_px.x)
-        intrinsic_x := max(text_w, children_w_px) + pad_x_px * 2
-
-        switch b.size.x.kind {
-        case .Fixed_Px:
-            b.computed_size_px.x = b.size.x.value * scale
-        case .Fit, .Grow:
-            b.computed_size_px.x = max(intrinsic_x, min_x_px)
-        case .Percent:
-            b.computed_size_px.x = min_x_px
-        }
-    }
+    ui_measure_axis(ui, .Row, scale)
 
     // Pass 2 (Top-Down X): Resolve Percent, Grow, & Shrink widths before text wrapping.
-    for i := 0; i < ui.box_count; i += 1 {
-        b := &ui.boxes[i]
-        if b.first_child < 0 do continue
-
-        pad_x_px := b.pad_px.x * scale
-        gap_px   := b.gap_px * scale
-        inner_w  := max(b.computed_size_px.x - pad_x_px * 2, 0)
-
-        if b.axis == .Row {
-            ui_resolve_main_axis_sizes(ui, b, 0, inner_w, gap_px, .Scroll_X not_in b.flags, scale)
-        } else {
-            for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-                child := &ui.boxes[c]
-                if .Floating in child.flags do continue
-                switch child.size.x.kind {
-                case .Percent:
-                    child.computed_size_px.x = max(child.min_size_px.x * scale, inner_w * child.size.x.value)
-                case .Grow:
-                    child.computed_size_px.x = max(child.min_size_px.x * scale, inner_w)
-                case .Fit:
-                    if child.style.text_overflow != .Clip && child.computed_size_px.x > inner_w {
-                        child.computed_size_px.x = max(child.min_size_px.x * scale, inner_w)
-                    }
-                case .Fixed_Px:
-                }
-            }
-        }
+    for box_idx := 0; box_idx < ui.box_count; box_idx += 1 {
+        box := &ui.boxes[box_idx]
+        if box.first_child < 0 do continue
+        inner_width_px := max(box.computed_size_px.x - box.pad_px.x * scale * 2, 0)
+        ui_resolve_axis_sizes(ui, box, .Row, inner_width_px, box.gap_px * scale, scale)
     }
 
     // Pass 3 (Linear): Word/char wrap any box with .Wrap_Word or .Wrap_Char using its solved X width.
     ui.wrapped_line_count = 0
-    for i := 1; i < ui.box_count; i += 1 {
-        b := &ui.boxes[i]
-        is_wrap := b.style.text_overflow == .Wrap_Word || b.style.text_overflow == .Wrap_Char
-        if is_wrap && .Draw_Text in b.flags && len(b.text) > 0 && b.style.font_size_px > 0 {
-            avail_w := max(b.computed_size_px.x - b.pad_px.x * 2 * scale, 1.0)
-            ui_wrap_box_text(ui, b, avail_w, b.style.font_size_px * scale)
+    for box_idx := 1; box_idx < ui.box_count; box_idx += 1 {
+        box     := &ui.boxes[box_idx]
+        is_wrap := box.style.text_overflow == .Wrap_Word || box.style.text_overflow == .Wrap_Char
+        if is_wrap && .Draw_Text in box.flags && len(box.text) > 0 && box.style.font_size_px > 0 {
+            avail_width_px := max(box.computed_size_px.x - box.pad_px.x * 2 * scale, 1.0)
+            ui_wrap_box_text(ui, box, avail_width_px, box.style.font_size_px * scale)
         }
     }
 
     // Pass 4 (Bottom-Up Y): Measure intrinsic heights using wrapped line counts.
-    for i := ui.box_count - 1; i >= 1; i -= 1 {
-        b := &ui.boxes[i]
-        if .Floating in b.flags do continue
-
-        text_h_px := f32(b.line_count) * b.line_height_px if b.line_count > 0 else b.text_size_px.y
-        children_h_px: f32 = 0
-        flow_child_count: u32 = 0
-        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-            child := &ui.boxes[c]
-            if .Floating in child.flags do continue
-            flow_child_count += 1
-            if b.axis == .Col {
-                children_h_px += child.computed_size_px.y
-            } else if child.computed_size_px.y > children_h_px {
-                children_h_px = child.computed_size_px.y
-            }
-        }
-        if b.axis == .Col && flow_child_count > 1 {
-            children_h_px += b.gap_px * scale * f32(flow_child_count - 1)
-        }
-
-        pad_y_px    := b.pad_px.y * scale
-        min_y_px    := b.min_size_px.y * scale
-        intrinsic_y := max(text_h_px, children_h_px) + pad_y_px * 2
-
-        switch b.size.y.kind {
-        case .Fixed_Px:
-            b.computed_size_px.y = b.size.y.value * scale
-        case .Fit, .Grow:
-            b.computed_size_px.y = max(intrinsic_y, min_y_px)
-        case .Percent:
-            b.computed_size_px.y = min_y_px
-        }
-    }
+    ui_measure_axis(ui, .Col, scale)
 
     // Pass 5 (Top-Down Y + Final Placement): Resolve Y Percent/Grow/Shrink, place rects, clip, & cache.
     mem.zero_slice(ui.rect_cache)
-    for i := 0; i < ui.box_count; i += 1 {
-        b        := &ui.boxes[i]
+    for box_idx := 0; box_idx < ui.box_count; box_idx += 1 {
+        b        := &ui.boxes[box_idx]
         hit_rect := ui_rect_intersect_clip(b.rect, b.clip_px)
         ui_cache_put(ui, b.id, b.rect, hit_rect)
 
@@ -1698,21 +1690,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
         }
 
-        if b.axis == .Col {
-            ui_resolve_main_axis_sizes(ui, b, 1, inner_size.y, gap_px, .Scroll_Y not_in b.flags, scale)
-        } else {
-            for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-                child := &ui.boxes[c]
-                if .Floating in child.flags do continue
-                switch child.size.y.kind {
-                case .Percent:
-                    child.computed_size_px.y = max(child.min_size_px.y * scale, inner_size.y * child.size.y.value)
-                case .Grow:
-                    child.computed_size_px.y = max(child.min_size_px.y * scale, inner_size.y)
-                case .Fit, .Fixed_Px:
-                }
-            }
-        }
+        ui_resolve_axis_sizes(ui, b, .Col, inner_size.y, gap_px, scale)
 
         main_axis    := int(b.axis)
         cross_axis   := 1 - main_axis
