@@ -204,7 +204,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
 }
 
 // Optional Sokol-style convenience built directly on top of the pull loop (auto live-resize!).
-app_run :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: rawptr = nil) {
+app_run_raw :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: rawptr = nil) {
     app_set_live_resize(app, frame_proc, user_data)
     defer app_set_live_resize(app, nil, nil)
 
@@ -214,4 +214,25 @@ app_run :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: rawptr = nil) 
             app_end_frame(app)
         }
     }
+}
+
+app_run_poly :: proc(app: ^App, data: ^$T, on_frame: proc(app: ^App, data: ^T)) {
+    Trampoline :: struct {
+        data:     ^T,
+        on_frame: proc(app: ^App, data: ^T)
+    }
+
+    tramp := Trampoline{
+        data     = data,
+        on_frame = on_frame
+    }
+    app_run_raw(app, proc(host: ^App, raw: rawptr) {
+        t := cast(^Trampoline)raw
+        t.on_frame(host, t.data)
+    }, &tramp)
+}
+
+app_run :: proc {
+    app_run_raw,
+    app_run_poly,
 }
