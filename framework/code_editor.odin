@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:testing"
+import "core:time"
 import "core:unicode/utf8"
 
 // =================================================================================================
@@ -15,6 +16,7 @@ import "core:unicode/utf8"
 CODE_LINE_SCRATCH_BYTES   :: 4096
 CODE_LINE_SPANS_MAX       :: 256
 CODE_UNDO_SLAB_BYTES      :: 256 * 1024 // Fixed circular byte slab for undo text (0 per-edit allocs)
+CODE_UNDO_COALESCE_MS     :: f64(500.0)
 CODE_DEFAULT_FONT_SIZE_PX :: f32(12.5)
 CODE_MIN_FONT_SIZE_PX     :: f32(8.0)
 CODE_MAX_FONT_SIZE_PX     :: f32(32.0)
@@ -71,8 +73,10 @@ Code_Undo_Edit :: struct {
 	byte_offset:   u32,
 	old_slab_off:  u32,
 	old_len:       u32,
+	old_epoch:     u32,
 	new_slab_off:  u32,
 	new_len:       u32,
+	new_epoch:     u32,
 	cursor_before: u32,
 	mark_before:   u32,
 	cursor_after:  u32,
@@ -80,20 +84,23 @@ Code_Undo_Edit :: struct {
 }
 
 Kit_Code_Editor_State :: struct {
-	allocator:      mem.Allocator,
-	buf:            Text_Buffer,
-	undo:           Undo_Tree(Code_Undo_Edit),
-	undo_slab:      []u8,
-	undo_slab_head: u32,
+	allocator:         mem.Allocator,
+	buf:               Text_Buffer,
+	undo:              Undo_Tree(Code_Undo_Edit),
+	undo_slab:         []u8,
+	undo_slab_head:    u32,
+	undo_slab_epoch:   u32, // Monotonic wrap counter; prevents stale-slab undo corruption
+	clock_start:       time.Tick,
 
-	cursor_byte:    int, // Active caret byte offset in `buf`
-	mark_byte:      int, // Selection anchor byte offset (== cursor_byte when no selection)
-	preferred_x_px: f32, // Sticky horizontal pixel column for Up/Down/PageUp/PageDown
-	has_pref_x:     bool,
+	cursor_byte:       int, // Active caret byte offset in `buf`
+	mark_byte:         int, // Selection anchor byte offset (== cursor_byte when no selection)
+	preferred_x_px:    f32, // Sticky horizontal pixel column for Up/Down/PageUp/PageDown
+	has_pref_x:        bool,
 
-	font_size_px:   f32, // Independent per-editor zoom (Ctrl+Wheel)
-	scroll_id:      UI_Id,
-	scroll_to_caret: bool,
+	font_size_px:      f32, // Independent per-editor zoom (Ctrl+Wheel)
+	max_line_width_lp: f32, // Dynamic horizontal scroll width high-water mark (logical px)
+	scroll_id:         UI_Id,
+	scroll_to_caret:   bool,
 }
 
 kit_code_editor_init :: proc(
@@ -103,9 +110,11 @@ kit_code_editor_init :: proc(
 ) {
 	assert(state != nil)
 	state^ = {}
-	state.allocator    = allocator
-	state.font_size_px = CODE_DEFAULT_FONT_SIZE_PX
-	state.undo_slab    = make([]u8, CODE_UNDO_SLAB_BYTES, allocator)
+	state.allocator       = allocator
+	state.font_size_px    = CODE_DEFAULT_FONT_SIZE_PX
+	state.undo_slab       = make([]u8, CODE_UNDO_SLAB_BYTES, allocator)
+	state.undo_slab_epoch = 1
+	state.clock_start     = time.tick_now()
 	text_buffer_init(&state.buf, initial_text, allocator)
 	undo_tree_init(&state.undo, UNDO_TREE_CAPACITY_DEFAULT, allocator)
 }
@@ -122,28 +131,49 @@ kit_code_editor_set_text :: proc(state: ^Kit_Code_Editor_State, text: string) {
 	assert(state != nil)
 	text_buffer_delete(&state.buf, 0, text_buffer_len(&state.buf))
 	text_buffer_insert(&state.buf, 0, text)
-	state.cursor_byte     = 0
-	state.mark_byte       = 0
-	state.has_pref_x      = false
-	state.undo_slab_head  = 0
-	state.undo.count      = 1
-	state.undo.head       = 0
-	state.undo.nodes[0]   = {}
-	state.scroll_to_caret = true
+	state.cursor_byte       = 0
+	state.mark_byte         = 0
+	state.has_pref_x        = false
+	state.undo_slab_head    = 0
+	state.undo_slab_epoch  += 1
+	state.undo.count        = 1
+	state.undo.head         = 0
+	state.undo.nodes[0]     = {}
+	state.max_line_width_lp = 0
+	state.scroll_to_caret   = true
 }
 
 @(private = "file")
-code_undo_slab_store :: proc(state: ^Kit_Code_Editor_State, data: string) -> (offset: u32, length: u32) {
-	if len(data) == 0 || len(data) > len(state.undo_slab) do return 0, 0
+code_now_ms :: proc(state: ^Kit_Code_Editor_State) -> f64 {
+	return time.duration_milliseconds(time.tick_diff(state.clock_start, time.tick_now()))
+}
+
+@(private = "file")
+code_undo_slab_store :: proc(
+	state: ^Kit_Code_Editor_State,
+	data:  string,
+) -> (offset: u32, length: u32, epoch: u32) {
+	if len(data) == 0 || len(data) > len(state.undo_slab) do return 0, 0, state.undo_slab_epoch
 	slab_cap := u32(len(state.undo_slab))
 	need     := u32(len(data))
 	if state.undo_slab_head + need > slab_cap {
-		state.undo_slab_head = 0
+		state.undo_slab_head   = 0
+		state.undo_slab_epoch += 1
 	}
 	offset = state.undo_slab_head
+	epoch  = state.undo_slab_epoch
 	copy(state.undo_slab[offset : offset + need], transmute([]u8)data)
 	state.undo_slab_head += need
-	return offset, need
+	return offset, need, epoch
+}
+
+@(private = "file")
+code_undo_slice_valid :: proc(state: ^Kit_Code_Editor_State, offset, length, epoch: u32) -> bool {
+	if length == 0 do return true
+	if int(offset + length) > len(state.undo_slab) do return false
+	if epoch == state.undo_slab_epoch do return true
+	// Previous epoch is still intact as long as the wrapped write head hasn't reached `offset`.
+	return (epoch + 1 == state.undo_slab_epoch) && (offset >= state.undo_slab_head)
 }
 
 @(private = "file")
@@ -152,6 +182,8 @@ code_apply_edit :: proc(
 	start_byte: int,
 	end_byte:   int,
 	insert_str: string,
+	coalesce    := false,
+	now_ms:     f64 = 0,
 ) {
 	doc_len := text_buffer_len(&state.buf)
 	lo      := clamp(start_byte, 0, doc_len)
@@ -159,22 +191,51 @@ code_apply_edit :: proc(
 	del_len := hi - lo
 	if del_len == 0 && len(insert_str) == 0 do return
 
+	// Coalesce consecutive non-whitespace typing right at the tip of the active leaf & slab.
+	if coalesce && del_len == 0 && len(insert_str) > 0 &&
+	   insert_str[0] != '\n' && insert_str[0] != '\r' && insert_str[0] != ' ' && insert_str[0] != '\t' {
+		if leaf, is_leaf := undo_tree_peek_leaf(&state.undo); is_leaf {
+			edit := &leaf.payload
+			need := u32(len(insert_str))
+			if edit.old_len == 0 &&
+			   edit.byte_offset + edit.new_len == u32(lo) &&
+			   edit.new_epoch == state.undo_slab_epoch &&
+			   edit.new_slab_off + edit.new_len == state.undo_slab_head &&
+			   state.undo_slab_head + need <= u32(len(state.undo_slab)) &&
+			   (now_ms - leaf.timestamp_ms) <= CODE_UNDO_COALESCE_MS {
+				copy(state.undo_slab[state.undo_slab_head : state.undo_slab_head + need], transmute([]u8)insert_str)
+				state.undo_slab_head += need
+				text_buffer_insert(&state.buf, lo, insert_str)
+				state.cursor_byte     = lo + len(insert_str)
+				state.mark_byte       = state.cursor_byte
+				state.has_pref_x      = false
+				state.scroll_to_caret = true
+
+				edit.new_len      += need
+				edit.cursor_after  = u32(state.cursor_byte)
+				edit.mark_after    = u32(state.mark_byte)
+				leaf.timestamp_ms  = now_ms
+				return
+			}
+		}
+	}
+
 	cursor_before := u32(state.cursor_byte)
 	mark_before   := u32(state.mark_byte)
 
-	old_off, old_len: u32
+	old_off, old_len, old_epoch: u32
 	if del_len > 0 && del_len <= len(state.undo_slab) {
 		old_buf := make([]u8, del_len, context.temp_allocator)
 		old_str := text_buffer_read_range(&state.buf, lo, hi, old_buf)
-		old_off, old_len = code_undo_slab_store(state, old_str)
+		old_off, old_len, old_epoch = code_undo_slab_store(state, old_str)
 		text_buffer_delete(&state.buf, lo, hi)
 	} else if del_len > 0 {
 		text_buffer_delete(&state.buf, lo, hi)
 	}
 
-	new_off, new_len: u32
+	new_off, new_len, new_epoch: u32
 	if len(insert_str) > 0 {
-		new_off, new_len = code_undo_slab_store(state, insert_str)
+		new_off, new_len, new_epoch = code_undo_slab_store(state, insert_str)
 		text_buffer_insert(&state.buf, lo, insert_str)
 	}
 
@@ -191,20 +252,37 @@ code_apply_edit :: proc(
 				byte_offset   = u32(lo),
 				old_slab_off  = old_off,
 				old_len       = old_len,
+				old_epoch     = old_epoch,
 				new_slab_off  = new_off,
 				new_len       = new_len,
+				new_epoch     = new_epoch,
 				cursor_before = cursor_before,
 				mark_before   = mark_before,
 				cursor_after  = u32(state.cursor_byte),
 				mark_after    = u32(state.mark_byte),
 			},
-			0,
+			now_ms,
 		)
 	}
 }
 
 @(private = "file")
 code_undo_step :: proc(state: ^Kit_Code_Editor_State, is_redo: bool) -> bool {
+	// Validate slab epoch BEFORE advancing/rewinding `undo.head` so stale wraps fail cleanly.
+	if is_redo {
+		if !undo_tree_can_redo(&state.undo) do return false
+		target := state.undo.nodes[state.undo.nodes[state.undo.head].child_latest].payload
+		if !code_undo_slice_valid(state, target.new_slab_off, target.new_len, target.new_epoch) {
+			return false
+		}
+	} else {
+		if !undo_tree_can_undo(&state.undo) do return false
+		target := state.undo.nodes[state.undo.head].payload
+		if !code_undo_slice_valid(state, target.old_slab_off, target.old_len, target.old_epoch) {
+			return false
+		}
+	}
+
 	node: ^Undo_Node(Code_Undo_Edit)
 	step_ok: bool
 	if is_redo {
@@ -670,8 +748,9 @@ kit_code_editor :: proc(
 			ui_request_redraw(ui)
 		}
 
-		// Typed characters (`WM_CHAR`)
+		// Typed characters (`WM_CHAR`) — coalesced into burst/word commits within 500 ms.
 		if !read_only {
+			now_ms := code_now_ms(state)
 			for _ in 0 ..< OS_EVENT_CAPACITY {
 				ch, char_ok := input_consume_text_char(ui.events, ui.window)
 				if !char_ok do break
@@ -679,7 +758,7 @@ kit_code_editor :: proc(
 				enc_buf, enc_len := utf8.encode_rune(ch)
 				sel_lo := min(state.cursor_byte, state.mark_byte)
 				sel_hi := max(state.cursor_byte, state.mark_byte)
-				code_apply_edit(state, sel_lo, sel_hi, string(enc_buf[:enc_len]))
+				code_apply_edit(state, sel_lo, sel_hi, string(enc_buf[:enc_len]), coalesce = true, now_ms = now_ms)
 				changed = true
 				ui_request_redraw(ui)
 			}
@@ -749,10 +828,11 @@ kit_code_editor :: proc(
 		editor_box.custom_draw      = code_editor_draw_callback
 		editor_box.custom_draw_data = draw_ctx
 
-		// Virtual sizer box sets total scrollable document dimensions (O(1)).
+		// Virtual sizer box sets total scrollable document dimensions (O(1) + dynamic max line width).
+		sizer_w_lp := max(gutter_w_lp + state.max_line_width_lp + 64.0, 240.0)
 		_ = ui_push_box(ui, UI_Box{
 			id   = ui_id_from_string(ui, "__code_sizer"),
-			size = { size_px(max(gutter_w_lp + 960.0, 400.0)), size_px(total_content_h_lp) },
+			size = { size_px(sizer_w_lp), size_px(total_content_h_lp) },
 		})
 
 		kit_scrollbar_overlay(kit, editor_id, { .Scroll_X, .Scroll_Y })
@@ -875,8 +955,9 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			}
 		}
 
-		// Line text (pluggable tokenizer spans or single plain draw)
+		// Line text (pluggable tokenizer spans or single plain draw) + dynamic horizontal width tracking
 		if len(line_text) > 0 {
+			line_w_px: f32 = 0
 			if desc.tokenize_line != nil {
 				span_count := clamp(desc.tokenize_line(desc.tokenize_data, line_idx, line_text, spans[:]), 0, CODE_LINE_SPANS_MAX)
 				cursor_b := 0
@@ -900,9 +981,16 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 				if cursor_b < len(line_text) {
 					tail_str := line_text[cursor_b:]
 					draw_text({ pen_x_px, text_y_px }, ctx.font_px, theme.ink, tail_str, text_clip, ctx.font_id)
+					pen_x_px += text_measure(ctx.font_px, tail_str, ctx.font_id).x
 				}
+				line_w_px = pen_x_px - text_x0_px
 			} else {
 				draw_text({ text_x0_px, text_y_px }, ctx.font_px, theme.ink, line_text, text_clip, ctx.font_id)
+				line_w_px = text_measure(ctx.font_px, line_text, ctx.font_id).x
+			}
+			line_w_lp := line_w_px / scale
+			if line_w_lp > state.max_line_width_lp {
+				state.max_line_width_lp = line_w_lp
 			}
 		}
 
@@ -957,4 +1045,100 @@ test_code_editor_edits_and_undo_branching :: proc(testing_ctx: ^testing.T) {
 		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
 		"line1_B\nline2",
 	)
+}
+
+@(test)
+test_code_editor_typing_coalesce_and_boundaries :: proc(testing_ctx: ^testing.T) {
+	editor_state: Kit_Code_Editor_State
+	kit_code_editor_init(&editor_state, "")
+	defer kit_code_editor_shutdown(&editor_state)
+
+	scratch: [128]u8
+	// Typing "hello" rapidly within 500ms coalesces into ONE undo commit.
+	word := "hello"
+	for char_idx in 0 ..< len(word) {
+		code_apply_edit(
+			&editor_state,
+			editor_state.cursor_byte,
+			editor_state.cursor_byte,
+			word[char_idx : char_idx + 1],
+			coalesce = true,
+			now_ms   = f64(100 + char_idx * 40),
+		)
+	}
+	testing.expect_value(testing_ctx, editor_state.undo.count, u32(2)) // Root + 1 coalesced word
+	testing.expect_value(
+		testing_ctx,
+		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
+		"hello",
+	)
+
+	// Space breaks coalescing -> starts commit #2; typing "world" > 500ms later starts commit #3.
+	code_apply_edit(&editor_state, 5, 5, " ", coalesce = true, now_ms = 300.0)
+	code_apply_edit(&editor_state, 6, 6, "w", coalesce = true, now_ms = 1200.0)
+	code_apply_edit(&editor_state, 7, 7, "o", coalesce = true, now_ms = 1250.0)
+	testing.expect_value(testing_ctx, editor_state.undo.count, u32(4)) // Root + "hello" + " " + "wo"
+
+	// Undoing 3 steps returns cleanly to empty buffer.
+	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
+	testing.expect_value(testing_ctx, text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]), "hello ")
+	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
+	testing.expect_value(testing_ctx, text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]), "hello")
+	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
+	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
+}
+
+@(test)
+test_code_editor_slab_epoch_wraparound_safety :: proc(testing_ctx: ^testing.T) {
+	editor_state: Kit_Code_Editor_State
+	kit_code_editor_init(&editor_state, "ABCDEFGHIJ")
+	defer kit_code_editor_shutdown(&editor_state)
+
+	// Replace the default 256 KB slab with a tiny 24-byte slab to force wraparound deterministically.
+	delete(editor_state.undo_slab, editor_state.allocator)
+	editor_state.undo_slab = make([]u8, 24, editor_state.allocator)
+
+	scratch: [128]u8
+	// Edit 1 (epoch 1, off 0..10): deletes "ABCDEFGHIJ" (10 B) -> stored at slab[0..10]
+	code_apply_edit(&editor_state, 0, 10, "")
+	// Edit 2 (epoch 1, off 10..20): inserts "0123456789" (10 B) -> stored at slab[10..20]
+	code_apply_edit(&editor_state, 0, 0, "0123456789")
+	// Edit 3 (wraps to epoch 2, off 0..12): inserts "XXXXXXXXXXXX" -> overwrites Edit 1's slab bytes!
+	code_apply_edit(&editor_state, 10, 10, "XXXXXXXXXXXX")
+
+	// Undoing Edit 3 (epoch 2) and Edit 2 (epoch 1, still ahead of head=12? No: head=12 > off=10, so Edit 2's delete needs no slab read, only Edit 1's old_slab_off=0 is stale!)
+	testing.expect(testing_ctx, code_undo_step(&editor_state, false)) // Undo Edit 3 -> "0123456789"
+	testing.expect_value(testing_ctx, text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]), "0123456789")
+
+	testing.expect(testing_ctx, code_undo_step(&editor_state, false)) // Undo Edit 2 -> ""
+	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
+
+	// Undoing Edit 1 MUST return false (stale slab epoch!) and NOT corrupt buf or move head.
+	head_before := editor_state.undo.head
+	testing.expect(testing_ctx, !code_undo_step(&editor_state, false))
+	testing.expect_value(testing_ctx, editor_state.undo.head, head_before)
+	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
+}
+
+@(test)
+test_code_editor_empty_doc_and_crlf_ops :: proc(testing_ctx: ^testing.T) {
+	editor_state: Kit_Code_Editor_State
+	kit_code_editor_init(&editor_state, "")
+	defer kit_code_editor_shutdown(&editor_state)
+
+	testing.expect_value(testing_ctx, text_buffer_line_count(&editor_state.buf), 1)
+	code_apply_edit(&editor_state, 0, 0, "first\r\nsecond\r\nthird")
+	testing.expect_value(testing_ctx, text_buffer_line_count(&editor_state.buf), 3)
+
+	scratch: [128]u8
+	line_start, line_end, line_text := code_line_read(&editor_state.buf, 1, scratch[:])
+	testing.expect_value(testing_ctx, line_text, "second")
+	testing.expect_value(testing_ctx, line_end - line_start, 6)
+
+	// Delete across CRLF boundary and verify clean reset via set_text
+	code_apply_edit(&editor_state, 5, line_end, "")
+	testing.expect_value(testing_ctx, text_buffer_line_count(&editor_state.buf), 2)
+	kit_code_editor_set_text(&editor_state, "")
+	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
+	testing.expect_value(testing_ctx, editor_state.undo.count, u32(1))
 }
