@@ -137,10 +137,12 @@
         (also powering `kit_inspect_struct` enums, Z-layered above all normal boxes), generic numeric
         `kit_slider($T)` & `kit_drag($T)`, `kit_section`, `kit_divider`, `kit_badge`,
         `kit_progress_bar`, `kit_tooltip` (topmost layer).
-  - [ ] P1.3 Multi-line Text Area & Code Editor (Step 1 `Undo_Tree($T)` + decoupled Gap `Text_Buffer`
-        & Step 2 `kit_code_editor` DONE; Step 3 wiring into `studio` & `demo_data` in progress;
-        future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
-        `core:diff` schedule/config diff view + Find/Replace via `core:text/match`).
+  - [x] P1.3 Multi-line Text Area & Code Editor: generic `Undo_Tree($T)`, decoupled Gap `Text_Buffer`
+        6-op seam, virtualized O(visible) `kit_code_editor` (via Tier-2 `UI_Box.custom_draw`, gutter,
+        selection, Ctrl+Wheel zoom, Tab indent/unindent, pluggable per-line syntax spans, plain
+        text-area mode), wired into `studio` (`script` + `log`) & `demo_data`.
+        (Future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
+        `core:diff` schedule/config diff view + Find/Replace via `core:text/match`.)
   - [ ] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `RHI_Texture_Handle` + RGBA8 SRV +
         `PRIM_KIND_IMAGE` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
         unlocks Pattern A offscreen 3D/custom-shader viewports with zero UI batch splitting).
@@ -238,6 +240,8 @@ App_State :: struct {
 	cmds:           Command_Queue,
 	worker:         Analysis_Worker,
 	streams_table:  fw.Kit_Table_State,
+	script_editor:  fw.Kit_Code_Editor_State,
+	notes_editor:   fw.Kit_Code_Editor_State,
 	sorted_ids:     []Stream_Id,
 	sorted_rev:     u64,
 	tree_expanded:      [5]bool, // [0] = Project root, [1..4] = each TSN_Shaper_Kind group
@@ -561,8 +565,14 @@ main :: proc() {
 
 app_handle_shortcuts :: proc(app: ^App_State) {
 	host := &app.host
+	editing_code :=
+		(app.script_editor.scroll_id != fw.UI_ID_NIL && host.ui.focus_id == app.script_editor.scroll_id) ||
+		(app.notes_editor.scroll_id  != fw.UI_ID_NIL && host.ui.focus_id == app.notes_editor.scroll_id)
 	has_modal :=
-		app.dock.drag.active || fw.ui_has_modal(&host.ui) || host.ui.text_edit.id != fw.UI_ID_NIL
+		app.dock.drag.active ||
+		fw.ui_has_modal(&host.ui) ||
+		host.ui.text_edit.id != fw.UI_ID_NIL ||
+		editing_code
 	if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
 		host.os.should_quit = true
 		return
@@ -592,7 +602,7 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 		fw.app_request_redraw(host)
 	}
 
-	if host.ui.text_edit.id == fw.UI_ID_NIL {
+	if host.ui.text_edit.id == fw.UI_ID_NIL && !editing_code {
 		if fw.input_consume_key_press(&host.os.events, .Z, ctrl, true) {
 			cmd_push(&app.cmds, Cmd_Undo{})
 			fw.app_request_redraw(host)

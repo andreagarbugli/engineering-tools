@@ -305,6 +305,49 @@ studio_draw_dock_view :: proc(
 		}
 		return true, changed
 
+	case "script":
+		if fw.kit_row(k, {id = "script_bar", width = fw.size_grow(), gap_px = 8, cross_align = .Center}) {
+			caret_line := fw.text_buffer_line_from_byte(&app.script_editor.buf, app.script_editor.cursor_byte)
+			line_start, _ := fw.text_buffer_line_range(&app.script_editor.buf, caret_line)
+			fw.kit_mono_f(
+				k,
+				"Ln %d, Col %d  ·  %d lines  ·  %.1fpx  ·  undo %d",
+				caret_line + 1,
+				app.script_editor.cursor_byte - line_start + 1,
+				fw.text_buffer_line_count(&app.script_editor.buf),
+				app.script_editor.font_size_px,
+				app.script_editor.undo.count - 1,
+				tone = .Dim,
+			)
+		}
+		if fw.kit_code_editor(
+			k,
+			"studio_script_ed",
+			&app.script_editor,
+			{
+				flags         = {.Show_Line_Numbers, .Highlight_Current_Line},
+				font_id       = .Mono_400,
+				tokenize_line = studio_tokenize_lua_line,
+			},
+		) {
+			changed = true
+		}
+		return true, changed
+
+	case "log":
+		if fw.kit_code_editor(
+			k,
+			"studio_notes_ed",
+			&app.notes_editor,
+			{
+				flags   = {.Highlight_Current_Line},
+				font_id = .Sans_400,
+			},
+		) {
+			changed = true
+		}
+		return true, changed
+
 	}
 
 	return false, false
@@ -512,13 +555,139 @@ studio_views_init :: proc(app: ^App_State) {
 	app.tree_expanded[0] = true // Expand Project root by default
 	app.tree_expanded[2] = true // Expand TAS_802_1Qbv by default so you see streams immediately
 	app.tree_dirty = true
+
+	fw.kit_code_editor_init(&app.script_editor, STUDIO_SAMPLE_SCRIPT)
+	fw.kit_code_editor_init(&app.notes_editor, STUDIO_SAMPLE_NOTES)
 }
 
 studio_views_shutdown :: proc(app: ^App_State) {
+	fw.kit_code_editor_shutdown(&app.script_editor)
+	fw.kit_code_editor_shutdown(&app.notes_editor)
 	delete(app.sorted_ids)
 	delete(app.tree_rows)
 	app.sorted_ids = nil
 	app.tree_rows = nil
+}
+
+STUDIO_SAMPLE_SCRIPT :: `-- pilot.lua — IEEE 802.1Qbv TSN Gate Schedule Script
+-- Ctrl+Wheel: zoom independently | Tab/Shift+Tab: indent | Ctrl+Z/Y: branching undo/redo
+
+local CYCLE_TIME_US = 1000
+local GUARD_BAND_US = 12.5
+
+function synthesize_schedule(streams, link_gbps)
+    local total_util = 0.0
+    for idx, stream in ipairs(streams) do
+        if stream.enabled and stream.shaper == "TAS_802_1Qbv" then
+            local tx_us = (stream.max_frame_bytes * 8.0) / (link_gbps * 1000.0)
+            total_util = total_util + (tx_us / stream.period_us)
+        end
+    end
+    return total_util <= 0.85
+end
+
+-- Gate control list entry helper
+local function make_gate(mask, duration_us)
+    return {
+        open_queues = mask,
+        duration_us = duration_us,
+        guard_band  = GUARD_BAND_US,
+    }
+end
+`
+
+STUDIO_SAMPLE_NOTES :: `Engineering Notes (Plain Multi-Line Text Area — tokenize_line = nil)
+- Uses the exact same kit_code_editor widget without line numbers or syntax spans.
+- Supports UTF-8 word navigation (Ctrl+Left/Right), double/triple click, Shift select,
+  clipboard Copy/Cut/Paste, and branching Undo/Redo (Ctrl+Z / Ctrl+Y).
+`
+
+@(private = "file")
+studio_is_ident_char :: proc(byte_val: u8) -> bool {
+	return (byte_val >= 'a' && byte_val <= 'z') ||
+		(byte_val >= 'A' && byte_val <= 'Z') ||
+		(byte_val >= '0' && byte_val <= '9') ||
+		byte_val == '_'
+}
+
+@(private = "file")
+studio_tokenize_lua_line :: proc(
+	_:         rawptr,
+	_:         int,
+	line_text: string,
+	out_spans: []fw.Kit_Code_Span,
+) -> (span_count: int) {
+	line_len := len(line_text)
+	byte_idx := 0
+	for byte_idx < line_len && span_count < len(out_spans) {
+		ch := line_text[byte_idx]
+
+		// Line comment: `-- ...`
+		if ch == '-' && byte_idx + 1 < line_len && line_text[byte_idx + 1] == '-' {
+			out_spans[span_count] = {u16(byte_idx), u16(line_len), .Comment}
+			span_count += 1
+			break
+		}
+
+		// Quoted string: `"..."` or `'...'`
+		if ch == '"' || ch == '\'' {
+			quote     := ch
+			str_start := byte_idx
+			byte_idx  += 1
+			for byte_idx < line_len {
+				if line_text[byte_idx] == '\\' && byte_idx + 1 < line_len {
+					byte_idx += 2
+					continue
+				}
+				if line_text[byte_idx] == quote {
+					byte_idx += 1
+					break
+				}
+				byte_idx += 1
+			}
+			out_spans[span_count] = {u16(str_start), u16(byte_idx), .String}
+			span_count += 1
+			continue
+		}
+
+		// Number literal
+		if ch >= '0' && ch <= '9' {
+			num_start := byte_idx
+			for byte_idx < line_len &&
+			    ((line_text[byte_idx] >= '0' && line_text[byte_idx] <= '9') ||
+			        line_text[byte_idx] == '.' ||
+			        line_text[byte_idx] == 'x') {
+				byte_idx += 1
+			}
+			out_spans[span_count] = {u16(num_start), u16(byte_idx), .Number}
+			span_count += 1
+			continue
+		}
+
+		// Identifier / keyword
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+			ident_start := byte_idx
+			for byte_idx < line_len && studio_is_ident_char(line_text[byte_idx]) {
+				byte_idx += 1
+			}
+			word := line_text[ident_start:byte_idx]
+			kind := fw.Kit_Code_Token_Kind.Default
+			switch word {
+			case "local", "function", "end", "if", "then", "else", "elseif", "for", "in", "do", "return", "and", "or", "not", "true", "false", "nil":
+				kind = .Keyword
+			case "ipairs", "pairs", "CYCLE_TIME_US", "GUARD_BAND_US":
+				kind = .Type
+			}
+			if kind != .Default {
+				out_spans[span_count] = {u16(ident_start), u16(byte_idx), kind}
+				span_count += 1
+			}
+			continue
+		}
+
+		byte_idx += 1
+	}
+	return span_count
 }
 
 @(private = "file")

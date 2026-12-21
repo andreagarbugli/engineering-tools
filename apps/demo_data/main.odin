@@ -6,12 +6,62 @@ import "core:strings"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: Composite Data Widgets (10k-Row Virtualized Table + Non-Recursive Flat Tree + Future Code)
-// Showcases live `fw.Kit_Table_Desc` & `fw.Kit_Tree_Desc` customization flags, sorting, column
-// resizing, and O(visible) virtualization across 10,000 generic records.
+// Demo: Composite Data Widgets (10k-Row Virtualized Table + Flat Tree + Code Editor / Text Area)
+// Showcases live `Kit_Table_Desc`, `Kit_Tree_Desc`, and `Kit_Code_Desc` customization flags,
+// sorting, column resizing, syntax highlighting, branching undo/redo, and O(visible) virtualization.
 // =================================================================================================
 
 RECORD_COUNT :: 10_000
+
+Demo_View_Mode :: enum int {
+	Tree_And_Table  = 0,
+	Code_Editor     = 1,
+	Plain_Text_Area = 2,
+}
+
+@(rodata)
+DEMO_VIEW_MODE_LABELS := [?]string{"Tree + Table (10k)", "Code Editor", "Plain Text Area"}
+
+DEMO_SAMPLE_ODIN_CODE :: `package example
+
+import "core:fmt"
+import fw "../../framework"
+
+// Virtualized O(visible) code editor backed by a decoupled Gap Buffer + branching Undo_Tree.
+// Try: Ctrl+Wheel to zoom, Tab/Shift+Tab to indent, Ctrl+Z/Y to undo/redo, Shift+Arrows to select!
+
+MAX_WORKERS :: 10_000
+
+Worker_Stats :: struct {
+    active_count: u32,
+    avg_load_pct: f32,
+    healthy:      bool,
+}
+
+compute_summary :: proc(loads: []f32) -> Worker_Stats {
+    total_load: f32 = 0.0
+    for idx in 0 ..< len(loads) {
+        total_load += loads[idx]
+    }
+    avg := total_load / f32(max(len(loads), 1))
+    return Worker_Stats{
+        active_count = u32(len(loads)),
+        avg_load_pct = avg,
+        healthy      = avg < 85.0,
+    }
+}
+`
+
+DEMO_SAMPLE_PLAIN_TEXT :: `Plain Multi-Line Text Area Mode (tokenize_line = nil)
+
+This uses the exact same fw.kit_code_editor widget with:
+- Sans-serif proportional font (.Sans_400)
+- No line-number gutter
+- No syntax highlighter callback
+
+Try double-clicking a word, triple-clicking a line, Ctrl+Left/Right,
+Ctrl+C / Ctrl+V, or Ctrl+Z / Ctrl+Y!
+`
 
 Record_Category :: enum u8 {
 	Core,
@@ -38,26 +88,33 @@ Demo_Record :: struct {
 }
 
 Data_Demo_State :: struct {
-	dark_theme:      bool,
-	records:         []Demo_Record,
-	sorted_indices:  []u32,
-	selected_id:     u32,
+	dark_theme:        bool,
+	view_mode:         int,
+	records:           []Demo_Record,
+	sorted_indices:    []u32,
+	selected_id:       u32,
 
-	table_state:     fw.Kit_Table_State,
-	table_zebra:     bool,
-	table_row_lines: bool,
-	table_col_lines: bool,
-	table_header:    bool,
-	table_fill_sel:  bool,
+	table_state:       fw.Kit_Table_State,
+	table_zebra:       bool,
+	table_row_lines:   bool,
+	table_col_lines:   bool,
+	table_header:      bool,
+	table_fill_sel:    bool,
 
-	tree_expanded:   [5]bool, // [0] root + [1..4] categories
-	tree_rows:       []fw.Kit_Tree_Row,
-	tree_row_count:  int,
-	tree_dirty:      bool,
-	tree_guides:     bool,
-	tree_full_toggle: bool,
-	root_badge:      fw.Text_Buf(16),
-	cat_badges:      [Record_Category]fw.Text_Buf(16),
+	tree_expanded:     [5]bool, // [0] root + [1..4] categories
+	tree_rows:         []fw.Kit_Tree_Row,
+	tree_row_count:    int,
+	tree_dirty:        bool,
+	tree_guides:       bool,
+	tree_full_toggle:  bool,
+	root_badge:        fw.Text_Buf(16),
+	cat_badges:        [Record_Category]fw.Text_Buf(16),
+
+	code_editor:       fw.Kit_Code_Editor_State,
+	plain_editor:      fw.Kit_Code_Editor_State,
+	code_line_numbers: bool,
+	code_hl_line:      bool,
+	code_read_only:    bool,
 }
 
 TREE_ROOT_ID :: u64(1)
@@ -108,12 +165,98 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 		{title = "Active",       width_px = 70,  min_width_px = 50, align = .Center, sortable = true, resizable = true},
 	}
 	fw.kit_table_init(&state.table_state, columns[:], row_height_px = 24.0)
+
+	state.code_line_numbers = true
+	state.code_hl_line      = true
+	fw.kit_code_editor_init(&state.code_editor, DEMO_SAMPLE_ODIN_CODE)
+	fw.kit_code_editor_init(&state.plain_editor, DEMO_SAMPLE_PLAIN_TEXT)
 }
 
 demo_data_shutdown :: proc(state: ^Data_Demo_State) {
+	fw.kit_code_editor_shutdown(&state.code_editor)
+	fw.kit_code_editor_shutdown(&state.plain_editor)
 	delete(state.records)
 	delete(state.sorted_indices)
 	delete(state.tree_rows)
+}
+
+@(private = "file")
+demo_is_ident_char :: proc(byte_val: u8) -> bool {
+	return (byte_val >= 'a' && byte_val <= 'z') ||
+		(byte_val >= 'A' && byte_val <= 'Z') ||
+		(byte_val >= '0' && byte_val <= '9') ||
+		byte_val == '_'
+}
+
+@(private = "file")
+demo_tokenize_odin_line :: proc(
+	_:         rawptr,
+	_:         int,
+	line_text: string,
+	out_spans: []fw.Kit_Code_Span,
+) -> (span_count: int) {
+	line_len := len(line_text)
+	byte_idx := 0
+	for byte_idx < line_len && span_count < len(out_spans) {
+		ch := line_text[byte_idx]
+		if ch == '/' && byte_idx + 1 < line_len && line_text[byte_idx + 1] == '/' {
+			out_spans[span_count] = {u16(byte_idx), u16(line_len), .Comment}
+			span_count += 1
+			break
+		}
+		if ch == '"' || ch == '`' {
+			quote     := ch
+			str_start := byte_idx
+			byte_idx  += 1
+			for byte_idx < line_len {
+				if quote == '"' && line_text[byte_idx] == '\\' && byte_idx + 1 < line_len {
+					byte_idx += 2
+					continue
+				}
+				if line_text[byte_idx] == quote {
+					byte_idx += 1
+					break
+				}
+				byte_idx += 1
+			}
+			out_spans[span_count] = {u16(str_start), u16(byte_idx), .String}
+			span_count += 1
+			continue
+		}
+		if ch >= '0' && ch <= '9' {
+			num_start := byte_idx
+			for byte_idx < line_len &&
+			    ((line_text[byte_idx] >= '0' && line_text[byte_idx] <= '9') ||
+			        line_text[byte_idx] == '_' ||
+			        line_text[byte_idx] == '.') {
+				byte_idx += 1
+			}
+			out_spans[span_count] = {u16(num_start), u16(byte_idx), .Number}
+			span_count += 1
+			continue
+		}
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+			ident_start := byte_idx
+			for byte_idx < line_len && demo_is_ident_char(line_text[byte_idx]) {
+				byte_idx += 1
+			}
+			word := line_text[ident_start:byte_idx]
+			kind := fw.Kit_Code_Token_Kind.Default
+			switch word {
+			case "package", "import", "proc", "struct", "for", "in", "return", "if", "else", "defer", "switch", "case", "true", "false":
+				kind = .Keyword
+			case "u32", "i32", "f32", "f64", "int", "bool", "string", "Worker_Stats":
+				kind = .Type
+			}
+			if kind != .Default {
+				out_spans[span_count] = {u16(ident_start), u16(byte_idx), kind}
+				span_count += 1
+			}
+			continue
+		}
+		byte_idx += 1
+	}
+	return span_count
 }
 
 demo_data_resort :: proc(state: ^Data_Demo_State) {
@@ -200,7 +343,10 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 }
 
 demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
+	editor_focused :=
+		(state.code_editor.scroll_id  != fw.UI_ID_NIL && host.ui.focus_id == state.code_editor.scroll_id) ||
+		(state.plain_editor.scroll_id != fw.UI_ID_NIL && host.ui.focus_id == state.plain_editor.scroll_id)
+	if !editor_focused && fw.input_consume_key_press(&host.os.events, .Escape) {
 		host.os.should_quit = true
 		return
 	}
@@ -209,19 +355,29 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 	kit := fw.app_kit(host)
 
 	if fw.kit_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
-		// Top bar with live POD Desc toggles
+		// Top bar: mode switcher + contextual toggles
 		if fw.kit_row(kit, {id = "top_controls", width = fw.size_grow(), gap_px = 12, cross_align = .Center}) {
-			fw.kit_heading(kit, "Composite Data Widgets (10,000 Rows)", 15.0)
+			_ = fw.kit_segmented(kit, "mode_seg", DEMO_VIEW_MODE_LABELS[:], &state.view_mode)
 			fw.kit_spacer(kit)
-			fw.kit_switch(kit, "Zebra", &state.table_zebra)
-			fw.kit_switch(kit, "Row Lines", &state.table_row_lines)
-			fw.kit_switch(kit, "Col Lines", &state.table_col_lines)
-			fw.kit_switch(kit, "Header", &state.table_header)
-			fw.kit_switch(kit, "Fill Sel", &state.table_fill_sel)
-			fw.kit_switch(kit, "Tree Guides", &state.tree_guides)
+			if Demo_View_Mode(state.view_mode) == .Tree_And_Table {
+				fw.kit_switch(kit, "Zebra", &state.table_zebra)
+				fw.kit_switch(kit, "Row Lines", &state.table_row_lines)
+				fw.kit_switch(kit, "Col Lines", &state.table_col_lines)
+				fw.kit_switch(kit, "Header", &state.table_header)
+				fw.kit_switch(kit, "Fill Sel", &state.table_fill_sel)
+				fw.kit_switch(kit, "Tree Guides", &state.tree_guides)
+			} else {
+				if Demo_View_Mode(state.view_mode) == .Code_Editor {
+					fw.kit_switch(kit, "Line Numbers", &state.code_line_numbers)
+				}
+				fw.kit_switch(kit, "Highlight Line", &state.code_hl_line)
+				fw.kit_switch(kit, "Read-Only", &state.code_read_only)
+			}
 			fw.kit_switch(kit, "Dark", &state.dark_theme)
 		}
 
+		switch Demo_View_Mode(state.view_mode) {
+		case .Tree_And_Table:
 		// Main split: Flat Tree (left) + Virtualized 10k Table (right)
 		if fw.kit_row(kit, {id = "split", width = fw.size_grow(), height = fw.size_grow(), gap_px = 12}) {
 			// Left: Non-recursive Flat Tree
@@ -295,6 +451,49 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				if next_row, nav_changed := fw.kit_table_navigate(kit, &state.table_state, selected_row, RECORD_COUNT); nav_changed {
 					state.selected_id = state.records[state.sorted_indices[next_row]].id
 				}
+			}
+		}
+
+		case .Code_Editor, .Plain_Text_Area:
+			is_code := Demo_View_Mode(state.view_mode) == .Code_Editor
+			editor  := &state.code_editor if is_code else &state.plain_editor
+
+			if fw.kit_card(kit, {id = "editor_pane", width = fw.size_grow(), height = fw.size_grow(), pad_px = {12, 10}, gap_px = 8}) {
+				if fw.kit_row(kit, {id = "ed_hdr_bar", width = fw.size_grow(), gap_px = 8, cross_align = .Center}) {
+					fw.kit_heading(kit, "Virtualized Code Editor" if is_code else "Plain Multi-Line Text Area", 13.0)
+					fw.kit_spacer(kit)
+					caret_line := fw.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
+					line_start, _ := fw.text_buffer_line_range(&editor.buf, caret_line)
+					fw.kit_mono_f(
+						kit,
+						"Ln %d, Col %d  ·  %d lines  ·  %.1fpx  ·  undo %d",
+						caret_line + 1,
+						editor.cursor_byte - line_start + 1,
+						fw.text_buffer_line_count(&editor.buf),
+						editor.font_size_px,
+						editor.undo.count - 1,
+						tone = .Dim,
+					)
+					if fw.kit_button(kit, "Reset", {size = .Sm}).clicked {
+						fw.kit_code_editor_set_text(editor, DEMO_SAMPLE_ODIN_CODE if is_code else DEMO_SAMPLE_PLAIN_TEXT)
+					}
+				}
+
+				code_flags: fw.Kit_Code_Flags
+				if is_code && state.code_line_numbers do code_flags += {.Show_Line_Numbers}
+				if state.code_hl_line                 do code_flags += {.Highlight_Current_Line}
+				if state.code_read_only               do code_flags += {.Read_Only}
+
+				_ = fw.kit_code_editor(
+					kit,
+					"demo_code_ed" if is_code else "demo_plain_ed",
+					editor,
+					{
+						flags         = code_flags,
+						font_id       = .Mono_400 if is_code else .Sans_400,
+						tokenize_line = demo_tokenize_odin_line if is_code else nil,
+					},
+				)
 			}
 		}
 	}
