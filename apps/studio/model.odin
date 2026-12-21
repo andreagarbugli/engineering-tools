@@ -7,7 +7,7 @@ import "core:time"
 import fw "../../framework"
 
 MODEL_STREAM_CAPACITY_DEFAULT :: u32(16_384)
-MODEL_SEED_COUNT_DEFAULT      :: u32(256) // Bump to 10_000 in P1.2 to stress virtualized table!
+MODEL_SEED_COUNT_DEFAULT      :: u32(10_000)
 CMD_QUEUE_CAPACITY            :: 64
 UNDO_NODE_CAPACITY            :: 2048 // Slot 0 = root sentinel; startup-allocated slice
 UNDO_COALESCE_WINDOW_MS       :: 500.0

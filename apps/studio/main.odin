@@ -203,14 +203,24 @@ Alloc_Counter :: struct {
 }
 
 App_State :: struct {
-    host:       fw.App,
-    dock:       fw.Dock_State,
-    model:      Project_Model,
-    cmds:       Command_Queue,
-    worker:     Analysis_Worker,
-    theme_kind: fw.Theme_Kind,
-    flat_style: bool,
-    show_hud:   bool,
+	host:           fw.App,
+	dock:           fw.Dock_State,
+	model:          Project_Model,
+	cmds:           Command_Queue,
+	worker:         Analysis_Worker,
+	streams_table:  fw.Kit_Table_State,
+	sorted_ids:     []Stream_Id,
+	sorted_rev:     u64,
+	tree_expanded:      [5]bool, // [0] = Project root, [1..4] = each TSN_Shaper_Kind group
+	tree_rows:          []fw.Kit_Tree_Row,
+	tree_row_count:     int,
+	tree_rev:           u64,
+	tree_dirty:         bool,
+	tree_root_badge:    fw.Text_Buf(16),
+	tree_shaper_badges: [TSN_Shaper_Kind]fw.Text_Buf(16),
+	theme_kind:     fw.Theme_Kind,
+	flat_style:     bool,
+	show_hud:       bool,
 }
 
 alloc_counter: Alloc_Counter
@@ -267,7 +277,13 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	model_init(&app.model)
 	defer model_shutdown(&app.model)
 
-	if !fw.app_init(&app.host, { width_px = f32(SHOT_W), height_px = f32(SHOT_H), title = "Shot", theme_kind = theme_kind }) {
+	studio_views_init(app)
+	defer studio_views_shutdown(app)
+
+	if !fw.app_init(
+		&app.host,
+		{width_px = f32(SHOT_W), height_px = f32(SHOT_H), title = "Shot", theme_kind = theme_kind},
+	) {
 		fmt.eprintln("shot: app_init failed")
 		return
 	}
@@ -282,8 +298,15 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 		fw.text_begin_frame()
 		fw.prim_reset()
 		fw.ui_begin_frame(
-			&app.host.ui, &app.host.os, app.host.window, &app.host.input, &app.host.os.events,
-			SHOT_W, SHOT_H, 1.0, 1.0 / 60.0,
+			&app.host.ui,
+			&app.host.os,
+			app.host.window,
+			&app.host.input,
+			&app.host.os.events,
+			SHOT_W,
+			SHOT_H,
+			1.0,
+			1.0 / 60.0,
 		)
 		studio_build_scene(app)
 		_ = fw.ui_end_frame(&app.host.ui)
@@ -293,24 +316,33 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
 	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(), SHOT_W, SHOT_H, out_path)
 	if ok {
-		fmt.printfln("shot_ok path=%s size=%dx%d inst=%d", out_path, SHOT_W, SHOT_H, len(fw.prim_slice()))
+		fmt.printfln(
+			"shot_ok path=%s size=%dx%d inst=%d",
+			out_path,
+			SHOT_W,
+			SHOT_H,
+			len(fw.prim_slice()),
+		)
 	} else {
 		fmt.eprintfln("shot_failed path=%s", out_path)
 	}
 }
 
 studio_run_bench :: proc(instance_count: int) {
-	BENCH_W       :: i32(2560)
-	BENCH_H       :: i32(1440)
+	BENCH_W :: i32(2560)
+	BENCH_H :: i32(1440)
 	WARMUP_FRAMES :: 20
-	TIMED_FRAMES  :: 60
+	TIMED_FRAMES :: 60
 
 	count := clamp(instance_count, 1, 262_144)
 	cap_u32 := max(u32(count), 131_072)
 
 	app := new(fw.App)
 	defer free(app)
-	if !fw.app_init(app, { width_px = 640, height_px = 360, title = "Bench", prim_capacity = cap_u32 }) {
+	if !fw.app_init(
+		app,
+		{width_px = 640, height_px = 360, title = "Bench", prim_capacity = cap_u32},
+	) {
 		fmt.eprintln("bench: app_init failed")
 		return
 	}
@@ -328,17 +360,17 @@ studio_run_bench :: proc(instance_count: int) {
 		gx := f32((i % cols) * 24)
 		gy := f32(((i / cols) * 14) % int(BENCH_H - 16))
 		if i % 10 == 0 {
-			prims[i] = fw.Primitive_Instance{
-				pos_px     = { gx, gy + 6 },
-				size_px    = { gx + 20, gy + 6 },
-				radii_px   = { 2.0, 0, 0, 0 },
+			prims[i] = fw.Primitive_Instance {
+				pos_px     = {gx, gy + 6},
+				size_px    = {gx + 20, gy + 6},
+				radii_px   = {2.0, 0, 0, 0},
 				fill_color = theme.lime_line,
 				kind_flags = fw.PRIM_KIND_CAPSULE,
 			}
 		} else {
-			prims[i] = fw.Primitive_Instance{
-				pos_px       = { gx, gy },
-				size_px      = { 20, 10 },
+			prims[i] = fw.Primitive_Instance {
+				pos_px       = {gx, gy},
+				size_px      = {20, 10},
 				radii_px     = fw.radii_all(3.0),
 				borders_px   = fw.borders_all(1.0) if (i % 4 == 0) else {},
 				fill_color   = theme.isle if (i % 2 == 0) else theme.face1,
@@ -353,7 +385,7 @@ studio_run_bench :: proc(instance_count: int) {
 	gpu_count := 0
 
 	alloc_counter.in_frame = true
-	defer { alloc_counter.in_frame = false }
+	defer {alloc_counter.in_frame = false}
 
 	total_allocs := 0
 	for frame in 0 ..< (WARMUP_FRAMES + TIMED_FRAMES) {
@@ -385,10 +417,18 @@ studio_run_bench :: proc(instance_count: int) {
 
 	fmt.printfln(
 		"bench inst=%d res=%dx%d frames=%d | cpu p50=%.3fms p95=%.3fms p99=%.3fms | gpu p50=%.3fms p95=%.3fms p99=%.3fms (%d samples) | frame_allocs=%d",
-		count, BENCH_W, BENCH_H, TIMED_FRAMES,
-		pct(cpu_samples[:], 0.50), pct(cpu_samples[:], 0.95), pct(cpu_samples[:], 0.99),
-		pct(gpu_samples[:gpu_count], 0.50), pct(gpu_samples[:gpu_count], 0.95), pct(gpu_samples[:gpu_count], 0.99),
-		gpu_count, total_allocs,
+		count,
+		BENCH_W,
+		BENCH_H,
+		TIMED_FRAMES,
+		pct(cpu_samples[:], 0.50),
+		pct(cpu_samples[:], 0.95),
+		pct(cpu_samples[:], 0.99),
+		pct(gpu_samples[:gpu_count], 0.50),
+		pct(gpu_samples[:gpu_count], 0.95),
+		pct(gpu_samples[:gpu_count], 0.99),
+		gpu_count,
+		total_allocs,
 	)
 }
 
@@ -424,10 +464,15 @@ main :: proc() {
 	startup_start_tick := time.tick_now()
 
 	app := new(App_State)
+	app.theme_kind = .Light
+	app.flat_style = true
 	defer free(app)
 
 	model_init(&app.model)
 	defer model_shutdown(&app.model)
+
+	studio_views_init(app)
+	defer studio_views_shutdown(app)
 
 	if fw.app_init(
 		&app.host,
@@ -453,27 +498,27 @@ main :: proc() {
 		defer fw.dock_shutdown(&app.dock)
 
 		fw.app_set_live_resize(&app.host, proc(host: ^fw.App, user_data: rawptr) {
-			_ = host
-			studio_build_scene(cast(^App_State)user_data)
-		}, app)
+				_ = host
+				studio_build_scene(cast(^App_State)user_data)
+			}, app)
 		defer fw.app_set_live_resize(&app.host, nil, nil)
 
 		first_frame_done := false
 		defer {alloc_counter.in_frame = false}
 
 		for fw.app_step(&app.host) {
-            alloc_counter.alloc_frame_count = 0
-            if worker_pump(&app.worker, &app.model) {
-                fw.app_request_redraw(&app.host)
-            }
-            app_handle_shortcuts(app)
-            if fw.os_should_quit(&app.host.os) do break
+			alloc_counter.alloc_frame_count = 0
+			if worker_pump(&app.worker, &app.model) {
+				fw.app_request_redraw(&app.host)
+			}
+			app_handle_shortcuts(app)
+			if fw.os_should_quit(&app.host.os) do break
 
-            if fw.app_begin_frame(&app.host) {
-                studio_build_scene(app)
-                fw.app_end_frame(&app.host)
-                studio_apply_commands(app)
-                studio_update_title(app)
+			if fw.app_begin_frame(&app.host) {
+				studio_build_scene(app)
+				fw.app_end_frame(&app.host)
+				studio_apply_commands(app)
+				studio_update_title(app)
 
 				if !first_frame_done {
 					first_frame_done = true
@@ -489,9 +534,7 @@ main :: proc() {
 app_handle_shortcuts :: proc(app: ^App_State) {
 	host := &app.host
 	has_modal :=
-		app.dock.drag.active ||
-		fw.ui_has_modal(&host.ui) ||
-		host.ui.text_edit.id != fw.UI_ID_NIL
+		app.dock.drag.active || fw.ui_has_modal(&host.ui) || host.ui.text_edit.id != fw.UI_ID_NIL
 	if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
 		host.os.should_quit = true
 		return
@@ -522,14 +565,14 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	}
 
 	if host.ui.text_edit.id == fw.UI_ID_NIL {
-        if fw.input_consume_key_press(&host.os.events, .Z, ctrl, true) {
-            cmd_push(&app.cmds, Cmd_Undo{})
-            fw.app_request_redraw(host)
-        } else if fw.input_consume_key_press(&host.os.events, .Y, ctrl, true) ||
-                  fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl, .Shift }, true) {
-            cmd_push(&app.cmds, Cmd_Redo{})
-            fw.app_request_redraw(host)
-        }
+		if fw.input_consume_key_press(&host.os.events, .Z, ctrl, true) {
+			cmd_push(&app.cmds, Cmd_Undo{})
+			fw.app_request_redraw(host)
+		} else if fw.input_consume_key_press(&host.os.events, .Y, ctrl, true) ||
+		   fw.input_consume_key_press(&host.os.events, .Z, {.Ctrl, .Shift}, true) {
+			cmd_push(&app.cmds, Cmd_Redo{})
+			fw.app_request_redraw(host)
+		}
 	}
 
 	for i in 0 ..< min(app.dock.template_count, 9) {

@@ -23,8 +23,8 @@ GLYPH_CACHE_CAPACITY         :: 8192       // Power of 2 for bitmask probing
 GLYPH_SCRATCH_MAX_PX         :: 256        // Single-glyph upload scratch (64 KB vs 4 MB full shadow!)
 TEXT_SHAPE_MEM_PER_FONT_BYTE :: 96 * 1024  // Fixed per-font kb_text_shape context arena (verified on all 6 IBM Plex TTFs)
 TEXT_FONT_TABLE_ARENA_BYTES  :: 192 * 1024 // Startup arena for lazy kbts.FontFromMemory (~108 KB peak across all 6 fonts)
-TEXT_RUN_CACHE_CAPACITY      :: 1024       // Power of 2 for shaped-run cache
-TEXT_RUN_GLYPH_POOL_CAPACITY :: 8192       // Flat pool of font-unit shaped glyphs
+TEXT_RUN_CACHE_CAPACITY      :: 4096       // Power of 2 for shaped-run cache
+TEXT_RUN_GLYPH_POOL_CAPACITY :: 65536      // Flat pool of font-unit shaped glyphs
 #assert((GLYPH_CACHE_CAPACITY & (GLYPH_CACHE_CAPACITY - 1)) == 0)
 #assert((TEXT_RUN_CACHE_CAPACITY & (TEXT_RUN_CACHE_CAPACITY - 1)) == 0)
 
@@ -391,25 +391,19 @@ text_measure :: proc(font_size_px: f32, text: string, font_id: Font_Id = .Sans_4
     return { f32(run.total_advance_fu) * scale, line_height_px }
 }
 
-draw_text :: proc(
-    pos_px:       [2]f32,
-    font_size_px: f32,
-    color:        Color_Rgba8_Packed,
-    text:         string,
-    clip_px:      [4]f32  = {},
-    font_id:      Font_Id = .Sans_400,
-) {
-    if len(text) == 0 do return
-
-    font          := text_ensure_font(font_id)
-    scale         := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px) // Matches CSS font-size
-    baseline_y_px := math.round(pos_px.y + font.ascent * scale)
-    run           := text_shape_cached(font, font_id, text)
-
-    pen_x_px        := pos_px.x
-    font_size_q4_px := u16(math.round(font_size_px * 4.0))
-    glyphs          := text_run_glyph_pool[run.glyph_offset : run.glyph_offset + u32(run.glyph_count)]
-
+@(private = "file")
+text_emit_glyphs :: proc(
+    font:            ^Text_Font,
+    font_id:         Font_Id,
+    glyphs:          []Shaped_Glyph,
+    start_x_px:      f32,
+    baseline_y_px:   f32,
+    scale:           f32,
+    font_size_q4_px: u16,
+    color:           Color_Rgba8_Packed,
+    clip_px:         [4]f32,
+) -> f32 {
+    pen_x_px := start_x_px
     for shaped in glyphs {
         glyph_x_px := pen_x_px + f32(shaped.offset_x) * scale
         glyph_y_px := baseline_y_px - f32(shaped.offset_y) * scale // TrueType Y-up -> screen Y-down
@@ -437,5 +431,98 @@ draw_text :: proc(
         }
 
         pen_x_px += f32(shaped.advance_x) * scale
+    }
+    return pen_x_px
+}
+
+draw_text :: proc(
+    pos_px:       [2]f32,
+    font_size_px: f32,
+    color:        Color_Rgba8_Packed,
+    text:         string,
+    clip_px:      [4]f32  = {},
+    font_id:      Font_Id = .Sans_400,
+) {
+    if len(text) == 0 do return
+
+    font            := text_ensure_font(font_id)
+    scale           := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px) // Matches CSS font-size
+    baseline_y_px   := math.round(pos_px.y + font.ascent * scale)
+    run             := text_shape_cached(font, font_id, text)
+    font_size_q4_px := u16(math.round(font_size_px * 4.0))
+    glyphs          := text_run_glyph_pool[run.glyph_offset : run.glyph_offset + u32(run.glyph_count)]
+
+    _ = text_emit_glyphs(font, font_id, glyphs, pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+}
+
+// O(glyphs) ellipsized text drawing reusing the already-shaped run (zero prefix re-shaping / cache thrash).
+draw_text_ellipsis :: proc(
+    pos_px:         [2]f32,
+    avail_width_px: f32,
+    font_size_px:   f32,
+    color:          Color_Rgba8_Packed,
+    text:           string,
+    clip_px:        [4]f32  = {},
+    font_id:        Font_Id = .Sans_400,
+    middle:         bool    = false,
+) {
+    if len(text) == 0 || avail_width_px <= 0 do return
+
+    ELLIPSIS_STR :: "..."
+    font            := text_ensure_font(font_id)
+    scale           := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px)
+    baseline_y_px   := math.round(pos_px.y + font.ascent * scale)
+    font_size_q4_px := u16(math.round(font_size_px * 4.0))
+
+    // Shape full string first, then ellipsis (re-fetch full run only if ellipsis triggered a cache reset).
+    run := text_shape_cached(font, font_id, text)
+    count_before := text_run_cache_count
+    ell_run := text_shape_cached(font, font_id, ELLIPSIS_STR)
+    if text_run_cache_count < count_before {
+        run = text_shape_cached(font, font_id, text)
+    }
+
+    glyphs     := text_run_glyph_pool[run.glyph_offset : run.glyph_offset + u32(run.glyph_count)]
+    ell_glyphs := text_run_glyph_pool[ell_run.glyph_offset : ell_run.glyph_offset + u32(ell_run.glyph_count)]
+    ell_width_px := f32(ell_run.total_advance_fu) * scale
+
+    if avail_width_px <= ell_width_px {
+        _ = text_emit_glyphs(font, font_id, ell_glyphs, pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+        return
+    }
+
+    budget_px := avail_width_px - ell_width_px
+    if !middle {
+        fit_count := 0
+        used_px   := f32(0)
+        for fit_count < len(glyphs) {
+            next_adv_px := f32(glyphs[fit_count].advance_x) * scale
+            if used_px + next_adv_px > budget_px do break
+            used_px   += next_adv_px
+            fit_count += 1
+        }
+        pen_x_px := text_emit_glyphs(font, font_id, glyphs[:fit_count], pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+        _ = text_emit_glyphs(font, font_id, ell_glyphs, pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+    } else {
+        half_budget_px := budget_px * 0.5
+        head_count := 0
+        head_px    := f32(0)
+        for head_count < len(glyphs) {
+            next_adv_px := f32(glyphs[head_count].advance_x) * scale
+            if head_px + next_adv_px > half_budget_px do break
+            head_px    += next_adv_px
+            head_count += 1
+        }
+        tail_start := len(glyphs)
+        tail_px    := f32(0)
+        for tail_start > head_count {
+            prev_adv_px := f32(glyphs[tail_start - 1].advance_x) * scale
+            if tail_px + prev_adv_px > half_budget_px do break
+            tail_px    += prev_adv_px
+            tail_start -= 1
+        }
+        pen_x_px := text_emit_glyphs(font, font_id, glyphs[:head_count], pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+        pen_x_px  = text_emit_glyphs(font, font_id, ell_glyphs, pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+        _ = text_emit_glyphs(font, font_id, glyphs[tail_start:], pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
     }
 }

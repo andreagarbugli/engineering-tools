@@ -95,6 +95,7 @@ Kit_Table_State :: struct {
 
 	// Per-frame outputs populated by kit_table:
 	range:               Kit_List_Range,
+	row_width_px:        f32,
 	sort_changed:        bool,
 	clicked_row:         int, // -1 if none
 
@@ -211,10 +212,12 @@ kit_table :: proc(
 		return false
 	}
 
-	// Read body's scroll_x so sticky header tracks horizontal scrolling cleanly.
+	// Read body's scroll_x and viewport width so sticky header & rows match pane width cleanly.
 	body_id := ui_id_from_string(ui, "__tbl_body")
-	body_scroll_px, _, _, has_body_scroll := ui_scroll_info(ui, body_id)
+	body_scroll_px, _, body_view_px, has_body_scroll := ui_scroll_info(ui, body_id)
 	scroll_x_px := body_scroll_px.x if has_body_scroll else 0.0
+	body_view_width_logical := (body_view_px.x / max(scale, 0.25)) if (has_body_scroll && body_view_px.x > 0) else 0.0
+	state.row_width_px = max(kit_table_total_width_px(state), body_view_width_logical)
 
 	// 1. Sticky Header Row (clipped, scrolled horizontally via offset)
 	header_style := UI_Box_Style{
@@ -261,7 +264,7 @@ kit_table :: proc(
 			label := column.title
 			is_sorted := state.sort_column == col_idx && state.sort_direction != .None
 			if is_sorted {
-				arrow := " ▲" if state.sort_direction == .Asc else " ▼"
+				arrow := " ^" if state.sort_direction == .Asc else " v"
 				label = fmt.tprintf("%s%s", column.title, arrow)
 			}
 
@@ -381,7 +384,7 @@ kit_table_row :: proc(
 	}
 	if selected {
 		row_style.fill_color   = theme.sel1
-		row_style.borders_px   = {0, 0, 1, 2}
+		row_style.borders_px   = {1, 1, 1, 2}
 		row_style.border_color = theme.lime_line
 	} else if signal.hovered {
 		row_style.fill_color = theme.face1
@@ -394,7 +397,7 @@ kit_table_row :: proc(
 		.Row,
 		{
 			id          = id_str,
-			width       = size_px(kit_table_total_width_px(state)),
+			width       = size_px(state.row_width_px),
 			height      = size_px(state.row_height_px),
 			cross_align = .Center,
 			flags       = {.Clickable},

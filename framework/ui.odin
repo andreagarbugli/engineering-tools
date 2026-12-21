@@ -1393,7 +1393,7 @@ ui_wrap_box_text :: proc(ui: ^UI_State, b: ^UI_Box, avail_w_px, font_px: f32) {
     b.line_height_px = math.ceil(base_h * 1.25)
 }
 
-// Draws single-line text with zero-alloc .Ellipsis or .Ellipsis_Middle truncation when wider than `avail_w_px`.
+// Draws single-line text with O(glyphs) .Ellipsis or .Ellipsis_Middle truncation (0 prefix re-shaping).
 @(private = "file")
 ui_draw_text_ellipsis :: proc(
     pos:        [2]f32,
@@ -1405,56 +1405,7 @@ ui_draw_text_ellipsis :: proc(
     font_id:    Font_Id,
     middle:     bool,
 ) {
-    ELLIPSIS :: "…"
-    ell_w := text_measure(font_px, ELLIPSIS, font_id).x
-    if avail_w_px <= ell_w {
-        draw_text(pos, font_px, color, ELLIPSIS, clip_px, font_id)
-        return
-    }
-
-    budget := avail_w_px - ell_w
-    if !middle {
-        end := 0
-        for end < len(text) {
-            next := ui_utf8_next_boundary(text, end)
-            if text_measure(font_px, text[:next], font_id).x > budget do break
-            end = next
-        }
-        head_w := text_measure(font_px, text[:end], font_id).x if end > 0 else 0
-        if end > 0 {
-            draw_text(pos, font_px, color, text[:end], clip_px, font_id)
-        }
-        draw_text({ pos.x + head_w, pos.y }, font_px, color, ELLIPSIS, clip_px, font_id)
-    } else {
-        half := budget * 0.5
-        head_end := 0
-        for head_end < len(text) {
-            next := ui_utf8_next_boundary(text, head_end)
-            if text_measure(font_px, text[:next], font_id).x > half do break
-            head_end = next
-        }
-        head_w   := text_measure(font_px, text[:head_end], font_id).x if head_end > 0 else 0
-        rem_tail := max(budget - head_w, 0)
-
-        tail_start := len(text)
-        for tail_start > head_end {
-            prev := ui_utf8_prev_boundary(text, tail_start)
-            if prev < head_end do break
-            if text_measure(font_px, text[prev:], font_id).x > rem_tail do break
-            tail_start = prev
-        }
-
-        x := pos.x
-        if head_end > 0 {
-            draw_text({ x, pos.y }, font_px, color, text[:head_end], clip_px, font_id)
-            x += head_w
-        }
-        draw_text({ x, pos.y }, font_px, color, ELLIPSIS, clip_px, font_id)
-        x += ell_w
-        if tail_start < len(text) {
-            draw_text({ x, pos.y }, font_px, color, text[tail_start:], clip_px, font_id)
-        }
-    }
+    draw_text_ellipsis(pos, avail_w_px, font_px, color, text, clip_px, font_id, middle)
 }
 
 @(private = "file")
@@ -1757,12 +1708,21 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
 
-    for i := 1; i < ui.box_count; i += 1 {
-        b := &ui.boxes[i]
+    for box_idx := 1; box_idx < ui.box_count; box_idx += 1 {
+        b := &ui.boxes[box_idx]
         if b.clip_px.z <= b.clip_px.x || b.clip_px.w <= b.clip_px.y do continue
 
         r := b.rect
         s := b.style
+
+        // CPU AABB cull: skip completely off-screen scrolled/clipped boxes before touching GPU or text shaping.
+        shadow_pad_px := (s.shadow_blur_px * 2.0 + max(abs(s.shadow_offset_px.x), abs(s.shadow_offset_px.y))) * scale if (.Draw_Shadow in b.flags) else 0.0
+        if r.x_px + r.width_px + shadow_pad_px < b.clip_px.x ||
+           r.x_px - shadow_pad_px > b.clip_px.z ||
+           r.y_px + r.height_px + shadow_pad_px < b.clip_px.y ||
+           r.y_px - shadow_pad_px > b.clip_px.w {
+            continue
+        }
 
         draw_bg     := .Draw_Background in b.flags
         draw_border := .Draw_Border in b.flags
