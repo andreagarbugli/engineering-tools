@@ -8,11 +8,18 @@ import "core:mem"
 
 PRIM_COUNT_INTERACTIVE_MAX :: 16_384
 
-PRIM_KIND_RECT    :: 0
-PRIM_KIND_CAPSULE :: 1
-PRIM_KIND_GLYPH   :: 2
+Primitive_Kind :: enum u8 {
+    Rect    = 0,
+    Capsule = 1,
+    Glyph   = 2,
+    Image   = 3,
+}
 
-PRIM_FLAG_HATCH :: 1 << 8
+Primitive_Flag :: enum u8 {
+    Hatch   = 0, // bit 0 of flags -> bit 8 of HLSL kind_flags
+    Nearest = 1, // bit 1 of flags -> bit 9 of HLSL kind_flags
+}
+Primitive_Flags :: bit_set[Primitive_Flag; u8]
 
 Color_Rgba8_Packed :: distinct u32
 
@@ -32,11 +39,17 @@ Primitive_Instance :: struct {
 	border_color:     Color_Rgba8_Packed,
 	shadow_color:     Color_Rgba8_Packed,
 	inset_color:      Color_Rgba8_Packed,
-	inset_px:         f32,
-	kind_flags:       u32,
+	inset_px:         f32,             // 120..124
+	kind:             Primitive_Kind,  // 124 (bits  0..7  in HLSL uint kind_flags)
+	flags:            Primitive_Flags, // 125 (bits  8..15 in HLSL uint kind_flags)
+	tex_slot:         u16,             // 126 (bits 16..31 in HLSL uint kind_flags; 126 % 2 == 0 -> zero padding!)
 }
+#assert(ODIN_ENDIAN == .Little)
 #assert(size_of(Primitive_Instance) == 128)
 #assert(size_of(Primitive_Instance) % 16 == 0)
+#assert(offset_of(Primitive_Instance, kind)     == 124)
+#assert(offset_of(Primitive_Instance, flags)    == 125)
+#assert(offset_of(Primitive_Instance, tex_slot) == 126)
 
 // Explicit per-instance primitive draw buffer (zero package globals -> parallel-test & multi-window safe).
 Prim_Buffer :: struct {

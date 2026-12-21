@@ -1486,3 +1486,81 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
         text          = text,
     })
 }
+
+Kit_Image_Desc :: struct {
+    width:        UI_Size,
+    height:       UI_Size,
+    uv_rect:      [4]f32,           // {0,0,0,0} -> full {0,0,1,1} (set sub-rect for sprite/icon atlases)
+    radii_px:     f32,              // Logical corner radius
+    border_px:    f32,              // Optional 1 px border
+    border_color: Color_Rgba8_Packed,
+    tint:         Color_Rgba8_Packed, // 0 -> opaque white (untinted)
+}
+
+@(private = "file")
+Kit_Image_Draw_Ctx :: struct {
+    tex_slot:     u16,
+    nearest:      bool,
+    uv_rect:      [4]f32,
+    radii_px:     f32,
+    border_px:    f32,
+    border_color: Color_Rgba8_Packed,
+    tint:         Color_Rgba8_Packed,
+}
+
+@(private = "file")
+kit_image_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
+    ctx := cast(^Kit_Image_Draw_Ctx)user_data
+    if ctx == nil do return
+
+    scale      := max(ui.dpi_scale, 0.25)
+    prim_flags := Primitive_Flags{ .Nearest } if ctx.nearest else Primitive_Flags{}
+
+    ui_push_primitive(ui, Primitive_Instance{
+        pos_px       = { box.rect.x_px, box.rect.y_px },
+        size_px      = { box.rect.width_px, box.rect.height_px },
+        radii_px     = radii_all(ctx.radii_px * scale),
+        borders_px   = borders_all(ctx.border_px) if ctx.border_px > 0 else {},
+        clip_px      = box.clip_px,
+        uv_rect      = ctx.uv_rect,
+        fill_color   = ctx.tint,
+        border_color = ctx.border_color,
+        kind         = .Image,
+        flags        = prim_flags,
+        tex_slot     = ctx.tex_slot,
+    })
+}
+
+kit_image :: proc(
+    kit:    UI_Kit,
+    handle: RHI_Texture_Handle,
+    desc:   Kit_Image_Desc = {},
+    loc     := #caller_location,
+) {
+    rhi := kit.ui.rhi
+    tex_w, tex_h, filter, valid := rhi_texture_info(rhi, handle)
+    tex_slot, _ := rhi_texture_slot(rhi, handle)
+
+    width  := desc.width  if desc.width.kind  != .Fit else size_px(f32(tex_w) if valid else 32.0)
+    height := desc.height if desc.height.kind != .Fit else size_px(f32(tex_h) if valid else 32.0)
+    uv     := desc.uv_rect
+    if uv == {} do uv = { 0, 0, 1, 1 }
+
+    ctx := new(Kit_Image_Draw_Ctx, context.temp_allocator)
+    ctx^ = Kit_Image_Draw_Ctx{
+        tex_slot     = tex_slot,
+        nearest      = filter == .Nearest,
+        uv_rect      = uv,
+        radii_px     = desc.radii_px,
+        border_px    = desc.border_px,
+        border_color = desc.border_color if desc.border_color != 0 else kit.theme.edge2,
+        tint         = desc.tint if desc.tint != 0 else rgba8(255, 255, 255, 255),
+    }
+
+    _ = ui_push_box(kit.ui, {
+        id               = ui_id_from_string(kit.ui, "__img", loc),
+        size             = { width, height },
+        custom_draw      = kit_image_draw_callback,
+        custom_draw_data = ctx,
+    })
+}

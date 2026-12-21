@@ -117,6 +117,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     text_init(&app.text, &app.rhi, {}, allocator)
     app.ui.prims   = &app.prims
     app.ui.text    = &app.text
+    app.ui.rhi     = &app.rhi
     app.ui.metrics = app.theme.metrics
 
     app.os.on_live_resize      = app_on_os_live_resize

@@ -2,15 +2,19 @@
 #define PRIM_KIND_RECT    0u
 #define PRIM_KIND_CAPSULE 1u
 #define PRIM_KIND_GLYPH   2u
+#define PRIM_KIND_IMAGE   3u
 #define PRIM_FLAG_HATCH   (1u << 8)
+#define PRIM_FLAG_NEAREST (1u << 9)
 
-Texture2D<float> glyph_atlas   : register(t1);
-SamplerState     glyph_sampler : register(s0);
+Texture2D<float>  glyph_atlas    : register(t1);
+Texture2D<float4> image_tex      : register(t2);
+SamplerState      glyph_sampler  : register(s0); // PointClamp (glyphs + PRIM_FLAG_NEAREST images)
+SamplerState      linear_sampler : register(s1); // LinearClamp (default filtered images)
 
 cbuffer FrameConstants : register(b0) {
     float2 viewport_size_px;
     float  text_gamma;
-    float  _pad;
+    uint   instance_offset;
 };
 
 struct Primitive_Instance {
@@ -67,7 +71,8 @@ float sd_capsule(float2 p, float2 a, float2 b, float r) {
 }
 
 PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
-    Primitive_Instance primitive = prims[instance_id];
+    uint prim_index = instance_id + instance_offset;
+    Primitive_Instance primitive = prims[prim_index];
 
     float2 corner = float2(vertex_id & 1, (vertex_id >> 1) & 1); // (0,0), (1,0), (0,1), (1,1)
     float2 px = 0;
@@ -139,6 +144,32 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
             uv = lerp(primitive.uv_rect.xy, primitive.uv_rect.zw, local_t);
         } break;
 
+        case PRIM_KIND_IMAGE: {
+            float2 box_min  = primitive.pos_px;
+            float2 box_max  = primitive.pos_px + primitive.size_px;
+            float  aa_pad   = (any(primitive.radii_px > 0.0) || primitive.shadow_blur_px > 0.0) ? 1.0 : 0.0;
+            float2 quad_min = box_min - aa_pad;
+            float2 quad_max = box_max + aa_pad;
+
+            if (primitive.shadow_blur_px > 0.0) {
+                float pad = primitive.shadow_blur_px + 1.0;
+                quad_min = min(quad_min, box_min + primitive.shadow_offset_px - pad);
+                quad_max = max(quad_max, box_max + primitive.shadow_offset_px + pad);
+            }
+
+            if (primitive.clip_px.z > primitive.clip_px.x && primitive.clip_px.w > primitive.clip_px.y) {
+                quad_min = max(quad_min, primitive.clip_px.xy);
+                quad_max = min(quad_max, primitive.clip_px.zw);
+                if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
+                    quad_max = quad_min; // Zero-area quad -> culled by GPU
+                }
+            }
+
+            px = lerp(quad_min, quad_max, corner);
+            float2 local_t = (px - box_min) / max(primitive.size_px, 1e-4);
+            uv = lerp(primitive.uv_rect.xy, primitive.uv_rect.zw, local_t);
+        } break;
+
         default: {
             float2 err_size = max(primitive.size_px, float2(16.0, 16.0));
             px = lerp(primitive.pos_px, primitive.pos_px + err_size, corner);
@@ -152,7 +183,7 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
     PS_Input o;
     o.sv_pos  = float4(ndc, 0.0, 1.0);
     o.px_pos  = px;
-    o.prim_id = instance_id;
+    o.prim_id = prim_index;
     o.uv      = uv;
     return o;
 }
@@ -312,6 +343,54 @@ float4 ps_main(PS_Input input) : SV_Target {
             float  a   = col.a * cov;
 
             out_color = float4(col.rgb * a, a);
+        } break;
+
+        case PRIM_KIND_IMAGE: {
+            uint tex_slot = p.kind_flags >> 16;
+            float4 tex_col;
+            [branch] if (tex_slot == 0u) {
+                // Nil / destroyed texture sentinel -> diagnostic magenta checkerboard
+                uint2 cell = uint2(floor(input.px_pos / 8.0));
+                bool  odd  = ((cell.x ^ cell.y) & 1u) != 0u;
+                tex_col = float4(odd ? float3(1.0, 0.0, 1.0) : float3(0.08, 0.0, 0.08), 1.0);
+            } else if ((p.kind_flags & PRIM_FLAG_NEAREST) != 0u) {
+                tex_col = image_tex.SampleLevel(glyph_sampler, input.uv, 0);
+            } else {
+                tex_col = image_tex.SampleLevel(linear_sampler, input.uv, 0);
+            }
+
+            float4 tint    = unpack_rgba8(p.fill_color);
+            float4 tinted  = tex_col * tint;
+            float4 surf_pm = float4(tinted.rgb * tinted.a, tinted.a);
+
+            // Fast path when sharp & unbordered -> zero SDF math
+            [branch] if (any(p.radii_px > 0.0) || any(p.borders_px > 0.0) || p.shadow_blur_px > 0.0) {
+                float2 box_min   = p.pos_px;
+                float2 half_size = p.size_px * 0.5;
+                float2 center    = box_min + half_size;
+                float  d_outer   = sd_rounded_box_4(input.px_pos - center, half_size, p.radii_px);
+                float  outer_cov = smoothstep(0.5, -0.5, d_outer);
+
+                [branch] if (any(p.borders_px > 0.0) && outer_cov > 0.0) {
+                    float  d_inner    = d_outer + p.borders_px.x;
+                    float  inner_cov  = smoothstep(0.5, -0.5, d_inner);
+                    float4 border_col = unpack_rgba8(p.border_color);
+                    float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
+                    surf_pm = lerp(border_pm, surf_pm, inner_cov);
+                }
+                surf_pm *= outer_cov;
+
+                [branch] if (p.shadow_blur_px > 0.0 && surf_pm.a < 0.999) {
+                    float  d_sh       = sd_rounded_box_4(input.px_pos - (center + p.shadow_offset_px), half_size, p.radii_px);
+                    float  shadow_cov = smoothstep(p.shadow_blur_px, -p.shadow_blur_px, d_sh);
+                    float4 sh_col     = unpack_rgba8(p.shadow_color);
+                    float  sh_a       = sh_col.a * shadow_cov;
+                    float4 shadow_pm  = float4(sh_col.rgb * sh_a, sh_a);
+                    surf_pm = surf_pm + shadow_pm * (1.0 - surf_pm.a);
+                }
+            }
+
+            out_color = surf_pm;
         } break;
 
         default: {

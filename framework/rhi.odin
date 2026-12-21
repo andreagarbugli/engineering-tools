@@ -37,3 +37,35 @@ rhi_gpu_last_ms :: proc(rhi: ^RHI_State) -> f32 {
     assert(rhi != nil)
     return rhi.gpu_last_ms
 }
+
+
+// Textures
+
+RHI_TEXTURE_CAPACITY :: 256 // Slot 0 reserved as nil sentinel; 1..255 live textures
+
+RHI_Texture_Handle :: distinct u32
+RHI_TEXTURE_NIL    :: RHI_Texture_Handle(0)
+
+RHI_Texture_Filter :: enum u8 {
+    Linear,
+    Nearest,
+}
+
+RHI_Texture_Desc :: struct {
+    width_px:      u32,
+    height_px:     u32,
+    filter:        RHI_Texture_Filter, // Default .Linear
+    render_target: bool,               // True -> also creates RTV for rhi_submit_to_texture
+    initial_rgba8: []u8,               // Optional startup upload (len == width_px * height_px * 4)
+}
+
+@(require_results)
+rhi_texture_handle_make :: proc(slot, generation: u16) -> RHI_Texture_Handle {
+    return RHI_Texture_Handle((u32(generation) << 16) | u32(slot))
+}
+
+@(require_results)
+rhi_texture_handle_parts :: proc(handle: RHI_Texture_Handle) -> (slot: u16, generation: u16) {
+    raw := u32(handle)
+    return u16(raw & 0xFFFF), u16(raw >> 16)
+}

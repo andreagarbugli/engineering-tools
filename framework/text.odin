@@ -647,7 +647,7 @@ text_emit_glyphs :: proc(
 				clip_px    = clip_px,
 				uv_rect    = entry.uv_rect,
 				fill_color = color,
-				kind_flags = PRIM_KIND_GLYPH,
+				kind       = .Glyph,
 			})
 		}
 

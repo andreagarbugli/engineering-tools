@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import fw "../../framework"
 
 // =================================================================================================
@@ -45,6 +46,156 @@ Widgets_Demo_State :: struct {
 	int_value:        u32,
 	float_value:      f32,
 	device:           Sample_Device_Config,
+
+	// P1.4 Image, Icon, & Pattern A Offscreen Render-to-Texture Showcase
+	tex_gradient:     fw.RHI_Texture_Handle,
+	tex_pixel_art:    fw.RHI_Texture_Handle,
+	tex_icon_gear:    fw.RHI_Texture_Handle,
+	tex_rtt_scope:    fw.RHI_Texture_Handle,
+	tex_kodak_png:    fw.RHI_Texture_Handle,
+	tex_dice_qoi:     fw.RHI_Texture_Handle,
+	animate_rtt:      bool,
+	rtt_phase_rad:    f32,
+}
+
+RTT_SCOPE_W_PX :: u32(256)
+RTT_SCOPE_H_PX :: u32(96)
+
+demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
+	// 1. Smooth RGBA8 gradient badge (bilinear filtered)
+	GRAD_SIZE :: 64
+	grad_pixels: [GRAD_SIZE * GRAD_SIZE * 4]u8
+	for y in 0 ..< GRAD_SIZE {
+		for x in 0 ..< GRAD_SIZE {
+			u := f32(x) / f32(GRAD_SIZE - 1)
+			v := f32(y) / f32(GRAD_SIZE - 1)
+			off := (y * GRAD_SIZE + x) * 4
+			grad_pixels[off + 0] = u8(40.0 + u * 190.0)
+			grad_pixels[off + 1] = u8(180.0 - v * 90.0 + u * 40.0)
+			grad_pixels[off + 2] = u8(90.0 + v * 150.0)
+			grad_pixels[off + 3] = 255
+		}
+	}
+	state.tex_gradient, _ = fw.rhi_texture_create(rhi, {
+		width_px      = GRAD_SIZE,
+		height_px     = GRAD_SIZE,
+		filter        = .Linear,
+		initial_rgba8 = grad_pixels[:],
+	})
+
+	// 2. Crisp 8x8 pixel-art checkerboard (nearest-neighbor filtered)
+	PIX_SIZE :: 8
+	pix_pixels: [PIX_SIZE * PIX_SIZE * 4]u8
+	for y in 0 ..< PIX_SIZE {
+		for x in 0 ..< PIX_SIZE {
+			odd := ((x ~ y) & 1) == 1
+			off := (y * PIX_SIZE + x) * 4
+			pix_pixels[off + 0] = 221 if odd else 46
+			pix_pixels[off + 1] = 222 if odd else 117
+			pix_pixels[off + 2] = 75  if odd else 186
+			pix_pixels[off + 3] = 255
+		}
+	}
+	state.tex_pixel_art, _ = fw.rhi_texture_create(rhi, {
+		width_px      = PIX_SIZE,
+		height_px     = PIX_SIZE,
+		filter        = .Nearest,
+		initial_rgba8 = pix_pixels[:],
+	})
+
+	// 3. White monochrome alpha-masked ring icon (tinted live to theme accent/danger/ok)
+	ICON_SIZE :: 32
+	icon_pixels: [ICON_SIZE * ICON_SIZE * 4]u8
+	for y in 0 ..< ICON_SIZE {
+		for x in 0 ..< ICON_SIZE {
+			dx := (f32(x) + 0.5) - f32(ICON_SIZE) * 0.5
+			dy := (f32(y) + 0.5) - f32(ICON_SIZE) * 0.5
+			dist := math.sqrt(dx * dx + dy * dy)
+			ring := (dist >= 6.5 && dist <= 11.5) || (dist <= 3.0)
+			spoke := dist >= 10.5 && dist <= 14.2 && (abs(dx) < 2.2 || abs(dy) < 2.2)
+			alpha := u8(255) if (ring || spoke) else u8(0)
+			off := (y * ICON_SIZE + x) * 4
+			icon_pixels[off + 0] = 255
+			icon_pixels[off + 1] = 255
+			icon_pixels[off + 2] = 255
+			icon_pixels[off + 3] = alpha
+		}
+	}
+	state.tex_icon_gear, _ = fw.rhi_texture_create(rhi, {
+		width_px      = ICON_SIZE,
+		height_px     = ICON_SIZE,
+		filter        = .Linear,
+		initial_rgba8 = icon_pixels[:],
+	})
+
+	// 4. Offscreen Render-to-Texture scope (Pattern A)
+	state.tex_rtt_scope, _ = fw.rhi_texture_create(rhi, {
+		width_px      = RTT_SCOPE_W_PX,
+		height_px     = RTT_SCOPE_H_PX,
+		filter        = .Linear,
+		render_target = true,
+	})
+
+	// 5. Real PNG & QOI files loaded from disk via pure-Odin core:image (works from repo root or build/)
+	load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
+		if tex, ok := fw.image_load_from_file(rhi, rel_path); ok do return tex
+		if tex, ok := fw.image_load_from_file(rhi, fmt.tprintf("../%s", rel_path)); ok do return tex
+		return fw.RHI_TEXTURE_NIL
+	}
+	state.tex_kodak_png = load_test_asset(rhi, "assets/test/kodim23.png")
+	state.tex_dice_qoi  = load_test_asset(rhi, "assets/test/dice.qoi")
+}
+
+demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
+	if state.tex_rtt_scope == fw.RHI_TEXTURE_NIL do return
+	if state.animate_rtt {
+		state.rtt_phase_rad += host.ui.dt_s * 3.0
+		fw.ui_request_redraw(&host.ui)
+	}
+
+	SEGMENTS :: 48
+	scope_prims: [SEGMENTS + 4]fw.Primitive_Instance
+	count := 0
+
+	// Subtle horizontal & vertical scope grid hairlines
+	scope_prims[count] = fw.Primitive_Instance{
+		pos_px     = {0, f32(RTT_SCOPE_H_PX) * 0.5},
+		size_px    = {f32(RTT_SCOPE_W_PX), 1},
+		fill_color = host.theme.hair,
+		kind       = .Rect,
+	}
+	count += 1
+	scope_prims[count] = fw.Primitive_Instance{
+		pos_px     = {f32(RTT_SCOPE_W_PX) * 0.5, 0},
+		size_px    = {1, f32(RTT_SCOPE_H_PX)},
+		fill_color = host.theme.hair,
+		kind       = .Rect,
+	}
+	count += 1
+
+	// Live anti-aliased capsule waveform rendered directly into offscreen RTT
+	step_x := f32(RTT_SCOPE_W_PX - 16) / f32(SEGMENTS)
+	mid_y  := f32(RTT_SCOPE_H_PX) * 0.5
+	amp_y  := f32(RTT_SCOPE_H_PX) * 0.34
+	for seg_idx in 0 ..< SEGMENTS {
+		x0 := 8.0 + f32(seg_idx) * step_x
+		x1 := 8.0 + f32(seg_idx + 1) * step_x
+		t0 := f32(seg_idx) / f32(SEGMENTS) * math.TAU * 2.0 + state.rtt_phase_rad
+		t1 := f32(seg_idx + 1) / f32(SEGMENTS) * math.TAU * 2.0 + state.rtt_phase_rad
+		y0 := mid_y + math.sin(t0) * amp_y * (0.65 + 0.35 * math.cos(t0 * 0.5))
+		y1 := mid_y + math.sin(t1) * amp_y * (0.65 + 0.35 * math.cos(t1 * 0.5))
+		scope_prims[count] = fw.Primitive_Instance{
+			pos_px     = {x0, y0},
+			size_px    = {x1, y1},
+			radii_px   = {1.75, 0, 0, 0},
+			fill_color = host.theme.lime_line,
+			kind       = .Capsule,
+		}
+		count += 1
+	}
+
+	clear_rgba := host.theme.ground_f32
+	fw.rhi_submit_to_texture(&host.rhi, state.tex_rtt_scope, scope_prims[:count], clear_rgba)
 }
 
 demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
@@ -65,6 +216,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	host.ui.scrollbar_mode = fw.UI_Scrollbar_Mode(state.scrollbar_idx)
 
 	kit := fw.app_kit(host)
+	demo_render_rtt_scope(host, state)
 
 	if fw.kit_scroll_col(kit, {id = "gallery", width = fw.size_grow(), height = fw.size_grow(), pad_px = {20, 16}, gap_px = 14}) {
 		// Header bar
@@ -218,6 +370,65 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				_ = fw.kit_inspect_struct(kit, &state.device, "dev_cfg")
 			}
 		}
+
+		// Row 4: P1.4 Images, Tinted Icons, Nil Sentinel, & Pattern A Offscreen Render-to-Texture
+		if fw.kit_card(kit, {id = "images_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
+			if fw.kit_row(kit, {id = "img_hdr", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
+				fw.kit_heading(kit, "Images, Tinted Icons & Offscreen Render-to-Texture (P1.4)", 13.0)
+				fw.kit_spacer(kit)
+				fw.kit_switch(kit, "Animate RTT", &state.animate_rtt)
+			}
+			if fw.kit_row(kit, {id = "img_strip", width = fw.size_grow(), gap_px = 16, cross_align = .Center, flags = {.Wrap_Children}}) {
+				if fw.kit_col(kit, {id = "img_grad_col", gap_px = 4, cross_align = .Center}) {
+					fw.kit_image(kit, state.tex_gradient, {width = fw.size_px(64), height = fw.size_px(64), radii_px = 10, border_px = 1})
+					fw.kit_mono(kit, "Linear + Radius", .Dim, 10.5)
+				}
+				if fw.kit_col(kit, {id = "img_pix_col", gap_px = 4, cross_align = .Center}) {
+					fw.kit_image(kit, state.tex_pixel_art, {width = fw.size_px(64), height = fw.size_px(64), radii_px = 6, border_px = 1})
+					fw.kit_mono(kit, "Nearest 8x8", .Dim, 10.5)
+				}
+				if fw.kit_col(kit, {id = "img_icons_col", gap_px = 4, cross_align = .Center}) {
+					if fw.kit_row(kit, {id = "tinted_icons", gap_px = 8, cross_align = .Center}) {
+						fw.kit_image(kit, state.tex_icon_gear, {width = fw.size_px(28), height = fw.size_px(28), tint = kit.theme.lime_line})
+						fw.kit_image(kit, state.tex_icon_gear, {width = fw.size_px(28), height = fw.size_px(28), tint = kit.theme.ok})
+						fw.kit_image(kit, state.tex_icon_gear, {width = fw.size_px(28), height = fw.size_px(28), tint = kit.theme.over})
+					}
+					fw.kit_mono(kit, "Theme-Tinted Icons", .Dim, 10.5)
+				}
+				if fw.kit_col(kit, {id = "img_nil_col", gap_px = 4, cross_align = .Center}) {
+					fw.kit_image(kit, fw.RHI_TEXTURE_NIL, {width = fw.size_px(48), height = fw.size_px(48), radii_px = 6, border_px = 1})
+					fw.kit_mono(kit, "Nil Sentinel", .Dim, 10.5)
+				}
+				if fw.kit_col(kit, {id = "img_rtt_col", gap_px = 4, cross_align = .Center}) {
+					fw.kit_image(kit, state.tex_rtt_scope, {
+						width        = fw.size_px(f32(RTT_SCOPE_W_PX)),
+						height       = fw.size_px(f32(RTT_SCOPE_H_PX)),
+						radii_px     = 8,
+						border_px    = 1,
+						border_color = kit.theme.lit,
+					})
+					fw.kit_mono(kit, "Offscreen RTT Scope (rhi_submit_to_texture)", .Dim, 10.5)
+				}
+				if fw.kit_col(kit, {id = "img_kodak_col", gap_px = 4, cross_align = .Center}) {
+					fw.kit_image(kit, state.tex_kodak_png, {
+						width     = fw.size_px(180),
+						height    = fw.size_px(120),
+						radii_px  = 8,
+						border_px = 1,
+					})
+					fw.kit_mono(kit, "kodim23.png (PNG RGB)", .Dim, 10.5)
+				}
+				if fw.kit_col(kit, {id = "img_dice_col", gap_px = 4, cross_align = .Center}) {
+					fw.kit_image(kit, state.tex_dice_qoi, {
+						width     = fw.size_px(160),
+						height    = fw.size_px(120),
+						radii_px  = 8,
+						border_px = 1,
+					})
+					fw.kit_mono(kit, "dice.qoi (QOI Alpha)", .Dim, 10.5)
+				}
+			}
+		}
 	}
 
 	// Modal Overlay Demo (blocks background hits cleanly via ui_overlay modal=true)
@@ -284,6 +495,9 @@ main :: proc() {
 			mode        = .Automatic,
 			calibration = true,
 		},
+		animate_rtt      = false,
+		rtt_phase_rad    = 0.6,
 	}
+	demo_create_textures(&host.rhi, &state)
 	fw.app_run(&host, &state, demo_widgets_frame)
 }
