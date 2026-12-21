@@ -94,9 +94,10 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
             float2 box_min = primitive.pos_px;
             float2 box_max = primitive.pos_px + primitive.size_px;
 
-            // 1. Base quad with 1 px AA margin
-            float2 quad_min = box_min - 1.0;
-            float2 quad_max = box_max + 1.0;
+            // 1. Base quad (1 px AA margin only needed for rounded corners or drop shadows)
+            float  aa_pad   = (any(primitive.radii_px > 0.0) || primitive.shadow_blur_px > 0.0) ? 1.0 : 0.0;
+            float2 quad_min = box_min - aa_pad;
+            float2 quad_max = box_max + aa_pad;
 
             // 2. Expand only if this primitive casts a drop shadow
             if (primitive.shadow_blur_px > 0.0) {
@@ -174,12 +175,16 @@ float4 ps_main(PS_Input input) : SV_Target {
             // Fast path: sharp solid/bordered rects (tables, tree guides, hairlines, splitters) -> zero SDF / zero sqrt.
             [branch] if (all(p.radii_px == 0.0) && p.shadow_blur_px == 0.0 && p.grad_stop == 0.0 &&
                          p.inset_px == 0.0 && (p.kind_flags & PRIM_FLAG_HATCH) == 0) {
+                if (input.px_pos.x < box_min.x || input.px_pos.y < box_min.y ||
+                    input.px_pos.x >= box_max.x || input.px_pos.y >= box_max.y) {
+                    discard;
+                }
                 float4 col = unpack_rgba8(p.fill_color);
                 [branch] if (any(p.borders_px > 0.0)) {
-                    bool in_border = (input.px_pos.y < box_min.y + p.borders_px.x) ||
-                                     (input.px_pos.x >= box_max.x - p.borders_px.y) ||
-                                     (input.px_pos.y >= box_max.y - p.borders_px.z) ||
-                                     (input.px_pos.x < box_min.x + p.borders_px.w);
+                    bool in_border = (p.borders_px.x > 0.0 && input.px_pos.y <  box_min.y + p.borders_px.x) ||
+                                     (p.borders_px.y > 0.0 && input.px_pos.x >= box_max.x - p.borders_px.y) ||
+                                     (p.borders_px.z > 0.0 && input.px_pos.y >= box_max.y - p.borders_px.z) ||
+                                     (p.borders_px.w > 0.0 && input.px_pos.x <  box_min.x + p.borders_px.w);
                     if (in_border) {
                         col = unpack_rgba8(p.border_color);
                     }
