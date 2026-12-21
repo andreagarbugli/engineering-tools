@@ -9,7 +9,8 @@ App_Desc :: struct {
     title:         string,
     prim_capacity: u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
     ui:            UI_Desc,    // 0 fields -> default UI capacities
-    theme_kind:    Theme_Kind, // default .Dark
+    theme_kind:    Theme_Kind, // default .Dark (ignored if `theme.ground != 0`)
+    theme:         UI_Theme,   // Optional custom user-defined theme
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -60,7 +61,11 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     assert(app != nil)
     mem.zero_item(app)
     app.ui_zoom = 1.0
-    app.theme   = theme_make_dark() if desc.theme_kind == .Dark else theme_make_light()
+    if desc.theme.ground != 0 {
+        app.theme = desc.theme
+    } else {
+        app.theme = theme_make_dark() if desc.theme_kind == .Dark else theme_make_light()
+    }
 
     ui_init(&app.ui, desc.ui, allocator)
     defer if !ok do ui_shutdown(&app.ui)

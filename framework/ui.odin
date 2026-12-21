@@ -228,6 +228,8 @@ UI_State :: struct {
     active_id:            UI_Id,
     frame_start_active:   UI_Id,
     active_drag_start_px: [2]f32,
+    drag_start_value:     f32,   // Scrubber start value for kit_drag_f32 (0 caller state)
+    open_popup_id:        UI_Id, // Active dropdown/popover ID (0 caller state)
     focus_id:             UI_Id,
     frame_start_focus:    UI_Id,
     text_edit:            UI_Text_Edit_State,

@@ -118,9 +118,19 @@
   - [x] Pure-data Project Document (`model`) + POD `App_Command` union + VCS-style flat-pool Commit
         DAG (`Undo_Tree` with branching, coalescing, deterministic before/after POD deltas, `Ctrl+Z/Y`)
         + `SPSC_Ring` + background worker with `app_wake` (`PostMessageW`) for heavy compute & I/O.
-  - [ ] Virtualized Table (10k+ rows in O(visible rows), sticky headers, column resize/sort,
-        row selection) + non-recursive flat Tree View (stressed in `streams` & `project` panes).
-  - [ ] Multi-line Text Area / Code Editor (line index, selection, scroll, syntax highlight spans).
+  - [x] Virtualized Table (`kit_table`, 10k+ rows in O(visible), sticky headers, resize/sort, keyboard
+        nav + auto-scroll, POD `Kit_Table_Desc`) + non-recursive Flat Tree View (`kit_tree`, guides,
+        keyboard nav, POD `Kit_Tree_Desc`), stressed in `streams` & `project` + 4 standalone demos.
+  - [x] Tier-1 Atomic Widgets Pack: `kit_checkbox` (indeterminate), `kit_segmented`, `kit_dropdown`
+        (also powering `kit_inspect_struct` enums), `kit_slider_f32`, `kit_drag_f32`, `kit_section`,
+        `kit_divider`, `kit_badge`, `kit_progress_bar`, `kit_tooltip`.
+  - [ ] Multi-line Text Area / Code Editor (buffer design: Gap Buffer vs Piece Table vs Rope,
+        line index, selection, virtualized scroll, syntax highlight spans, generic `Undo_Tree($T)`).
+  - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
+        * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
+          show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
+        * Controls: breadcrumbs, toast notifications, search input, standalone 2-pane splitter & tabs,
+          range slider, color picker (HSV), native Win32 file picker (`IFileOpenDialog`).
 
   [P2 — HEAVY CANVAS VIEWS (M4)]
   - [ ] Timeline View: 1M spans across 64 lanes, built-once min/max per-column pyramid,

@@ -111,12 +111,9 @@ kit_enum_picker_any :: proc(
         return false
     }
 
-    btn_label := fmt.tprintf("%s###%s", cur_name, id_str)
-    sig       := kit_button(k, btn_label, { width = width }, loc)
-    if sig.clicked {
-        step    := -1 if (.Shift in k.ui.input.modifiers) else 1
-        next_i  := (cur_idx + step + len(ti_enum.values)) % len(ti_enum.values)
-        kit_enum_write_i64(field_ptr, ti_enum.base.size, base_int.signed, i64(ti_enum.values[next_i]))
+    selected_idx := cur_idx
+    if kit_dropdown(k, id_str, ti_enum.names, &selected_idx, width, loc) {
+        kit_enum_write_i64(field_ptr, ti_enum.base.size, base_int.signed, i64(ti_enum.values[selected_idx]))
         changed = true
     }
     return changed

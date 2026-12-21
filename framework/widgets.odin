@@ -2,6 +2,7 @@ package framework
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
@@ -839,4 +840,545 @@ kit_scrollbar_overlay :: proc(k: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags =
             },
         })
     }
+}
+
+// =================================================================================================
+// Tier-1 Atomic Controls: Divider, Badge, Progress Bar, Checkbox, Segmented, Section, Slider,
+// Drag Scrubber, Dropdown, & Tooltip
+// =================================================================================================
+
+// Horizontal 1 px hairline divider (with optional centered dim label).
+kit_divider :: proc(kit: UI_Kit, label: string = "", loc := #caller_location) {
+    theme := kit.theme
+    if len(label) == 0 {
+        _ = ui_push_box(kit.ui, UI_Box{
+            id    = ui_id_from_string(kit.ui, "__div", loc),
+            flags = { .Draw_Background },
+            size  = { size_grow(), size_px(1) },
+            style = UI_Box_Style{ fill_color = theme.hair },
+        })
+        return
+    }
+    if ui_row(kit.ui, { id = "__div_lbl", width = size_grow(), gap_px = 8, cross_align = .Center }, loc) {
+        _ = ui_push_box(kit.ui, UI_Box{
+            id    = ui_id_from_string(kit.ui, "__dl"),
+            flags = { .Draw_Background },
+            size  = { size_grow(), size_px(1) },
+            style = UI_Box_Style{ fill_color = theme.hair },
+        })
+        kit_mono(kit, label, .Dim, 10.5)
+        _ = ui_push_box(kit.ui, UI_Box{
+            id    = ui_id_from_string(kit.ui, "__dr"),
+            flags = { .Draw_Background },
+            size  = { size_grow(), size_px(1) },
+            style = UI_Box_Style{ fill_color = theme.hair },
+        })
+    }
+}
+
+Kit_Badge_Tone :: enum u8 {
+    Neutral,
+    Accent,
+    Success,
+    Warn,
+    Danger,
+}
+
+// Compact rounded status pill (`OK`, `WARN`, `ERR`, `802.1Qbv`).
+kit_badge :: proc(kit: UI_Kit, text: string, tone: Kit_Badge_Tone = .Neutral, loc := #caller_location) {
+    theme      := kit.theme
+    bg_color   := theme.face1
+    edge_color := theme.edge2
+    text_color := theme.ink2
+    switch tone {
+    case .Neutral:
+    case .Accent:
+        bg_color   = color_with_alpha(theme.lime, 36)
+        edge_color = theme.lime_line
+        text_color = theme.lime_line
+    case .Success:
+        bg_color   = color_with_alpha(theme.ok, 36)
+        edge_color = theme.ok
+        text_color = theme.ok
+    case .Warn:
+        bg_color   = color_with_alpha(theme.amber, 36)
+        edge_color = theme.amber
+        text_color = theme.amber
+    case .Danger:
+        bg_color   = color_with_alpha(theme.over, 40)
+        edge_color = theme.over
+        text_color = theme.over
+    }
+
+    _ = ui_push_box(kit.ui, UI_Box{
+        id     = ui_id_from_string(kit.ui, text, loc),
+        flags  = { .Draw_Background, .Draw_Border, .Draw_Text },
+        size   = { size_fit(), size_px(18) },
+        pad_px = { 7, 0 },
+        text   = text,
+        style  = UI_Box_Style{
+            fill_color    = bg_color,
+            border_color  = edge_color,
+            borders_px    = borders_all(1),
+            radii_px      = radii_all(9),
+            font_id       = .Mono_500,
+            font_size_px  = 10.5,
+            text_centered = true,
+            text_color    = text_color,
+        },
+    })
+}
+
+// Sunken horizontal progress bar with accent fill and optional centered mono label.
+kit_progress_bar :: proc(
+    kit:       UI_Kit,
+    fraction:  f32,
+    label:     string  = "",
+    width:     UI_Size = { .Grow, 1.0 },
+    height_px: f32     = 18.0,
+    loc        := #caller_location,
+) {
+    theme   := kit.theme
+    clamped := clamp(fraction, 0.0, 1.0)
+    track_style := style_well(theme)
+    track_style.radii_px = radii_all(height_px * 0.5)
+
+    track_id := ui_id_from_string(kit.ui, "__prog", loc)
+    if ui_row(kit.ui, { id = "__prog", width = width, height = size_px(height_px), flags = { .Clip_Children }, style = track_style }, loc) {
+        if clamped > 0.0 {
+            _ = ui_push_box(kit.ui, UI_Box{
+                id    = ui_id_from_string(kit.ui, "__fill"),
+                flags = { .Draw_Background },
+                size  = { size_percent(clamped), size_grow() },
+                style = UI_Box_Style{
+                    fill_color = theme.lime,
+                    radii_px   = radii_all(height_px * 0.5),
+                },
+            })
+        }
+        if len(label) > 0 {
+            if rect, has_rect := ui_last_rect(kit.ui, track_id); has_rect {
+                _ = ui_push_box(kit.ui, UI_Box{
+                    id            = ui_id_from_string(kit.ui, "__plbl"),
+                    flags         = { .Floating, .Draw_Text },
+                    floating_rect = rect,
+                    text          = label,
+                    style         = UI_Box_Style{
+                        font_id       = .Mono_500,
+                        font_size_px  = 10.5,
+                        text_centered = true,
+                        text_color    = theme.on_lime if clamped > 0.52 else theme.ink,
+                    },
+                })
+            }
+        }
+    }
+}
+
+// Checkbox with optional indeterminate (`-`) state for partial multi-selection.
+kit_checkbox :: proc(
+    kit:           UI_Kit,
+    label:         string,
+    value:         ^bool,
+    indeterminate: bool = false,
+    loc            := #caller_location,
+) -> UI_Signal {
+    assert(value != nil)
+    theme  := kit.theme
+    flags  := UI_Box_Flags{ .Clickable, .Focusable }
+    box_id := ui_id_from_string(kit.ui, label, loc)
+    signal := ui_interact(kit.ui, box_id, flags)
+    if signal.clicked {
+        value^ = !value^
+    }
+
+    checked := value^
+    is_lit  := checked || indeterminate
+    if ui_row(kit.ui, { id = label, height = size_px(22), pad_px = { 2, 0 }, gap_px = 7, cross_align = .Center, flags = flags }, loc) {
+        check_style := style_well(theme)
+        check_style.radii_px      = radii_all(4)
+        check_style.font_id       = .Mono_600
+        check_style.font_size_px  = 11.0
+        check_style.text_centered = true
+        if is_lit {
+            check_style.fill_color   = theme.lime
+            check_style.border_color = theme.key_primary_edge
+            check_style.inset_px     = 0
+            check_style.text_color   = theme.on_lime
+        }
+        if signal.focused {
+            check_style.border_color = theme.lime_line
+        } else if signal.hovered && !is_lit {
+            check_style.border_color = theme.lit
+        }
+
+        mark := "-" if indeterminate else ("v" if checked else "")
+        _ = ui_push_box(kit.ui, UI_Box{
+            id    = ui_id_from_string(kit.ui, "__chk"),
+            flags = { .Draw_Background, .Draw_Border } | ({ .Draw_Text } if len(mark) > 0 else {}),
+            size  = { size_px(16), size_px(16) },
+            style = check_style,
+            text  = mark,
+        })
+
+        display := ui_display_label(label)
+        if len(display) > 0 {
+            lbl := kit
+            lbl.font_size_px = 12.0
+            kit_label(lbl, display, .Primary if (signal.hovered || is_lit) else .Secondary)
+        }
+    }
+    return signal
+}
+
+// Mutually-exclusive pill control inside a sunken well (replaces repeated mode-button loops).
+kit_segmented :: proc(
+    kit:      UI_Kit,
+    id_str:   string,
+    options:  []string,
+    selected: ^int,
+    loc       := #caller_location,
+) -> (changed: bool) {
+    assert(selected != nil)
+    theme := kit.theme
+    well_style := style_well(theme)
+    well_style.radii_px = radii_all(6)
+
+    if ui_row(kit.ui, { id = id_str, pad_px = { 2, 2 }, gap_px = 2, cross_align = .Center, style = well_style }, loc) {
+        for opt_idx in 0 ..< len(options) {
+            is_active := selected^ == opt_idx
+            btn_flags := UI_Box_Flags{ .Clickable, .Focusable, .Draw_Text }
+            btn_id    := ui_id_from_string(kit.ui, fmt.tprintf("__seg_%d", opt_idx))
+            btn_sig   := ui_interact(kit.ui, btn_id, btn_flags)
+            if btn_sig.clicked && !is_active {
+                selected^ = opt_idx
+                changed   = true
+            }
+
+            btn_style := UI_Box_Style{
+                radii_px      = radii_all(4),
+                font_id       = .Sans_500 if is_active else .Sans_400,
+                font_size_px  = 11.5,
+                text_centered = true,
+                text_color    = theme.ink if (is_active || btn_sig.hovered) else theme.dim,
+            }
+            if is_active {
+                btn_flags             += { .Draw_Background }
+                btn_style.fill_color   = theme.face1
+                btn_style.fill_color_end = theme.face2
+                btn_style.grad_stop    = 1.0
+                btn_style.inset_color  = theme.hi
+                btn_style.inset_px     = theme.key_inset_px
+            }
+            _ = ui_push_box(kit.ui, UI_Box{
+                id     = btn_id,
+                flags  = btn_flags,
+                size   = { size_fit(), size_px(20) },
+                pad_px = { 9, 0 },
+                style  = btn_style,
+                text   = options[opt_idx],
+            })
+        }
+    }
+    return changed
+}
+
+@(private = "file")
+kit_section_pop :: proc(kit: UI_Kit, _: string, _: ^bool, _: runtime.Source_Code_Location, entered: bool) {
+    if entered do ui_pop_parent(kit.ui)
+}
+
+// Collapsible accordion section (`if fw.kit_section(kit, "Timing", &open) { ... }`).
+@(deferred_in_out = kit_section_pop)
+kit_section :: proc(
+    kit:   UI_Kit,
+    label: string,
+    open:  ^bool,
+    loc    := #caller_location,
+) -> bool {
+    assert(open != nil)
+    theme   := kit.theme
+    hdr_id  := ui_id_from_string(kit.ui, label, loc)
+    hdr_sig := ui_interact(kit.ui, hdr_id, { .Clickable, .Focusable })
+    if hdr_sig.clicked {
+        open^ = !open^
+    }
+
+    hdr_style := UI_Box_Style{
+        radii_px     = radii_all(4),
+        borders_px   = { 0, 0, 1, 0 },
+        border_color = theme.hair,
+    }
+    if hdr_sig.hovered {
+        hdr_style.fill_color = theme.face1
+    }
+    if ui_row(kit.ui, { id = label, width = size_grow(), height = size_px(24), pad_px = { 4, 0 }, gap_px = 6, cross_align = .Center, flags = { .Clickable, .Focusable }, style = hdr_style }, loc) {
+        _ = ui_push_box(kit.ui, UI_Box{
+            id    = ui_id_from_string(kit.ui, "__sec_chev"),
+            flags = { .Draw_Text },
+            size  = { size_px(14), size_px(16) },
+            text  = "v" if open^ else ">",
+            style = UI_Box_Style{
+                font_id       = .Mono_500,
+                font_size_px  = 10.5,
+                text_centered = true,
+                text_color    = theme.lime_line if open^ else theme.dim,
+            },
+        })
+        kit_heading(kit, ui_display_label(label), 12.0)
+    }
+
+    if !open^ do return false
+    return ui_push_container(kit.ui, .Col, {
+        id     = fmt.tprintf("%s_body", label),
+        width  = size_grow(),
+        pad_px = { 10, 6 },
+        gap_px = 6,
+    }, loc)
+}
+
+// Interactive horizontal f32 slider with click/drag track, accent fill, thumb, and readout.
+kit_slider_f32 :: proc(
+    kit:     UI_Kit,
+    id_str:  string,
+    value:   ^f32,
+    min_val: f32,
+    max_val: f32,
+    format:  string  = "%.2f",
+    width:   UI_Size = { .Grow, 1.0 },
+    loc      := #caller_location,
+) -> (changed: bool) {
+    assert(value != nil && max_val > min_val)
+    theme := kit.theme
+    ui    := kit.ui
+    scale := ui.dpi_scale
+
+    if ui_row(ui, { id = fmt.tprintf("%s_row", id_str), width = width, height = size_px(22), gap_px = 8, cross_align = .Center }, loc) {
+        track_id  := ui_id_from_string(ui, id_str, loc)
+        track_sig := ui_interact(ui, track_id, { .Clickable, .Draggable, .Focusable })
+        if track_sig.pressed || track_sig.dragging {
+            if track_sig.rect.width_px > 1.0 {
+                norm    := clamp((ui.input.mouse_pos_px.x - track_sig.rect.x_px) / track_sig.rect.width_px, 0.0, 1.0)
+                new_val := min_val + norm * (max_val - min_val)
+                if new_val != value^ {
+                    value^  = new_val
+                    changed = true
+                }
+            }
+            os_set_cursor(ui.os, .Hand)
+        } else if track_sig.hovered {
+            os_set_cursor(ui.os, .Hand)
+        }
+
+        norm := clamp((value^ - min_val) / (max_val - min_val), 0.0, 1.0)
+        track_style := style_well(theme)
+        track_style.radii_px = radii_all(3)
+        if ui_row(ui, { id = id_str, width = size_grow(), height = size_px(6), flags = { .Clickable, .Draggable, .Focusable }, style = track_style }, loc) {
+            if norm > 0.0 {
+                _ = ui_push_box(ui, UI_Box{
+                    id    = ui_id_from_string(ui, "__sfill"),
+                    flags = { .Draw_Background },
+                    size  = { size_percent(norm), size_grow() },
+                    style = UI_Box_Style{
+                        fill_color = theme.lime,
+                        radii_px   = radii_all(3),
+                    },
+                })
+            }
+            if track_sig.rect.width_px > 0 {
+                thumb_sz := 14.0 * scale
+                thumb_x  := track_sig.rect.x_px + norm * track_sig.rect.width_px - thumb_sz * 0.5
+                thumb_y  := track_sig.rect.y_px + (track_sig.rect.height_px - thumb_sz) * 0.5
+                _ = ui_push_box(ui, UI_Box{
+                    id            = ui_id_from_string(ui, "__sthumb"),
+                    flags         = { .Floating, .Draw_Background, .Draw_Border },
+                    floating_rect = { thumb_x, thumb_y, thumb_sz, thumb_sz },
+                    style         = UI_Box_Style{
+                        fill_color   = theme.ink if (track_sig.dragging || track_sig.hovered) else theme.face1,
+                        border_color = theme.lime_line if (track_sig.dragging || track_sig.focused) else theme.lit,
+                        borders_px   = borders_all(1.5),
+                        radii_px     = radii_all(7),
+                    },
+                })
+            }
+        }
+        kit_mono_f(kit, format, value^, tone = .Primary if track_sig.dragging else .Secondary, size_px = 11.5)
+    }
+    return changed
+}
+
+// Blender/ImGui-style horizontal drag scrubber (drag left/right; hold Shift for 0.1x precision).
+kit_drag_f32 :: proc(
+    kit:     UI_Kit,
+    id_str:  string,
+    value:   ^f32,
+    min_val: f32     = -1e9,
+    max_val: f32     = 1e9,
+    speed:   f32     = 0.05,
+    format:  string  = "%.2f",
+    unit:    string  = "",
+    width:   UI_Size = { .Grow, 1.0 },
+    loc      := #caller_location,
+) -> (changed: bool) {
+    assert(value != nil)
+    theme  := kit.theme
+    ui     := kit.ui
+    box_id := ui_id_from_string(ui, id_str, loc)
+    signal := ui_interact(ui, box_id, { .Clickable, .Draggable, .Focusable })
+
+    if signal.pressed {
+        ui.drag_start_value = value^
+    }
+    if signal.dragging {
+        step_scale := speed * (0.1 if (.Shift in ui.input.modifiers) else 1.0)
+        delta_px   := signal.drag_total_px.x / max(ui.dpi_scale, 0.25)
+        new_val    := clamp(ui.drag_start_value + delta_px * step_scale, min_val, max_val)
+        if new_val != value^ {
+            value^  = new_val
+            changed = true
+        }
+        os_set_cursor(ui.os, .Resize_EW)
+    } else if signal.hovered {
+        os_set_cursor(ui.os, .Resize_EW)
+    }
+
+    box_style := style_well(theme)
+    box_style.font_id       = .Mono_400
+    box_style.font_size_px  = 12.0
+    box_style.text_centered = true
+    box_style.text_color    = theme.lime_line if signal.dragging else theme.ink
+    if signal.dragging || signal.focused {
+        box_style.border_color = theme.lime_line
+    } else if signal.hovered {
+        box_style.border_color = theme.lit
+    }
+
+    display := fmt.tprintf(format, value^) if len(unit) == 0 else fmt.tprintf("%s %s", fmt.tprintf(format, value^), unit)
+    _ = ui_push_box(ui, UI_Box{
+        id     = box_id,
+        flags  = { .Clickable, .Draggable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children },
+        size   = { width, size_px(24) },
+        pad_px = { 8, 0 },
+        style  = box_style,
+        text   = display,
+    })
+    return changed
+}
+
+// Public dropdown select with floating modal `ui_overlay` menu (0 caller popup state needed).
+kit_dropdown :: proc(
+    kit:      UI_Kit,
+    id_str:   string,
+    options:  []string,
+    selected: ^int,
+    width:    UI_Size = { .Grow, 1.0 },
+    loc       := #caller_location,
+) -> (changed: bool) {
+    assert(selected != nil)
+    if len(options) == 0 do return false
+
+    theme   := kit.theme
+    ui      := kit.ui
+    scale   := ui.dpi_scale
+    drop_id := ui_id_from_string(ui, id_str, loc)
+    is_open := ui.open_popup_id == drop_id
+
+    cur_idx   := clamp(selected^, 0, len(options) - 1)
+    cur_label := fmt.tprintf("%s  v###%s", options[cur_idx], id_str)
+    if kit_button(kit, cur_label, { variant = .Default, width = width, align_left = true }, loc).clicked {
+        ui.open_popup_id = UI_ID_NIL if is_open else drop_id
+        is_open = ui.open_popup_id == drop_id
+    }
+
+    if is_open {
+        if input_consume_key_press(ui.events, .Escape) {
+            ui.open_popup_id = UI_ID_NIL
+            return false
+        }
+
+        if anchor, has_anchor := ui_last_rect(ui, ui_id_from_string(ui, cur_label, loc)); has_anchor {
+            item_h_px := 24.0 * scale
+            pop_w     := max(anchor.width_px, 140.0 * scale)
+            pop_h     := min(f32(len(options)) * item_h_px + 8.0 * scale, 240.0 * scale)
+            pop_x     := clamp(anchor.x_px, 4.0 * scale, max(ui.viewport_size_px.x - pop_w - 4.0 * scale, 4.0 * scale))
+            pop_y     := anchor.y_px + anchor.height_px + 2.0 * scale
+            if pop_y + pop_h > ui.viewport_size_px.y - 4.0 * scale {
+                pop_y = max(anchor.y_px - pop_h - 2.0 * scale, 4.0 * scale)
+            }
+            pop_rect := UI_Rect{ x_px = pop_x, y_px = pop_y, width_px = pop_w, height_px = pop_h }
+
+            // Click outside closes popup cleanly
+            if !ui_rect_contains(pop_rect, ui.input.mouse_pos_px) && !ui_rect_contains(anchor, ui.input.mouse_pos_px) {
+                if _, _, clicked_out := input_consume_mouse_button(ui.events, ui.window, .Left, true); clicked_out {
+                    ui.open_popup_id = UI_ID_NIL
+                    return false
+                }
+            }
+
+            pop_style := UI_Box_Style{
+                fill_color       = theme.menu,
+                border_color     = theme.menu_edge,
+                borders_px       = borders_all(1),
+                radii_px         = radii_all(6),
+                shadow_color     = theme.pop_shadow,
+                shadow_offset_px = { 0, 8 },
+                shadow_blur_px   = 18,
+            }
+            if ui_overlay(ui, { id = fmt.tprintf("%s_pop", id_str), floating_rect = pop_rect, pad_px = { 4, 4 }, gap_px = 2, flags = { .Scroll_Y }, style = pop_style }, modal = true) {
+                for opt_idx in 0 ..< len(options) {
+                    opt_active := opt_idx == cur_idx
+                    variant: Kit_Button_Variant = .Primary if opt_active else .Ghost
+                    if kit_button_f(kit, "%s###dd_opt_%d", options[opt_idx], opt_idx, desc = { variant = variant, size = .Sm, width = size_grow(), align_left = true }).clicked {
+                        if opt_idx != selected^ {
+                            selected^ = opt_idx
+                            changed   = true
+                        }
+                        ui.open_popup_id = UI_ID_NIL
+                    }
+                }
+            }
+        }
+    }
+    return changed
+}
+
+// Floating cursor-anchored tooltip (clamped inside viewport bounds).
+kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_location) {
+    if !show || len(text) == 0 do return
+    theme   := kit.theme
+    ui      := kit.ui
+    scale   := ui.dpi_scale
+    font_px := 11.5 * scale
+    text_sz := text_measure(font_px, text, .Sans_400)
+    pad_x   := 8.0 * scale
+    pad_y   := 5.0 * scale
+    tip_w   := math.ceil(text_sz.x) + pad_x * 2.0
+    tip_h   := math.ceil(text_sz.y) + pad_y * 2.0
+
+    tip_x := clamp(ui.input.mouse_pos_px.x + 12.0 * scale, 4.0 * scale, max(ui.viewport_size_px.x - tip_w - 4.0 * scale, 4.0 * scale))
+    tip_y := ui.input.mouse_pos_px.y + 18.0 * scale
+    if tip_y + tip_h > ui.viewport_size_px.y - 4.0 * scale {
+        tip_y = max(ui.input.mouse_pos_px.y - tip_h - 8.0 * scale, 4.0 * scale)
+    }
+
+    tip_style := UI_Box_Style{
+        fill_color       = theme.menu,
+        border_color     = theme.menu_edge,
+        borders_px       = borders_all(1),
+        radii_px         = radii_all(5),
+        shadow_color     = theme.pop_shadow,
+        shadow_offset_px = { 0, 4 },
+        shadow_blur_px   = 12,
+        font_id          = .Sans_400,
+        font_size_px     = 11.5,
+        text_centered    = true,
+        text_color       = theme.ink,
+    }
+    _ = ui_push_box(ui, UI_Box{
+        id            = ui_id_from_string(ui, "__tooltip", loc),
+        flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text },
+        floating_rect = { tip_x, tip_y, tip_w, tip_h },
+        style         = tip_style,
+        text          = text,
+    })
 }

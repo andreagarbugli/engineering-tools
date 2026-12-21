@@ -257,6 +257,18 @@ studio_draw_dock_view :: proc(
 			)
 			changed = true
 		}
+		// Keyboard navigation (Up/Down/PageUp/PageDown/Home/End + auto-scroll)
+		selected_row := -1
+		for scan_idx in 0 ..< active_count {
+			if app.sorted_ids[scan_idx] == app.model.selected_stream {
+				selected_row = scan_idx
+				break
+			}
+		}
+		if next_row, nav_changed := fw.kit_table_navigate(k, &app.streams_table, selected_row, active_count); nav_changed {
+			cmd_push(&app.cmds, Cmd_Select_Stream{id = app.sorted_ids[next_row]})
+			changed = true
+		}
 		return true, changed
 
 	case "project":

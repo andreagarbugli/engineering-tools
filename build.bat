@@ -15,8 +15,28 @@ if /i "%APP%"=="studio" (
 ) else if /i "%APP%"=="minimal" (
     set "APP_DIR=apps\minimal"
     set "OUT_EXE=build\minimal.exe"
+) else if /i "%APP%"=="demo_themes" (
+    set "APP_DIR=apps\demo_themes"
+    set "OUT_EXE=build\demo_themes.exe"
+) else if /i "%APP%"=="demo_widgets" (
+    set "APP_DIR=apps\demo_widgets"
+    set "OUT_EXE=build\demo_widgets.exe"
+) else if /i "%APP%"=="demo_docking" (
+    set "APP_DIR=apps\demo_docking"
+    set "OUT_EXE=build\demo_docking.exe"
+) else if /i "%APP%"=="demo_data" (
+    set "APP_DIR=apps\demo_data"
+    set "OUT_EXE=build\demo_data.exe"
+) else if /i "%APP%"=="all" (
+    call "%~f0" %MODE% studio       || exit /b 1
+    call "%~f0" %MODE% minimal      || exit /b 1
+    call "%~f0" %MODE% demo_themes  || exit /b 1
+    call "%~f0" %MODE% demo_widgets || exit /b 1
+    call "%~f0" %MODE% demo_docking || exit /b 1
+    call "%~f0" %MODE% demo_data    || exit /b 1
+    exit /b 0
 ) else (
-    echo Usage: build.bat [debug^|release] [studio^|minimal]
+    echo Usage: build.bat [debug^|release] [studio^|minimal^|demo_themes^|demo_widgets^|demo_docking^|demo_data^|all]
     exit /b 1
 )
 

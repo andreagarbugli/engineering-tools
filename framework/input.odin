@@ -38,6 +38,8 @@ Key_Code :: enum u8 {
     Down,
     Home,
     End,
+    Page_Up,
+    Page_Down,
     Shift,
     Ctrl,
     Alt,
