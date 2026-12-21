@@ -406,7 +406,7 @@ kit_button :: proc(
         style.border_color   = t.over
         style.shadow_color   = t.key_shadow
         style.inset_color    = t.hi
-        style.text_color     = t.over_text
+        style.text_color     = rgba8(255, 255, 255, 245)
         if sig.hovered {
             style.border_color = t.lit
         }

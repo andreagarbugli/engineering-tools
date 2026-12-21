@@ -378,10 +378,7 @@ kit_table_row :: proc(
 		state.clicked_row = row_idx
 	}
 
-	row_style := UI_Box_Style{
-		borders_px   = {0, 0, 1, 0},
-		border_color = theme.hair,
-	}
+	row_style := UI_Box_Style{}
 	if selected {
 		row_style.fill_color   = theme.sel1
 		row_style.borders_px   = {1, 1, 1, 2}

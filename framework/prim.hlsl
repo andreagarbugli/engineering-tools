@@ -168,9 +168,27 @@ float4 ps_main(PS_Input input) : SV_Target {
     [branch] switch (kind)
     {
         case PRIM_KIND_RECT: {
+            float2 box_min = p.pos_px;
+            float2 box_max = p.pos_px + p.size_px;
+
+            // Fast path: sharp solid/bordered rects (tables, tree guides, hairlines, splitters) -> zero SDF / zero sqrt.
+            [branch] if (all(p.radii_px == 0.0) && p.shadow_blur_px == 0.0 && p.grad_stop == 0.0 &&
+                         p.inset_px == 0.0 && (p.kind_flags & PRIM_FLAG_HATCH) == 0) {
+                float4 col = unpack_rgba8(p.fill_color);
+                [branch] if (any(p.borders_px > 0.0)) {
+                    bool in_border = (input.px_pos.y < box_min.y + p.borders_px.x) ||
+                                     (input.px_pos.x >= box_max.x - p.borders_px.y) ||
+                                     (input.px_pos.y >= box_max.y - p.borders_px.z) ||
+                                     (input.px_pos.x < box_min.x + p.borders_px.w);
+                    if (in_border) {
+                        col = unpack_rgba8(p.border_color);
+                    }
+                }
+                out_color = float4(col.rgb * col.a, col.a);
+                break;
+            }
+
             // Stage 2: Outer rounded-box SDF
-            float2 box_min   = p.pos_px;
-            float2 box_max   = p.pos_px + p.size_px;
             float2 half_size = p.size_px * 0.5;
             float2 center    = box_min + half_size;
 
