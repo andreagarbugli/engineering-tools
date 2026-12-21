@@ -116,8 +116,8 @@
         8-10 px track) + bottom scroll pad in `kit_table` so X-scroll never covers the last row.
   - [ ] Flex Wrap (`UI_Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
         clipping / label-wrapping polish across `demo_widgets`.
-  - [ ] `0`-sentinel nil-slot migration for `UI_Box` (`boxes[0]` = nil sentinel, root at `boxes[1]`)
-        and `Dock_Node` (zero-init = valid nil + optional debug magenta nil-box draw).
+  - [x] `0`-sentinel nil-slot migration for `UI_Box` (`UI_BOX_NIL = 0` magenta sentinel, root at
+        `UI_BOX_ROOT = 1`) and `Dock_Node` (`DOCK_NODE_NIL = 0`, zero-init = valid nil).
   - [ ] Multi-viewport headless scene invariant tests (`480x320`, `1280x720`, `2560x1440` asserting
         `debug_overflow_count == 0`, `debug_duplicate_id_count == 0`, `alloc_frame_count == 0`).
   - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.

@@ -86,10 +86,10 @@ studio_draw_dock_view :: proc(
 			k,
 			{id = "props_bar", width = fw.size_grow(), gap_px = 4, cross_align = .Center},
 		) {
-			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !undo_tree_can_undo(&app.model.history)}).clicked {
+			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !fw.undo_tree_can_undo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Undo{})
 			}
-			if fw.kit_button(k, "Redo###cmd_redo", {size = .Sm, disabled = !undo_tree_can_redo(&app.model.history)}).clicked {
+			if fw.kit_button(k, "Redo###cmd_redo", {size = .Sm, disabled = !fw.undo_tree_can_redo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Redo{})
 			}
 			fw.kit_spacer(k)

@@ -1400,7 +1400,7 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
         text_centered    = true,
         text_color       = theme.ink,
     }
-    ui_push_parent(ui, 0)
+    ui_push_parent(ui, UI_BOX_ROOT)
     defer ui_pop_parent(ui)
     _ = ui_push_box(ui, UI_Box{
         id            = ui_id_from_string(ui, "__tooltip", loc),

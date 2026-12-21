@@ -73,7 +73,7 @@ cmd_push :: proc(q: ^Command_Queue, cmd: App_Command) -> bool {
 }
 
 // =================================================================================================
-// VCS-Style Flat-Pool Commit DAG (Branching Undo Tree, Deterministic Before/After POD)
+// Domain Undo Payload (Stored Inside Generic `fw.Undo_Tree(Model_Undo_Delta)`)
 // =================================================================================================
 
 Undo_Kind :: enum u8 {
@@ -83,116 +83,40 @@ Undo_Kind :: enum u8 {
     Delete_Stream,
 }
 
-Undo_Node :: struct {
-    parent:       u32, // 0 = root
-    child_latest: u32, // Default Redo branch (0 = leaf)
-    child_first:  u32, // Head of child sibling list
-    sibling_next: u32, // Sibling sharing the same parent
-    depth:        u32, // Hops from root (for O(depth) LCA checkout)
-
-    kind:         Undo_Kind,
-    id:           Stream_Id,
-    before:       TSN_Stream,
-    after:        TSN_Stream,
-    timestamp_ms: f64,
+Model_Undo_Delta :: struct {
+    kind:   Undo_Kind,
+    id:     Stream_Id,
+    before: TSN_Stream,
+    after:  TSN_Stream,
 }
 
-Undo_Tree :: struct {
-    nodes: []Undo_Node, // Startup-allocated so App_State stays tiny
-    count: u32,         // Starts at 1 (slot 0 = Root)
-    head:  u32,         // Active commit index
-}
-
-undo_tree_init :: proc(t: ^Undo_Tree, capacity: u32 = UNDO_NODE_CAPACITY) {
-    assert(capacity >= 4)
-    t.nodes = make([]Undo_Node, capacity)
-    t.nodes[0].kind = .Root
-    t.count = 1
-    t.head  = 0
-}
-
-undo_tree_shutdown :: proc(t: ^Undo_Tree) {
-    delete(t.nodes)
-    t^ = {}
-}
-
-// Rebase the active spine when pool fills (drops dead side-branches, keeps recent half of active path).
 @(private = "file")
-undo_tree_compact_active_branch :: proc(t: ^Undo_Tree) {
-    cap_u32 := u32(len(t.nodes))
-    keep_max := max(cap_u32 / 2, u32(1))
-
-    // Walk backwards from head -> root collecting up to keep_max commits.
-    chain := make([]Undo_Node, keep_max, context.temp_allocator)
-    kept := u32(0)
-    cur := t.head
-    for _ in 0 ..< keep_max {
-        if cur == 0 do break
-        chain[kept] = t.nodes[cur]
-        kept += 1
-        cur = t.nodes[cur].parent
-    }
-
-    // Rebuild pool with root at 0 and active commits 1..kept in chronological order.
-    t.nodes[0] = Undo_Node{ kind = .Root }
-    for i in u32(0) ..< kept {
-        dst_idx := i + 1
-        src     := chain[kept - 1 - i]
-        src.parent       = dst_idx - 1
-        src.depth        = dst_idx
-        src.child_first  = dst_idx + 1 if (i + 1 < kept) else 0
-        src.child_latest = src.child_first
-        src.sibling_next = 0
-        t.nodes[dst_idx] = src
-    }
-    if kept > 0 {
-        t.nodes[0].child_first  = 1
-        t.nodes[0].child_latest = 1
-    }
-    t.count = kept + 1
-    t.head  = kept
-}
-
-undo_tree_commit :: proc(t: ^Undo_Tree, kind: Undo_Kind, id: Stream_Id, before, after: TSN_Stream, now_ms: f64) -> u32 {
+model_commit_delta :: proc(
+    history: ^fw.Undo_Tree(Model_Undo_Delta),
+    kind:    Undo_Kind,
+    id:      Stream_Id,
+    before:  TSN_Stream,
+    after:   TSN_Stream,
+    now_ms:  f64,
+) -> u32 {
     // Coalesce rapid edits on the same stream ONLY if head is a leaf (never rewrite branch points).
-    if t.head != 0 && kind == .Update_Stream {
-        cur := &t.nodes[t.head]
-        if cur.kind == .Update_Stream &&
-           cur.id == id &&
-           cur.child_first == 0 &&
-           (now_ms - cur.timestamp_ms) <= UNDO_COALESCE_WINDOW_MS {
-            cur.after        = after
-            cur.timestamp_ms = now_ms
-            return t.head
+    if kind == .Update_Stream {
+        if leaf, is_leaf := fw.undo_tree_peek_leaf(history); is_leaf {
+            if leaf.payload.kind == .Update_Stream &&
+               leaf.payload.id == id &&
+               (now_ms - leaf.timestamp_ms) <= UNDO_COALESCE_WINDOW_MS {
+                leaf.payload.after = after
+                leaf.timestamp_ms  = now_ms
+                return history.head
+            }
         }
     }
-
-    if t.count >= u32(len(t.nodes)) {
-        undo_tree_compact_active_branch(t)
-    }
-
-    idx := t.count
-    t.count += 1
-
-    parent := &t.nodes[t.head]
-    t.nodes[idx] = Undo_Node{
-        parent       = t.head,
-        sibling_next = parent.child_first,
-        depth        = parent.depth + 1,
-        kind         = kind,
-        id           = id,
-        before       = before,
-        after        = after,
-        timestamp_ms = now_ms,
-    }
-    parent.child_first  = idx
-    parent.child_latest = idx
-    t.head              = idx
-    return idx
+    return fw.undo_tree_push(
+        history,
+        Model_Undo_Delta{ kind = kind, id = id, before = before, after = after },
+        now_ms,
+    )
 }
-
-undo_tree_can_undo :: proc(t: ^Undo_Tree) -> bool { return t.head != 0 }
-undo_tree_can_redo :: proc(t: ^Undo_Tree) -> bool { return t.nodes[t.head].child_latest != 0 }
 
 // =================================================================================================
 // Pure-Data Project Model
@@ -205,7 +129,7 @@ Project_Model :: struct {
     next_alloc_hint: u32,
     selected_stream: Stream_Id,
     revision:        u64,
-    history:         Undo_Tree,
+    history:         fw.Undo_Tree(Model_Undo_Delta),
     clock_start:     time.Tick,
 }
 
@@ -219,7 +143,7 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
     m.streams     = make([]Stream_Slot, capacity)
     m.active_ids  = make([]Stream_Id, capacity)
     m.clock_start = time.tick_now()
-    undo_tree_init(&m.history)
+    fw.undo_tree_init(&m.history, UNDO_NODE_CAPACITY)
 
     shapers := [?]TSN_Shaper_Kind{ .TAS_802_1Qbv, .CBS_802_1Qav, .ATS_802_1Qcr, .Strict_Priority }
     periods := [?]u32{ 250, 500, 1000, 2000, 4000, 10000 }
@@ -251,7 +175,7 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
 }
 
 model_shutdown :: proc(m: ^Project_Model) {
-    undo_tree_shutdown(&m.history)
+    fw.undo_tree_shutdown(&m.history)
     delete(m.streams)
     delete(m.active_ids)
     m^ = {}
@@ -303,27 +227,27 @@ model_rebuild_active_ids :: proc(m: ^Project_Model) {
 }
 
 @(private = "file")
-model_apply_node_delta :: proc(m: ^Project_Model, node: ^Undo_Node, forward: bool) {
-    slot := &m.streams[node.id.index]
-    switch node.kind {
+model_apply_node_delta :: proc(m: ^Project_Model, delta: Model_Undo_Delta, forward: bool) {
+    slot := &m.streams[delta.id.index]
+    switch delta.kind {
     case .Root:
     case .Update_Stream:
-        slot.data = node.after if forward else node.before
-        m.selected_stream = node.id
+        slot.data = delta.after if forward else delta.before
+        m.selected_stream = delta.id
     case .Add_Stream:
-        slot.gen      = node.id.gen
+        slot.gen      = delta.id.gen
         slot.occupied = forward
         if forward {
-            slot.data = node.after
-            m.selected_stream = node.id
+            slot.data = delta.after
+            m.selected_stream = delta.id
         }
         model_rebuild_active_ids(m)
     case .Delete_Stream:
-        slot.gen      = node.id.gen
+        slot.gen      = delta.id.gen
         slot.occupied = !forward
         if !forward {
-            slot.data = node.before
-            m.selected_stream = node.id
+            slot.data = delta.before
+            m.selected_stream = delta.id
         }
         model_rebuild_active_ids(m)
     }
@@ -339,7 +263,7 @@ model_apply_command :: proc(m: ^Project_Model, cmd: App_Command, now_ms: f64) ->
     case Cmd_Update_Stream:
         if cur := model_get_stream(m, c.id); cur != nil && c.before != c.after {
             cur^ = c.after
-            undo_tree_commit(&m.history, .Update_Stream, c.id, c.before, c.after, now_ms)
+            model_commit_delta(&m.history, .Update_Stream, c.id, c.before, c.after, now_ms)
             m.revision += 1
             data_changed = true
         }
@@ -347,7 +271,7 @@ model_apply_command :: proc(m: ^Project_Model, cmd: App_Command, now_ms: f64) ->
         id := model_alloc_slot(m, c.initial)
         if id.gen != 0 {
             m.selected_stream = id
-            undo_tree_commit(&m.history, .Add_Stream, id, {}, c.initial, now_ms)
+            model_commit_delta(&m.history, .Add_Stream, id, {}, c.initial, now_ms)
             m.revision += 1
             data_changed = true
         }
@@ -356,24 +280,19 @@ model_apply_command :: proc(m: ^Project_Model, cmd: App_Command, now_ms: f64) ->
             before := cur^
             m.streams[c.id.index].occupied = false
             model_rebuild_active_ids(m)
-            undo_tree_commit(&m.history, .Delete_Stream, c.id, before, {}, now_ms)
+            model_commit_delta(&m.history, .Delete_Stream, c.id, before, {}, now_ms)
             m.revision += 1
             data_changed = true
         }
     case Cmd_Undo:
-        if m.history.head != 0 {
-            node := &m.history.nodes[m.history.head]
-            m.history.nodes[node.parent].child_latest = m.history.head
-            m.history.head = node.parent
-            model_apply_node_delta(m, node, forward = false)
+        if node, step_ok := fw.undo_tree_step_undo(&m.history); step_ok {
+            model_apply_node_delta(m, node.payload, forward = false)
             m.revision += 1
             data_changed = true
         }
     case Cmd_Redo:
-        child := m.history.nodes[m.history.head].child_latest
-        if child != 0 {
-            m.history.head = child
-            model_apply_node_delta(m, &m.history.nodes[child], forward = true)
+        if node, step_ok := fw.undo_tree_step_redo(&m.history); step_ok {
+            model_apply_node_delta(m, node.payload, forward = true)
             m.revision += 1
             data_changed = true
         }

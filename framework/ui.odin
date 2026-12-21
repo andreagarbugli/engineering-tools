@@ -6,8 +6,6 @@ import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:testing"
-import "core:unicode"
-import "core:unicode/utf8"
 
 // =================================================================================================
 // Generic Immediate-Mode UI Core: Box Tree, UI_Box_Flags Combinators, Flexbox-Lite Layout, Signals
@@ -15,6 +13,8 @@ import "core:unicode/utf8"
 // =================================================================================================
 
 INDEX_NONE                       :: -1
+UI_BOX_NIL                       :: i32(0) // Reserved nil sentinel at boxes[0] (zero-init = valid nil)
+UI_BOX_ROOT                      :: i32(1) // Viewport root container at boxes[1]
 
 UI_BOX_CAPACITY_DEFAULT          :: 2048
 UI_CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2 for bitmask probing
@@ -22,7 +22,6 @@ UI_SCROLL_CACHE_CAPACITY_DEFAULT :: 128  // Power of 2 for persistent per-contai
 UI_WRAPPED_LINES_DEFAULT         :: 2048 // Per-frame wrapped text line spans (0 heap allocs)
 UI_PARENT_STACK_CAPACITY         :: 32
 UI_OVERLAY_CAPACITY              :: 16
-UI_TEXT_EDIT_CAPACITY            :: 256  // Single active text-field scratch buffer (0 heap allocs)
 UI_LAYER_COUNT                   :: 3    // 0 = normal UI, 1 = overlays/popups/modals, 2 = tooltips
 UI_WHEEL_SCROLL_STEP_PX          :: f32(36.0)
 
@@ -39,43 +38,6 @@ UI_Platform_IO :: struct {
     clipboard_get: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool),
     clipboard_set: proc(user_data: rawptr, text: string) -> bool,
 }
-
-// Semantic text-editing actions (shared by single-line inputs & multi-line code editors; rebindable).
-UI_Edit_Action :: enum u8 {
-    None,
-    Move_Left,
-    Move_Right,
-    Move_Up,
-    Move_Down,
-    Word_Left,
-    Word_Right,
-    Line_Home,
-    Line_End,
-    Doc_Home,
-    Doc_End,
-    Page_Up,
-    Page_Down,
-    Delete_Prev,
-    Delete_Next,
-    Delete_Word_Prev,
-    Delete_Word_Next,
-    Select_All,
-    Copy,
-    Cut,
-    Paste,
-    Undo,
-    Redo,
-    Confirm,
-    Cancel,
-    Indent,
-    Unindent,
-}
-
-UI_Edit_Action_Mapper_Proc :: #type proc(
-    user_data:       rawptr,
-    events:          ^OS_Event_Queue,
-    allow_multiline: bool,
-) -> (action: UI_Edit_Action, extend_selection: bool)
 
 // Tier-2 RAD-style custom draw hook invoked in exact Z-order after layout solve (0-frame lag).
 UI_Box_Custom_Draw_Proc :: #type proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
@@ -257,23 +219,6 @@ UI_Scroll_Entry :: struct {
     content_px: [2]f32,
     view_px:    [2]f32,
     occupied:   bool,
-}
-
-UI_Text_Edit_State :: struct {
-    id:          UI_Id, // UI_ID_NIL when no text field is actively being edited
-    buf:         [UI_TEXT_EDIT_CAPACITY]u8,
-    len:         int,
-    cursor:      int,   // Byte offset into buf[0..<len]
-    mark:        int,   // Selection anchor byte offset (equal to cursor when no selection)
-    scroll_x_px: f32,   // Physical px horizontal scroll inside the input box
-    invalid:     bool,  // Optional validation highlight (e.g. out-of-range / non-numeric)
-}
-
-UI_Text_Edit_Result :: struct {
-    editing:   bool,
-    changed:   bool,
-    committed: bool,
-    cancelled: bool,
 }
 
 UI_State :: struct {
@@ -631,16 +576,22 @@ ui_begin_frame :: proc(
         }
     }
 
-    // Seed root box (index 0) covering the full viewport.
-    ui.box_count       = 1
+    // Seed reserved nil sentinel at index 0 (diagnostic magenta if ever drawn accidentally)
+    // and viewport root container at index 1 (`UI_BOX_ROOT`).
+    ui.box_count       = 2
     ui.parent_depth    = 1
-    ui.parent_stack[0] = 0
-    ui.boxes[0] = UI_Box{
+    ui.parent_stack[0] = UI_BOX_ROOT
+    ui.boxes[UI_BOX_NIL] = UI_Box{
+        style = UI_Box_Style{
+            fill_color = rgba8(255, 0, 255, 255),
+        },
+    }
+    ui.boxes[UI_BOX_ROOT] = UI_Box{
         id               = UI_Id(0x524f4f545f554930), // "ROOT_UI0"
-        parent           = -1,
-        first_child      = -1,
-        last_child       = -1,
-        next_sibling     = -1,
+        parent           = UI_BOX_NIL,
+        first_child      = UI_BOX_NIL,
+        last_child       = UI_BOX_NIL,
+        next_sibling     = UI_BOX_NIL,
         axis             = .Col,
         computed_size_px = ui.viewport_size_px,
         rect             = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
@@ -716,13 +667,13 @@ ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
     if b.layer == 0 && ui.overlay_depth > 0 {
         b.layer = u8(min(ui.overlay_depth, UI_LAYER_COUNT - 1))
     }
-    b.first_child  = -1
-    b.last_child   = -1
-    b.next_sibling = -1
+    b.first_child  = UI_BOX_NIL
+    b.last_child   = UI_BOX_NIL
+    b.next_sibling = UI_BOX_NIL
     ui.boxes[idx]  = b
     ui.box_count  += 1
 
-    if parent.first_child < 0 {
+    if parent.first_child == UI_BOX_NIL {
         parent.first_child = idx
         parent.last_child  = idx
     } else {
@@ -872,7 +823,7 @@ ui_overlay :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, modal := false, loc :=
     }
     if modal do ui.cur_modal_active = true
     ui.overlay_depth += 1
-    ui_push_parent(ui, 0) // Anchor overlay directly to root so ancestor scroll clips never cut it off
+    ui_push_parent(ui, UI_BOX_ROOT) // Anchor overlay directly to root so ancestor scroll clips never cut it off
     if !ui_push_container(ui, .Col, d, loc) {
         ui_pop_parent(ui)
         ui.overlay_depth -= 1
@@ -1026,495 +977,6 @@ ui_clipboard_set :: proc(ui: ^UI_State, text: string) -> bool {
 ui_capture_tab_next_frame :: proc(ui: ^UI_State) {
     assert(ui != nil)
     ui.cur_capture_tab = true
-}
-
-@(require_results)
-ui_primary_modifier :: proc() -> Key_Modifier {
-    when ODIN_OS == .Darwin {
-        return .Super
-    } else {
-        return .Ctrl
-    }
-}
-
-@(require_results)
-ui_default_edit_action_mapper :: proc(
-    _:               rawptr,
-    events:          ^OS_Event_Queue,
-    allow_multiline: bool,
-) -> (action: UI_Edit_Action, extend_selection: bool) {
-    if events == nil do return .None, false
-
-    primary       := Key_Modifier_Set{ ui_primary_modifier() }
-    shift         := Key_Modifier_Set{ .Shift }
-    primary_shift := primary | shift
-    mask          := u32(OS_EVENT_CAPACITY - 1)
-
-    // Single chronological FIFO pass: preserves exact keystroke ordering & avoids 35x queue rescans.
-    for event_idx := events.head; event_idx != events.tail; event_idx += 1 {
-        event := &events.items[event_idx & mask]
-        if event.consumed || event.kind != .Key || !event.is_down do continue
-
-        mods       := event.modifiers
-        matched    := UI_Edit_Action.None
-        extend_sel := false
-
-        #partial switch event.key {
-        case .Left:
-            if mods == primary             { matched = .Word_Left }
-            else if mods == primary_shift  { matched = .Word_Left; extend_sel = true }
-            else if mods == {}             { matched = .Move_Left }
-            else if mods == shift          { matched = .Move_Left; extend_sel = true }
-
-        case .Right:
-            if mods == primary             { matched = .Word_Right }
-            else if mods == primary_shift  { matched = .Word_Right; extend_sel = true }
-            else if mods == {}             { matched = .Move_Right }
-            else if mods == shift          { matched = .Move_Right; extend_sel = true }
-
-        case .Up:
-            if allow_multiline {
-                if mods == {}         { matched = .Move_Up }
-                else if mods == shift { matched = .Move_Up; extend_sel = true }
-            }
-
-        case .Down:
-            if allow_multiline {
-                if mods == {}         { matched = .Move_Down }
-                else if mods == shift { matched = .Move_Down; extend_sel = true }
-            }
-
-        case .Page_Up:
-            if allow_multiline {
-                if mods == {}         { matched = .Page_Up }
-                else if mods == shift { matched = .Page_Up; extend_sel = true }
-            }
-
-        case .Page_Down:
-            if allow_multiline {
-                if mods == {}         { matched = .Page_Down }
-                else if mods == shift { matched = .Page_Down; extend_sel = true }
-            }
-
-        case .Home:
-            if !event.is_repeat {
-                if allow_multiline && mods == primary            { matched = .Doc_Home }
-                else if allow_multiline && mods == primary_shift { matched = .Doc_Home; extend_sel = true }
-                else if mods == {}                               { matched = .Line_Home }
-                else if mods == shift                            { matched = .Line_Home; extend_sel = true }
-            }
-
-        case .End:
-            if !event.is_repeat {
-                if allow_multiline && mods == primary            { matched = .Doc_End }
-                else if allow_multiline && mods == primary_shift { matched = .Doc_End; extend_sel = true }
-                else if mods == {}                               { matched = .Line_End }
-                else if mods == shift                            { matched = .Line_End; extend_sel = true }
-            }
-
-        case .Tab:
-            if allow_multiline {
-                if mods == shift   { matched = .Unindent }
-                else if mods == {} { matched = .Indent }
-            }
-
-        case .A:
-            if !event.is_repeat && mods == primary { matched = .Select_All }
-        case .C:
-            if !event.is_repeat && mods == primary { matched = .Copy }
-        case .X:
-            if !event.is_repeat && mods == primary { matched = .Cut }
-        case .V:
-            if !event.is_repeat && mods == primary { matched = .Paste }
-
-        case .Z:
-            if allow_multiline {
-                if mods == primary_shift { matched = .Redo }
-                else if mods == primary  { matched = .Undo }
-            }
-        case .Y:
-            if allow_multiline && mods == primary { matched = .Redo }
-
-        case .Backspace:
-            if mods == primary                        { matched = .Delete_Word_Prev }
-            else if mods == {} || mods == shift       { matched = .Delete_Prev }
-
-        case .Delete:
-            if mods == primary { matched = .Delete_Word_Next }
-            else if mods == {} { matched = .Delete_Next }
-
-        case .Enter:
-            if mods == {} && (allow_multiline || !event.is_repeat) { matched = .Confirm }
-
-        case .Escape:
-            if mods == {} && !event.is_repeat { matched = .Cancel }
-        }
-
-        if matched != .None {
-            event.consumed = true
-            return matched, extend_sel
-        }
-    }
-
-    return .None, false
-}
-
-@(require_results)
-ui_consume_edit_action :: proc(
-    ui:              ^UI_State,
-    allow_multiline: bool = false,
-) -> (action: UI_Edit_Action, extend_selection: bool) {
-    assert(ui != nil)
-    if ui.edit_action_mapper != nil {
-        return ui.edit_action_mapper(ui.edit_action_data, ui.events, allow_multiline)
-    }
-    return ui_default_edit_action_mapper(nil, ui.events, allow_multiline)
-}
-
-// =================================================================================================
-// Single-Line UTF-8 Text Editing Engine (Zero Heap Allocs, Clipboard, Mouse Select, Scroll)
-// =================================================================================================
-
-@(private)
-ui_utf8_prev_boundary :: proc(text: string, byte_pos: int) -> int {
-    clamped := clamp(byte_pos, 0, len(text))
-    if clamped == 0 do return 0
-    _, rune_size := utf8.decode_last_rune_in_string(text[:clamped])
-    return clamped - max(rune_size, 1)
-}
-
-@(private)
-ui_utf8_next_boundary :: proc(text: string, byte_pos: int) -> int {
-    clamped := clamp(byte_pos, 0, len(text))
-    if clamped >= len(text) do return len(text)
-    _, rune_size := utf8.decode_rune_in_string(text[clamped:])
-    return min(clamped + max(rune_size, 1), len(text))
-}
-
-@(private)
-ui_text_edit_delete_selection :: proc(ed: ^UI_Text_Edit_State) -> bool {
-    if ed.cursor == ed.mark do return false
-    a := min(ed.cursor, ed.mark)
-    b := max(ed.cursor, ed.mark)
-    tail := ed.len - b
-    if tail > 0 {
-        mem.copy(&ed.buf[a], &ed.buf[b], tail)
-    }
-    ed.len    = a + tail
-    ed.cursor = a
-    ed.mark   = a
-    return true
-}
-
-@(private)
-ui_text_edit_insert_bytes :: proc(ed: ^UI_Text_Edit_State, bytes: []u8) -> bool {
-    if len(bytes) == 0 do return false
-    _ = ui_text_edit_delete_selection(ed)
-    if ed.len + len(bytes) > UI_TEXT_EDIT_CAPACITY do return false
-
-    tail := ed.len - ed.cursor
-    if tail > 0 {
-        mem.copy(&ed.buf[ed.cursor + len(bytes)], &ed.buf[ed.cursor], tail)
-    }
-    mem.copy(&ed.buf[ed.cursor], raw_data(bytes), len(bytes))
-    ed.len    += len(bytes)
-    ed.cursor += len(bytes)
-    ed.mark    = ed.cursor
-    return true
-}
-
-@(private)
-ui_is_word_rune :: proc(ch: rune) -> bool {
-    return unicode.is_letter(ch) || unicode.is_number(ch) || ch == '_'
-}
-
-@(private)
-ui_utf8_prev_word :: proc(text: string, byte_pos: int) -> int {
-    cursor := clamp(byte_pos, 0, len(text))
-    for cursor > 0 {
-        ch, rune_size := utf8.decode_last_rune_in_string(text[:cursor])
-        if ui_is_word_rune(ch) do break
-        cursor -= max(rune_size, 1)
-    }
-    for cursor > 0 {
-        ch, rune_size := utf8.decode_last_rune_in_string(text[:cursor])
-        if !ui_is_word_rune(ch) do break
-        cursor -= max(rune_size, 1)
-    }
-    return cursor
-}
-
-@(private)
-ui_utf8_next_word :: proc(text: string, byte_pos: int) -> int {
-    cursor := clamp(byte_pos, 0, len(text))
-    for cursor < len(text) {
-        ch, rune_size := utf8.decode_rune_in_string(text[cursor:])
-        if !ui_is_word_rune(ch) do break
-        cursor = min(cursor + max(rune_size, 1), len(text))
-    }
-    for cursor < len(text) {
-        ch, rune_size := utf8.decode_rune_in_string(text[cursor:])
-        if ui_is_word_rune(ch) do break
-        cursor = min(cursor + max(rune_size, 1), len(text))
-    }
-    return cursor
-}
-
-@(private)
-ui_utf8_word_bounds_at :: proc(text: string, byte_pos: int) -> (start, end: int) {
-    if len(text) == 0 do return 0, 0
-    cursor := clamp(byte_pos, 0, len(text))
-    if cursor == len(text) do cursor = ui_utf8_prev_boundary(text, cursor)
-
-    pivot_rune, _ := utf8.decode_rune_in_string(text[cursor:])
-    want_word := ui_is_word_rune(pivot_rune)
-
-    start = cursor
-    for start > 0 {
-        ch, rune_size := utf8.decode_last_rune_in_string(text[:start])
-        if ui_is_word_rune(ch) != want_word do break
-        start -= max(rune_size, 1)
-    }
-    end = cursor
-    for end < len(text) {
-        ch, rune_size := utf8.decode_rune_in_string(text[end:])
-        if ui_is_word_rune(ch) != want_word do break
-        end = min(end + max(rune_size, 1), len(text))
-    }
-    return start, end
-}
-
-@(private)
-ui_text_byte_for_x :: proc(font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
-    if len(text) == 0 || target_x_px <= 0 do return 0
-    prev_x: f32 = 0
-    pos := 0
-    for pos < len(text) {
-        next_pos := ui_utf8_next_boundary(text, pos)
-        next_x   := text_measure(font_px, text[:next_pos], font_id).x
-        mid_x    := (prev_x + next_x) * 0.5
-        if target_x_px < mid_x do return pos
-        prev_x = next_x
-        pos    = next_pos
-    }
-    return len(text)
-}
-
-ui_text_edit_string :: proc(ed: ^UI_Text_Edit_State) -> string {
-    return string(ed.buf[:ed.len])
-}
-
-// Drives single-line editing for widget `id` using `UI_State.text_edit` while focused.
-// Caller supplies `initial_text` (loaded when focus enters) and handles `committed` / `changed`.
-ui_text_edit_step :: proc(
-    ui:           ^UI_State,
-    id:           UI_Id,
-    sig:          UI_Signal,
-    initial_text: string,
-    pad_x_px:     f32,
-    font_size_px: f32,
-    font_id:      Font_Id,
-) -> (res: UI_Text_Edit_Result) {
-    defer if res.changed || res.committed || res.cancelled {
-        ui.needs_redraw = true
-    }
-    ed      := &ui.text_edit
-    scale   := ui.dpi_scale
-    font_px := font_size_px * scale
-
-    // Lost focus while this widget owned `text_edit` -> commit & release.
-    if ed.id == id && !sig.focused {
-        res.committed = true
-        ed.id         = UI_ID_NIL
-        ed.invalid    = false
-        return res
-    }
-
-    if !sig.focused do return res
-
-    // Newly focused -> load initial text into active scratch buffer.
-    if ed.id != id {
-        n := min(len(initial_text), UI_TEXT_EDIT_CAPACITY)
-        ed^ = UI_Text_Edit_State{
-            id     = id,
-            len    = n,
-            cursor = n,
-            mark   = 0 if !sig.pressed else n, // Tab-focus selects all; click places caret below
-        }
-        if n > 0 do mem.copy(&ed.buf[0], raw_data(initial_text), n)
-    }
-
-    res.editing = true
-    text_x0_px := sig.rect.x_px + pad_x_px * scale
-
-    // Mouse press / double-click word / triple-click all / drag selection
-    if sig.pressed && sig.rect.width_px > 0 {
-        rel_x := ui.input.mouse_pos_px.x - text_x0_px + ed.scroll_x_px
-        pos   := ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
-        if ui.input.click_count >= 3 {
-            ed.mark   = 0
-            ed.cursor = ed.len
-        } else if ui.input.click_count == 2 {
-            ed.mark, ed.cursor = ui_utf8_word_bounds_at(ui_text_edit_string(ed), pos)
-        } else {
-            ed.cursor = pos
-            if .Shift not_in ui.input.modifiers {
-                ed.mark = pos
-            }
-        }
-        ui.needs_redraw = true
-    } else if sig.dragging && sig.rect.width_px > 0 && ui.input.click_count <= 1 {
-        rel_x := ui.input.mouse_pos_px.x - text_x0_px + ed.scroll_x_px
-        ed.cursor = ui_text_byte_for_x(font_px, ui_text_edit_string(ed), rel_x, font_id)
-    }
-
-    // Semantic editing actions (decoupled from raw keybindings via ui_consume_edit_action)
-    for _ in 0 ..< OS_EVENT_CAPACITY {
-        action, extend_sel := ui_consume_edit_action(ui, allow_multiline = false)
-        if action == .None do break
-
-        #partial switch action {
-        case .Word_Left:
-            ed.cursor = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
-            if !extend_sel do ed.mark = ed.cursor
-            ui.needs_redraw = true
-
-        case .Move_Left:
-            if !extend_sel && ed.cursor != ed.mark {
-                ed.cursor = min(ed.cursor, ed.mark)
-            } else {
-                ed.cursor = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
-            }
-            if !extend_sel do ed.mark = ed.cursor
-            ui.needs_redraw = true
-
-        case .Word_Right:
-            ed.cursor = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
-            if !extend_sel do ed.mark = ed.cursor
-            ui.needs_redraw = true
-
-        case .Move_Right:
-            if !extend_sel && ed.cursor != ed.mark {
-                ed.cursor = max(ed.cursor, ed.mark)
-            } else {
-                ed.cursor = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
-            }
-            if !extend_sel do ed.mark = ed.cursor
-            ui.needs_redraw = true
-
-        case .Line_Home:
-            ed.cursor = 0
-            if !extend_sel do ed.mark = 0
-            ui.needs_redraw = true
-
-        case .Line_End:
-            ed.cursor = ed.len
-            if !extend_sel do ed.mark = ed.len
-            ui.needs_redraw = true
-
-        case .Select_All:
-            ed.mark   = 0
-            ed.cursor = ed.len
-            ui.needs_redraw = true
-
-        case .Copy:
-            if ed.cursor != ed.mark {
-                sel_lo := min(ed.cursor, ed.mark)
-                sel_hi := max(ed.cursor, ed.mark)
-                _ = ui_clipboard_set(ui, string(ed.buf[sel_lo:sel_hi]))
-            }
-
-        case .Cut:
-            if ed.cursor != ed.mark {
-                sel_lo := min(ed.cursor, ed.mark)
-                sel_hi := max(ed.cursor, ed.mark)
-                _ = ui_clipboard_set(ui, string(ed.buf[sel_lo:sel_hi]))
-                if ui_text_edit_delete_selection(ed) do res.changed = true
-            }
-
-        case .Paste:
-            if clip, clip_ok := ui_clipboard_get(ui, context.temp_allocator); clip_ok && len(clip) > 0 {
-                // Strip CR/LF so single-line inputs stay single-line.
-                for ch in clip {
-                    if ch == '\r' || ch == '\n' do continue
-                    enc_buf, enc_len := utf8.encode_rune(ch)
-                    if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
-                        res.changed = true
-                    }
-                }
-            }
-
-        case .Delete_Word_Prev:
-            if ui_text_edit_delete_selection(ed) {
-                res.changed = true
-            } else if ed.cursor > 0 {
-                ed.mark = ui_utf8_prev_word(ui_text_edit_string(ed), ed.cursor)
-                if ui_text_edit_delete_selection(ed) do res.changed = true
-            }
-
-        case .Delete_Prev:
-            if ui_text_edit_delete_selection(ed) {
-                res.changed = true
-            } else if ed.cursor > 0 {
-                ed.mark = ui_utf8_prev_boundary(ui_text_edit_string(ed), ed.cursor)
-                if ui_text_edit_delete_selection(ed) do res.changed = true
-            }
-
-        case .Delete_Word_Next:
-            if ui_text_edit_delete_selection(ed) {
-                res.changed = true
-            } else if ed.cursor < ed.len {
-                ed.mark = ui_utf8_next_word(ui_text_edit_string(ed), ed.cursor)
-                if ui_text_edit_delete_selection(ed) do res.changed = true
-            }
-
-        case .Delete_Next:
-            if ui_text_edit_delete_selection(ed) {
-                res.changed = true
-            } else if ed.cursor < ed.len {
-                ed.mark = ui_utf8_next_boundary(ui_text_edit_string(ed), ed.cursor)
-                if ui_text_edit_delete_selection(ed) do res.changed = true
-            }
-
-        case .Confirm:
-            res.committed = true
-            res.editing   = false
-            ui.focus_id   = UI_ID_NIL
-            ed.id         = UI_ID_NIL
-            ed.invalid    = false
-            return res
-
-        case .Cancel:
-            res.cancelled = true
-            res.editing   = false
-            ui.focus_id   = UI_ID_NIL
-            ed.id         = UI_ID_NIL
-            ed.invalid    = false
-            return res
-        }
-    }
-
-    // Typed characters (`WM_CHAR`)
-    for _ in 0 ..< OS_EVENT_CAPACITY {
-        ch, char_ok := input_consume_text_char(ui.events, ui.window)
-        if !char_ok do break
-        enc_buf, enc_len := utf8.encode_rune(ch)
-        if ui_text_edit_insert_bytes(ed, enc_buf[:enc_len]) {
-            res.changed = true
-        }
-    }
-
-    // Keep caret scrolled inside the visible padded box width
-    inner_w_px := max(sig.rect.width_px - pad_x_px * 2 * scale, 1.0)
-    caret_x_px := text_measure(font_px, string(ed.buf[:ed.cursor]), font_id).x
-    if caret_x_px - ed.scroll_x_px > inner_w_px - 2 * scale {
-        ed.scroll_x_px = caret_x_px - (inner_w_px - 2 * scale)
-    } else if caret_x_px - ed.scroll_x_px < 0 {
-        ed.scroll_x_px = caret_x_px
-    }
-    ed.scroll_x_px = max(ed.scroll_x_px, 0)
-
-    return res
 }
 
 // =================================================================================================
@@ -1673,8 +1135,8 @@ ui_resolve_main_axis_sizes :: proc(
     grow_weight_sum:  f32 = 0
     flow_child_count: i32 = 0
 
-    for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-        child := &ui.boxes[c]
+    for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+        child := &ui.boxes[child_idx]
         if .Floating in child.flags do continue
         flow_child_count += 1
 
@@ -1693,8 +1155,8 @@ ui_resolve_main_axis_sizes :: proc(
     remaining_px  := max(inner_px - used_non_grow_px - total_gaps_px, 0)
 
     total_used_px := total_gaps_px
-    for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-        child := &ui.boxes[c]
+    for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+        child := &ui.boxes[child_idx]
         if .Floating in child.flags do continue
         if child.size[axis].kind == .Grow && grow_weight_sum > 0 {
             share := max(child.size[axis].value, 0.0001) / grow_weight_sum
@@ -1707,16 +1169,16 @@ ui_resolve_main_axis_sizes :: proc(
     if allow_shrink && total_used_px > inner_px && flow_child_count > 0 {
         excess_px := total_used_px - inner_px
         shrinkable_sum: f32 = 0
-        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-            child := &ui.boxes[c]
+        for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+            child := &ui.boxes[child_idx]
             if !ui_child_can_shrink(child, axis) do continue
             min_px := child.min_size_px[axis] * scale
             shrinkable_sum += max(child.computed_size_px[axis] - min_px, 0)
         }
         if shrinkable_sum > 0 {
             ratio := min(excess_px / shrinkable_sum, 1.0)
-            for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-                child := &ui.boxes[c]
+            for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+                child := &ui.boxes[child_idx]
                 if !ui_child_can_shrink(child, axis) do continue
                 min_px := child.min_size_px[axis] * scale
                 can_shrink := max(child.computed_size_px[axis] - min_px, 0)
@@ -1731,7 +1193,7 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
     axis_idx    := int(axis)
     scroll_flag := UI_Box_Flag.Scroll_X if axis == .Row else .Scroll_Y
 
-    for box_idx := ui.box_count - 1; box_idx >= 1; box_idx -= 1 {
+    for box_idx := ui.box_count - 1; box_idx > int(UI_BOX_ROOT); box_idx -= 1 {
         box := &ui.boxes[box_idx]
         if axis == .Row {
             box.text_size_px   = {}
@@ -1753,7 +1215,7 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
 
         children_px: f32 = 0
         flow_child_count: u32 = 0
-        for child_idx := box.first_child; child_idx >= 0; child_idx = ui.boxes[child_idx].next_sibling {
+        for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
             child := &ui.boxes[child_idx]
             if .Floating in child.flags do continue
             flow_child_count += 1
@@ -1800,7 +1262,7 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
         return
     }
 
-    for child_idx := box.first_child; child_idx >= 0; child_idx = ui.boxes[child_idx].next_sibling {
+    for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
         child := &ui.boxes[child_idx]
         if .Floating in child.flags do continue
         child_min_px := child.min_size_px[axis_idx] * scale
@@ -1826,16 +1288,16 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     ui_measure_axis(ui, .Row, scale)
 
     // Pass 2 (Top-Down X): Resolve Percent, Grow, & Shrink widths before text wrapping.
-    for box_idx := 0; box_idx < ui.box_count; box_idx += 1 {
+    for box_idx := int(UI_BOX_ROOT); box_idx < ui.box_count; box_idx += 1 {
         box := &ui.boxes[box_idx]
-        if box.first_child < 0 do continue
+        if box.first_child == UI_BOX_NIL do continue
         inner_width_px := max(box.computed_size_px.x - box.pad_px.x * scale * 2, 0)
         ui_resolve_axis_sizes(ui, box, .Row, inner_width_px, box.gap_px * scale, scale)
     }
 
     // Pass 3 (Linear): Word/char wrap any box with .Wrap_Word or .Wrap_Char using its solved X width.
     ui.wrapped_line_count = 0
-    for box_idx := 1; box_idx < ui.box_count; box_idx += 1 {
+    for box_idx := int(UI_BOX_ROOT) + 1; box_idx < ui.box_count; box_idx += 1 {
         box     := &ui.boxes[box_idx]
         is_wrap := box.style.text_overflow == .Wrap_Word || box.style.text_overflow == .Wrap_Char
         if is_wrap && .Draw_Text in box.flags && len(box.text) > 0 && box.style.font_size_px > 0 {
@@ -1850,7 +1312,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     // Pass 5 (Top-Down Y + Final Placement): Resolve Y Percent/Grow/Shrink, place rects, clip, & cache.
     mem.zero_slice(ui.rect_cache)
     check_diag := ui.debug_flags != {}
-    for box_idx := 0; box_idx < ui.box_count; box_idx += 1 {
+    for box_idx := int(UI_BOX_ROOT); box_idx < ui.box_count; box_idx += 1 {
         b        := &ui.boxes[box_idx]
         hit_rect := ui_rect_intersect_clip(b.rect, b.clip_px)
         was_dup  := ui_cache_put(ui, b.id, b.rect, hit_rect)
@@ -1862,7 +1324,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         }
 
         // Detect unclipped visual spill past a non-scrollable parent container (only when enabled).
-        if check_diag && box_idx > 0 && b.parent >= 0 && .Floating not_in b.flags {
+        if check_diag && box_idx > int(UI_BOX_ROOT) && b.parent != UI_BOX_NIL && .Floating not_in b.flags {
             parent_box := &ui.boxes[b.parent]
             parent_rect := parent_box.rect
             parent_clips := .Clip_Children in parent_box.flags
@@ -1880,7 +1342,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
         }
 
-        if b.first_child < 0 do continue
+        if b.first_child == UI_BOX_NIL do continue
 
         pad_x_px   := b.pad_px.x * scale
         pad_y_px   := b.pad_px.y * scale
@@ -1916,8 +1378,8 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         max_cross_px     := f32(0)
         flow_child_count := i32(0)
 
-        for c := b.first_child; c >= 0; c = ui.boxes[c].next_sibling {
-            child := &ui.boxes[c]
+        for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+            child := &ui.boxes[child_idx]
             if .Floating in child.flags {
                 child.rect    = child.floating_rect
                 child.clip_px = child_clip
@@ -1970,7 +1432,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
 
     for draw_layer in u8(0) ..< UI_LAYER_COUNT {
-        for box_idx := 1; box_idx < ui.box_count; box_idx += 1 {
+        for box_idx := int(UI_BOX_ROOT) + 1; box_idx < ui.box_count; box_idx += 1 {
             b := &ui.boxes[box_idx]
             if b.layer != draw_layer do continue
             if b.clip_px.z <= b.clip_px.x || b.clip_px.w <= b.clip_px.y do continue
@@ -2123,64 +1585,4 @@ test_ui_layout_overflow_and_duplicate_id_detection :: proc(testing_ctx: ^testing
     _ = ui_end_frame(&ui_state)
     testing.expect(testing_ctx, ui_state.debug_overflow_count >= 1, "expected unclipped spill to be detected")
     testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 1)
-}
-
-@(test)
-test_ui_edit_action_and_clipboard_io_headless :: proc(testing_ctx: ^testing.T) {
-    Mock_Clipboard :: struct {
-        storage: [64]u8,
-        length:  int,
-    }
-    mock_clip_get :: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool) {
-        clip := cast(^Mock_Clipboard)user_data
-        if clip.length <= 0 do return "", false
-        return strings.clone(string(clip.storage[:clip.length]), allocator), true
-    }
-    mock_clip_set :: proc(user_data: rawptr, text: string) -> bool {
-        clip := cast(^Mock_Clipboard)user_data
-        copy_len := min(len(text), len(clip.storage))
-        copy(clip.storage[:copy_len], transmute([]u8)text[:copy_len])
-        clip.length = copy_len
-        return true
-    }
-
-    ui_state: UI_State
-    ui_init(&ui_state)
-    defer ui_shutdown(&ui_state)
-
-    clipboard: Mock_Clipboard
-    ui_state.platform_io = UI_Platform_IO{
-        user_data     = &clipboard,
-        clipboard_get = mock_clip_get,
-        clipboard_set = mock_clip_set,
-    }
-
-    input_state: Input_State
-    event_queue: OS_Event_Queue
-    primary_mod := Key_Modifier_Set{ ui_primary_modifier() }
-
-    // Queue synthetic Ctrl+A, Ctrl+C, Right, Ctrl+V without any OS window
-    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .A, modifiers = primary_mod })
-    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .C, modifiers = primary_mod })
-    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .Right })
-    os_event_push(&event_queue, OS_Event{ kind = .Key, is_down = true, key = .V, modifiers = primary_mod })
-
-    ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
-    action_1, _ := ui_consume_edit_action(&ui_state)
-    action_2, _ := ui_consume_edit_action(&ui_state)
-    action_3, _ := ui_consume_edit_action(&ui_state)
-    action_4, _ := ui_consume_edit_action(&ui_state)
-    action_5, _ := ui_consume_edit_action(&ui_state)
-
-    testing.expect_value(testing_ctx, action_1, UI_Edit_Action.Select_All)
-    testing.expect_value(testing_ctx, action_2, UI_Edit_Action.Copy)
-    testing.expect_value(testing_ctx, action_3, UI_Edit_Action.Move_Right)
-    testing.expect_value(testing_ctx, action_4, UI_Edit_Action.Paste)
-    testing.expect_value(testing_ctx, action_5, UI_Edit_Action.None)
-
-    // Verify Platform IO clipboard round-trip
-    testing.expect(testing_ctx, ui_clipboard_set(&ui_state, "tsn_stream_01"))
-    pasted, paste_ok := ui_clipboard_get(&ui_state, context.temp_allocator)
-    testing.expect(testing_ctx, paste_ok)
-    testing.expect_value(testing_ctx, pasted, "tsn_stream_01")
 }

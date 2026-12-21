@@ -98,7 +98,7 @@ kit_dock_group :: proc(
         pane_style.border_color = t.edge2
     }
 
-    close_tab_idx  := -1
+    close_tab_idx  := INDEX_NONE
     toggle_max     := false
     group_id_str   := fmt.tprintf("dock_grp_%d", group_idx)
 
@@ -168,7 +168,7 @@ kit_dock_group :: proc(
                                 over := (tab_row_rect.x_px + tab_row_rect.width_px) - (tabs_clip_rect.x_px + tabs_clip_rect.width_px)
                                 ui_scroll_set_x(k.ui, tabs_scroll_id, scroll_off + over + pad_reveal)
                             }
-                            dock.pending_reveal_group = -1
+                            dock.pending_reveal_group = DOCK_NODE_NIL
                         } else {
                             // Newly added tab has no cached rect yet; wait 1 layout frame so we scroll accurately.
                             ui_request_redraw(k.ui)
@@ -294,9 +294,9 @@ kit_dock_group :: proc(
                     ovf_sig   := ui_interact(k.ui, ovf_id, ovf_flags)
                     if ovf_sig.clicked {
                         if ovf_open {
-                            dock.overflow_popup_group = -1
+                            dock.overflow_popup_group = DOCK_NODE_NIL
                         } else {
-                            dock.add_popup_group          = -1
+                            dock.add_popup_group          = DOCK_NODE_NIL
                             dock.overflow_popup_group     = group_idx
                             dock.overflow_popup_anchor_px = { ovf_sig.rect.x_px + ovf_sig.rect.width_px, ovf_sig.rect.y_px + ovf_sig.rect.height_px }
                         }
@@ -389,9 +389,9 @@ kit_dock_group :: proc(
                 add_sig   := ui_interact(k.ui, add_id, add_flags)
                 if add_sig.clicked {
                     if add_open {
-                        dock.add_popup_group = -1
+                        dock.add_popup_group = DOCK_NODE_NIL
                     } else {
-                        dock.overflow_popup_group = -1
+                        dock.overflow_popup_group = DOCK_NODE_NIL
                         dock.add_popup_group      = group_idx
                         dock.add_popup_anchor_px  = { add_sig.rect.x_px + add_sig.rect.width_px, add_sig.rect.y_px + add_sig.rect.height_px }
                     }
@@ -609,9 +609,9 @@ kit_dock_workspace :: proc(
     }
 
     // 2. Render every live visible dock group.
-    for i in 0 ..< DOCK_NODE_CAPACITY {
-        if tree.nodes[i].kind == .Group {
-            if kit_dock_group(k, dock, i32(i), on_draw_view, user_data, desc) {
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        if tree.nodes[node_idx].kind == .Group {
+            if kit_dock_group(k, dock, node_idx, on_draw_view, user_data, desc) {
                 changed = true
             }
         }
@@ -748,7 +748,7 @@ kit_dock_workspace :: proc(
 
     // 4. Active tab drag-and-drop: animated preview + outer edge pills + ghost + release commit.
     if dock.drag.active {
-        src_valid := dock.drag.src_group >= 0 && int(dock.drag.src_group) < DOCK_NODE_CAPACITY &&
+        src_valid := dock_valid_node(dock.drag.src_group) &&
             tree.nodes[dock.drag.src_group].kind == .Group &&
             dock.drag.src_tab >= 0 && dock.drag.src_tab < tree.nodes[dock.drag.src_group].tab_count
 
@@ -823,7 +823,7 @@ kit_dock_workspace :: proc(
                 }
 
                 // C. 4 centered outer-workspace edge pills
-                can_outer := tree.maximized_group < 0 && (dock_group_count(tree) > 1 || src_tab_count > 1)
+                can_outer := tree.maximized_group == DOCK_NODE_NIL && (dock_group_count(tree) > 1 || src_tab_count > 1)
                 if can_outer {
                     outer_zones := [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
                     for oz in outer_zones {
@@ -870,12 +870,12 @@ kit_dock_workspace :: proc(
     }
 
     // 5. Raised "+" Add-View catalogue popover (3-column compact grid, clamped to viewport).
-    if dock.add_popup_group >= 0 {
-        grp_valid := int(dock.add_popup_group) < DOCK_NODE_CAPACITY && tree.nodes[dock.add_popup_group].kind == .Group
+    if dock.add_popup_group != DOCK_NODE_NIL {
+        grp_valid := dock_valid_node(dock.add_popup_group) && tree.nodes[dock.add_popup_group].kind == .Group
         if !grp_valid || dock.drag.active {
-            dock.add_popup_group = -1
+            dock.add_popup_group = DOCK_NODE_NIL
         } else if input_consume_key_press(ui.events, .Escape) {
-            dock.add_popup_group = -1
+            dock.add_popup_group = DOCK_NODE_NIL
             changed              = true
         } else {
             COLS      :: 3
@@ -925,7 +925,7 @@ kit_dock_workspace :: proc(
                                         dock.pending_reveal_group = dock.add_popup_group
                                         changed = true
                                     }
-                                    dock.add_popup_group = -1
+                                    dock.add_popup_group = DOCK_NODE_NIL
                                 }
 
                                 item_style := UI_Box_Style{
@@ -954,10 +954,10 @@ kit_dock_workspace :: proc(
             }
 
             // Clicking outside the popover (after items had first chance) dismisses it cleanly.
-            if dock.add_popup_group >= 0 {
+            if dock.add_popup_group != DOCK_NODE_NIL {
                 if down_pos, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
                     if !ui_rect_contains(pop_rect, down_pos) {
-                        dock.add_popup_group = -1
+                        dock.add_popup_group = DOCK_NODE_NIL
                         changed              = true
                     }
                 }
@@ -966,13 +966,13 @@ kit_dock_workspace :: proc(
     }
 
     // 6. Raised "▾" Overflow tab-list popover (jump directly to any hidden tab & auto-reveal).
-    if dock.overflow_popup_group >= 0 {
+    if dock.overflow_popup_group != DOCK_NODE_NIL {
         og := dock.overflow_popup_group
-        grp_valid := int(og) < DOCK_NODE_CAPACITY && tree.nodes[og].kind == .Group && tree.nodes[og].tab_count > 0
+        grp_valid := dock_valid_node(og) && tree.nodes[og].kind == .Group && tree.nodes[og].tab_count > 0
         if !grp_valid || dock.drag.active {
-            dock.overflow_popup_group = -1
+            dock.overflow_popup_group = DOCK_NODE_NIL
         } else if input_consume_key_press(ui.events, .Escape) {
-            dock.overflow_popup_group = -1
+            dock.overflow_popup_group = DOCK_NODE_NIL
             changed                   = true
         } else {
             g         := &tree.nodes[og]
@@ -1018,7 +1018,7 @@ kit_dock_workspace :: proc(
                             g.active_tab              = ti
                             tree.focused_group        = og
                             dock.pending_reveal_group = og
-                            dock.overflow_popup_group = -1
+                            dock.overflow_popup_group = DOCK_NODE_NIL
                             changed                   = true
                         }
 
@@ -1047,10 +1047,10 @@ kit_dock_workspace :: proc(
             }
 
             // Clicking outside dismisses the overflow popover cleanly.
-            if dock.overflow_popup_group >= 0 {
+            if dock.overflow_popup_group != DOCK_NODE_NIL {
                 if down_pos, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
                     if !ui_rect_contains(pop_rect, down_pos) {
-                        dock.overflow_popup_group = -1
+                        dock.overflow_popup_group = DOCK_NODE_NIL
                         changed                   = true
                     }
                 }

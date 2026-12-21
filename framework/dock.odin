@@ -9,7 +9,8 @@ import "core:strings"
 // Headless Docking Split Tree (Fixed Tables, Zero Recursion, Zero UI/RHI/App Coupling)
 // =================================================================================================
 
-DOCK_NODE_CAPACITY      :: 64 // Splits + groups combined
+DOCK_NODE_NIL           :: i32(0) // Reserved nil sentinel at nodes[0] (zero-init = valid nil)
+DOCK_NODE_CAPACITY      :: 64     // Slot 0 reserved nil + 63 live splits/groups combined
 DOCK_CHILDREN_MAX       :: 16
 DOCK_TABS_PER_GROUP_MAX :: 32
 DOCK_DEPTH_MAX          :: 8
@@ -31,7 +32,7 @@ Dock_Axis :: enum u8 {
 
 Dock_Node :: struct {
     kind:        Dock_Node_Kind,
-    parent:      i32, // -1 for root
+    parent:      i32, // DOCK_NODE_NIL (0) for root
     weight:      f32, // Share relative to siblings
 
     // Split fields (kind == .Split)
@@ -57,9 +58,9 @@ Dock_Splitter :: struct {
 
 Dock_Tree :: struct {
     nodes:           [DOCK_NODE_CAPACITY]Dock_Node,
-    root:            i32,
-    focused_group:   i32,
-    maximized_group: i32, // -1 = none
+    root:            i32, // DOCK_NODE_NIL (0) = empty
+    focused_group:   i32, // DOCK_NODE_NIL (0) = none
+    maximized_group: i32, // DOCK_NODE_NIL (0) = none
     splitters:       [DOCK_SPLITTER_MAX]Dock_Splitter,
     splitter_count:  int,
 }
@@ -92,7 +93,7 @@ Dock_Drop_Zone :: enum u8 {
 
 Dock_Drop_Target :: struct {
     zone:         Dock_Drop_Zone,
-    target_group: i32,     // -1 for .None or .Outer_*
+    target_group: i32,     // DOCK_NODE_NIL (0) for .None or .Outer_*
     insert_index: int,     // Slot index for .Tab_Insert
     preview_rect: UI_Rect, // Physical px overlay rect (or 3 px bar for .Tab_Insert)
 }
@@ -121,11 +122,11 @@ Dock_State :: struct {
     active_tree:         Dock_Tree,
     active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Stored once (not in templates!)
     drag:                     Dock_Drag_State,
-    add_popup_group:          i32, // -1 = closed
+    add_popup_group:          i32, // DOCK_NODE_NIL (0) = closed
     add_popup_anchor_px:      [2]f32,
-    overflow_popup_group:     i32, // -1 = closed
+    overflow_popup_group:     i32, // DOCK_NODE_NIL (0) = closed
     overflow_popup_anchor_px: [2]f32,
-    pending_reveal_group:     i32, // -1 = none; auto-scrolls active tab into view on next frame
+    pending_reveal_group:     i32, // DOCK_NODE_NIL (0) = none; auto-scrolls active tab into view on next frame
 
     // Startup arena for strings cloned out of parsed JSON (freed once on shutdown)
     string_mem:          []byte,
@@ -152,9 +153,6 @@ dock_init :: proc(
     dock_load_workspaces_json(dock, workspaces_json, workspace_order, str_alloc)
 
     assert(dock.template_count > 0)
-    dock.add_popup_group      = -1
-    dock.overflow_popup_group = -1
-    dock.pending_reveal_group = -1
     dock_select_workspace(dock, 0)
 }
 
@@ -166,13 +164,18 @@ dock_shutdown :: proc(dock: ^Dock_State) {
 
 dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     assert(workspace_index >= 0 && workspace_index < dock.template_count)
-    dock.active_workspace = workspace_index
-    dock.active_tree      = dock.templates[workspace_index].tree
-    dock.active_tab_rects = {}
+    dock.active_workspace     = workspace_index
+    dock.active_tree          = dock.templates[workspace_index].tree
+    dock.active_tab_rects     = {}
     dock.drag                 = {}
-    dock.add_popup_group      = -1
-    dock.overflow_popup_group = -1
-    dock.pending_reveal_group = -1
+    dock.add_popup_group      = DOCK_NODE_NIL
+    dock.overflow_popup_group = DOCK_NODE_NIL
+    dock.pending_reveal_group = DOCK_NODE_NIL
+}
+
+@(require_results)
+dock_valid_node :: proc(node_idx: i32) -> bool {
+    return node_idx > DOCK_NODE_NIL && int(node_idx) < DOCK_NODE_CAPACITY
 }
 
 @(require_results)
@@ -187,10 +190,10 @@ dock_find_view :: proc(dock: ^Dock_State, view_id: string) -> ^Dock_View_Info {
 
 @(private = "file")
 dock_alloc_node :: proc(tree: ^Dock_Tree, node: Dock_Node) -> i32 {
-    for i in 0 ..< DOCK_NODE_CAPACITY {
-        if tree.nodes[i].kind == .None {
-            tree.nodes[i] = node
-            return i32(i)
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        if tree.nodes[node_idx].kind == .None {
+            tree.nodes[node_idx] = node
+            return node_idx
         }
     }
     panic("DOCK_NODE_CAPACITY exceeded")
@@ -234,11 +237,7 @@ dock_load_views_json :: proc(dock: ^Dock_State, raw_json: []byte, str_alloc: mem
 
 @(private = "file")
 dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allocator) -> Dock_Tree {
-    tree := Dock_Tree{
-        root            = -1,
-        focused_group   = -1,
-        maximized_group = -1,
-    }
+    tree := Dock_Tree{}
 
     Parse_Frame :: struct {
         obj:        json.Object,
@@ -248,7 +247,7 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
 
     stack: [DOCK_NODE_CAPACITY]Parse_Frame
     stack_count := 1
-    stack[0] = Parse_Frame{ obj = root_obj, parent_idx = -1, depth = 0 }
+    stack[0] = Parse_Frame{ obj = root_obj, parent_idx = DOCK_NODE_NIL, depth = 0 }
 
     for stack_count > 0 {
         stack_count -= 1
@@ -258,7 +257,7 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
         kind_str := frame.obj["t"].(json.String)
         weight   := dock_json_number(frame.obj["w"], 1.0)
 
-        node_idx: i32 = -1
+        node_idx: i32 = DOCK_NODE_NIL
         if kind_str == "s" {
             dir_str := frame.obj["d"].(json.String)
             axis    := Dock_Axis.Row if dir_str == "r" else Dock_Axis.Col
@@ -308,14 +307,14 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
             group_node.tab_count = len(tabs_arr)
 
             node_idx = dock_alloc_node(&tree, group_node)
-            if tree.focused_group < 0 {
+            if tree.focused_group == DOCK_NODE_NIL {
                 tree.focused_group = node_idx
             }
         } else {
             panic("unknown dock node type in workspaces.json")
         }
 
-        if frame.parent_idx < 0 {
+        if frame.parent_idx == DOCK_NODE_NIL {
             tree.root = node_idx
         } else {
             parent := &tree.nodes[frame.parent_idx]
@@ -325,7 +324,7 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
         }
     }
 
-    assert(tree.root >= 0)
+    assert(tree.root != DOCK_NODE_NIL)
     dock_prune_and_tidy(&tree)
     assert(dock_validate(&tree), "invalid workspace tree in workspaces.json")
     return tree
@@ -380,14 +379,14 @@ dock_load_workspaces_json :: proc(
 dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
     assert(tree != nil)
     tree.splitter_count = 0
-    if tree.root < 0 do return
+    if tree.root == DOCK_NODE_NIL do return
 
     // Clear all rects so inactive/hidden groups don't keep stale geometry.
     for &n in tree.nodes {
         n.rect = {}
     }
 
-    if tree.maximized_group >= 0 && tree.nodes[tree.maximized_group].kind == .Group {
+    if dock_valid_node(tree.maximized_group) && tree.nodes[tree.maximized_group].kind == .Group {
         tree.nodes[tree.maximized_group].rect = bounds
         return
     }
@@ -496,15 +495,15 @@ dock_total_tab_count :: proc(tree: ^Dock_Tree) -> int {
 
 @(private = "file")
 dock_first_group :: proc(tree: ^Dock_Tree) -> i32 {
-    for i in 0 ..< DOCK_NODE_CAPACITY {
-        if tree.nodes[i].kind == .Group do return i32(i)
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        if tree.nodes[node_idx].kind == .Group do return node_idx
     }
-    return -1
+    return DOCK_NODE_NIL
 }
 
 @(private = "file")
 dock_remove_child_from_parent :: proc(tree: ^Dock_Tree, parent_idx: i32, child_idx: i32) {
-    if parent_idx < 0 do return
+    if parent_idx == DOCK_NODE_NIL do return
     parent := &tree.nodes[parent_idx]
     assert(parent.kind == .Split)
 
@@ -572,10 +571,10 @@ dock_resize_splitter_to_cursor :: proc(
 dock_toggle_maximize :: proc(tree: ^Dock_Tree, group_idx: i32) {
     assert(tree != nil)
     if tree.maximized_group == group_idx {
-        tree.maximized_group = -1
+        tree.maximized_group = DOCK_NODE_NIL
         return
     }
-    if group_idx >= 0 && int(group_idx) < DOCK_NODE_CAPACITY && tree.nodes[group_idx].kind == .Group {
+    if dock_valid_node(group_idx) && tree.nodes[group_idx].kind == .Group {
         tree.maximized_group = group_idx
         tree.focused_group   = group_idx
     }
@@ -585,7 +584,7 @@ dock_toggle_maximize :: proc(tree: ^Dock_Tree, group_idx: i32) {
 @(require_results)
 dock_close_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> bool {
     assert(tree != nil)
-    if group_idx < 0 || int(group_idx) >= DOCK_NODE_CAPACITY do return false
+    if !dock_valid_node(group_idx) do return false
     group := &tree.nodes[group_idx]
     if group.kind != .Group || tab_idx < 0 || tab_idx >= group.tab_count do return false
     if dock_total_tab_count(tree) <= 1 do return false
@@ -620,16 +619,16 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
     for _ in 0 ..< DOCK_NODE_CAPACITY {
         changed := false
 
-        for i in 0 ..< DOCK_NODE_CAPACITY {
-            idx := i32(i)
-            n   := &tree.nodes[i]
+        for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+            idx := node_idx
+            n   := &tree.nodes[node_idx]
             if n.kind == .None do continue
 
             // 1. Empty group or empty split -> remove from parent and free slot.
             if (n.kind == .Group && n.tab_count == 0) || (n.kind == .Split && n.child_count == 0) {
                 parent_idx := n.parent
                 dock_remove_child_from_parent(tree, parent_idx, idx)
-                if tree.root == idx do tree.root = -1
+                if tree.root == idx do tree.root = DOCK_NODE_NIL
                 n^      = {}
                 changed = true
                 continue
@@ -642,7 +641,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
                 tree.nodes[only_idx].parent = parent_idx
                 tree.nodes[only_idx].weight = n.weight
 
-                if parent_idx < 0 {
+                if parent_idx == DOCK_NODE_NIL {
                     tree.root = only_idx
                 } else {
                     parent := &tree.nodes[parent_idx]
@@ -659,7 +658,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
             }
 
             // 3. Same-axis nested split -> splice children directly into parent split.
-            if n.kind == .Split && n.parent >= 0 {
+            if n.kind == .Split && n.parent != DOCK_NODE_NIL {
                 parent_idx := n.parent
                 parent     := &tree.nodes[parent_idx]
                 if parent.kind == .Split && parent.axis == n.axis &&
@@ -702,12 +701,12 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
     }
 
     // Repair focused / maximized pointers if their target group was pruned.
-    if tree.maximized_group >= 0 {
-        if int(tree.maximized_group) >= DOCK_NODE_CAPACITY || tree.nodes[tree.maximized_group].kind != .Group {
-            tree.maximized_group = -1
+    if tree.maximized_group != DOCK_NODE_NIL {
+        if !dock_valid_node(tree.maximized_group) || tree.nodes[tree.maximized_group].kind != .Group {
+            tree.maximized_group = DOCK_NODE_NIL
         }
     }
-    if tree.focused_group < 0 || int(tree.focused_group) >= DOCK_NODE_CAPACITY || tree.nodes[tree.focused_group].kind != .Group {
+    if !dock_valid_node(tree.focused_group) || tree.nodes[tree.focused_group].kind != .Group {
         tree.focused_group = dock_first_group(tree)
     }
 }
@@ -716,12 +715,13 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
 @(require_results)
 dock_validate :: proc(tree: ^Dock_Tree) -> bool {
     assert(tree != nil)
-    if tree.root < 0 || int(tree.root) >= DOCK_NODE_CAPACITY do return false
-    if tree.nodes[tree.root].kind == .None || tree.nodes[tree.root].parent != -1 do return false
+    if tree.nodes[DOCK_NODE_NIL].kind != .None do return false
+    if !dock_valid_node(tree.root) do return false
+    if tree.nodes[tree.root].kind == .None || tree.nodes[tree.root].parent != DOCK_NODE_NIL do return false
 
     live_count := 0
-    for n in tree.nodes {
-        if n.kind != .None do live_count += 1
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        if tree.nodes[node_idx].kind != .None do live_count += 1
     }
 
     Visit :: struct {
@@ -738,7 +738,7 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
         stack_count -= 1
         v := stack[stack_count]
         if v.depth > DOCK_DEPTH_MAX do return false
-        if v.idx < 0 || int(v.idx) >= DOCK_NODE_CAPACITY do return false
+        if !dock_valid_node(v.idx) do return false
         if visited[v.idx] do return false // Cycle!
         visited[v.idx] = true
         reached_count += 1
@@ -756,7 +756,7 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
             if n.child_count < 2 || n.child_count > DOCK_CHILDREN_MAX do return false
             for ci in 0 ..< n.child_count {
                 c_idx := n.children[ci]
-                if c_idx < 0 || int(c_idx) >= DOCK_NODE_CAPACITY do return false
+                if !dock_valid_node(c_idx) do return false
                 child := &tree.nodes[c_idx]
                 if child.parent != v.idx do return false
                 if child.kind == .Split && child.axis == n.axis &&
@@ -771,8 +771,8 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
     }
 
     if reached_count != live_count do return false // Orphan nodes left behind
-    if tree.focused_group < 0 || tree.nodes[tree.focused_group].kind != .Group do return false
-    if tree.maximized_group >= 0 && tree.nodes[tree.maximized_group].kind != .Group do return false
+    if !dock_valid_node(tree.focused_group) || tree.nodes[tree.focused_group].kind != .Group do return false
+    if tree.maximized_group != DOCK_NODE_NIL && (!dock_valid_node(tree.maximized_group) || tree.nodes[tree.maximized_group].kind != .Group) do return false
     return true
 }
 
@@ -783,8 +783,8 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
 @(private = "file")
 dock_free_slot_count :: proc(tree: ^Dock_Tree) -> int {
     free_count := 0
-    for n in tree.nodes {
-        if n.kind == .None do free_count += 1
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        if tree.nodes[node_idx].kind == .None do free_count += 1
     }
     return free_count
 }
@@ -794,9 +794,9 @@ dock_node_depth :: proc(tree: ^Dock_Tree, idx: i32) -> int {
     depth := 0
     cur   := idx
     for _ in 0 ..< DOCK_NODE_CAPACITY {
-        if cur < 0 || int(cur) >= DOCK_NODE_CAPACITY do break
+        if !dock_valid_node(cur) do break
         parent := tree.nodes[cur].parent
-        if parent < 0 do break
+        if parent == DOCK_NODE_NIL do break
         depth += 1
         cur = parent
     }
@@ -805,7 +805,7 @@ dock_node_depth :: proc(tree: ^Dock_Tree, idx: i32) -> int {
 
 @(private = "file")
 dock_tree_max_depth :: proc(tree: ^Dock_Tree) -> int {
-    if tree.root < 0 do return 0
+    if tree.root == DOCK_NODE_NIL do return 0
     Visit :: struct {
         idx:   i32,
         depth: int,
@@ -890,16 +890,16 @@ dock_zone_preview_rect :: proc(bounds: UI_Rect, r: UI_Rect, zone: Dock_Drop_Zone
 // drop preview never flickers when crossing between adjacent panes.
 @(require_results)
 dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32) -> i32 {
-    for i in 0 ..< DOCK_NODE_CAPACITY {
-        g := &tree.nodes[i]
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        g := &tree.nodes[node_idx]
         if g.kind != .Group || g.rect.width_px <= 0 || g.rect.height_px <= 0 do continue
-        if ui_rect_contains(g.rect, cursor_px) do return i32(i)
+        if ui_rect_contains(g.rect, cursor_px) do return node_idx
     }
 
-    best_idx: i32 = -1
+    best_idx: i32 = DOCK_NODE_NIL
     best_dist_sq: f32 = 1e30
-    for i in 0 ..< DOCK_NODE_CAPACITY {
-        g := &tree.nodes[i]
+    for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
+        g := &tree.nodes[node_idx]
         if g.kind != .Group || g.rect.width_px <= 0 || g.rect.height_px <= 0 do continue
         expanded := UI_Rect{
             g.rect.x_px - gap_tol_px,
@@ -916,7 +916,7 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
         d2 := dx * dx + dy * dy
         if d2 < best_dist_sq {
             best_dist_sq = d2
-            best_idx     = i32(i)
+            best_idx     = node_idx
         }
     }
     return best_idx
@@ -937,10 +937,10 @@ dock_hit_test_drop :: proc(
 ) -> Dock_Drop_Target {
     assert(dock != nil)
     tree := &dock.active_tree
-    if !ui_rect_contains(bounds, cursor_px) do return { target_group = -1 }
+    if !ui_rect_contains(bounds, cursor_px) do return {}
 
     // 1. Explicit centered outer-workspace edge pills (never hijack left-aligned top-row tabs!).
-    can_outer := tree.maximized_group < 0 && (dock_group_count(tree) > 1 || src_tab_count > 1)
+    can_outer := tree.maximized_group == DOCK_NODE_NIL && (dock_group_count(tree) > 1 || src_tab_count > 1)
     if can_outer && bounds.width_px > 0 && bounds.height_px > 0 {
         outer_zones := [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
         for oz in outer_zones {
@@ -948,7 +948,7 @@ dock_hit_test_drop :: proc(
             if ui_rect_contains(pill, cursor_px) {
                 return Dock_Drop_Target{
                     zone         = oz,
-                    target_group = -1,
+                    target_group = DOCK_NODE_NIL,
                     preview_rect = dock_zone_preview_rect(bounds, {}, oz),
                 }
             }
@@ -956,7 +956,7 @@ dock_hit_test_drop :: proc(
     }
 
     hovered_group := dock_find_group_at(tree, cursor_px, gap_phys_px * 0.75)
-    if hovered_group < 0 do return { target_group = -1 }
+    if hovered_group == DOCK_NODE_NIL do return {}
     g := &tree.nodes[hovered_group]
     r := g.rect
 
@@ -977,7 +977,7 @@ dock_hit_test_drop :: proc(
 
         // Dropping a tab right back into its own current slot is a no-op.
         if hovered_group == src_group && (insert_idx == src_tab || insert_idx == src_tab + 1) {
-            return { target_group = -1 }
+            return {}
         }
 
         bar_x := r.x_px + 6.0 * scale
@@ -999,7 +999,7 @@ dock_hit_test_drop :: proc(
 
     // Cannot split or join a single-tab group onto itself.
     if hovered_group == src_group && src_tab_count <= 1 {
-        return { target_group = -1 }
+        return {}
     }
 
     // 3. Pane body drop zones: strictly below tab strip with clamped pixel bands so wide/short
@@ -1032,7 +1032,7 @@ dock_hit_test_drop :: proc(
     }
 
     if hovered_group == src_group {
-        return { target_group = -1 }
+        return {}
     }
     return Dock_Drop_Target{
         zone         = .Center,
@@ -1050,11 +1050,11 @@ dock_place :: proc(
     src_tab:      int,
     dst_group:    i32,
     zone:         Dock_Drop_Zone,
-    insert_index: int = -1,
+    insert_index: int = INDEX_NONE,
 ) -> bool {
     assert(tree != nil)
     if zone == .None do return false
-    if src_group < 0 || int(src_group) >= DOCK_NODE_CAPACITY do return false
+    if !dock_valid_node(src_group) do return false
     src := &tree.nodes[src_group]
     if src.kind != .Group || src_tab < 0 || src_tab >= src.tab_count do return false
 
@@ -1063,7 +1063,7 @@ dock_place :: proc(
         return false
 
     case .Tab_Insert:
-        if dst_group < 0 || int(dst_group) >= DOCK_NODE_CAPACITY do return false
+        if !dock_valid_node(dst_group) do return false
         dst := &tree.nodes[dst_group]
         if dst.kind != .Group do return false
 
@@ -1103,7 +1103,7 @@ dock_place :: proc(
         return true
 
     case .Center:
-        if dst_group < 0 || int(dst_group) >= DOCK_NODE_CAPACITY || dst_group == src_group do return false
+        if !dock_valid_node(dst_group) || dst_group == src_group do return false
         dst := &tree.nodes[dst_group]
         if dst.kind != .Group || dst.tab_count >= DOCK_TABS_PER_GROUP_MAX do return false
 
@@ -1118,7 +1118,7 @@ dock_place :: proc(
         return true
 
     case .Left, .Right, .Top, .Bottom:
-        if dst_group < 0 || int(dst_group) >= DOCK_NODE_CAPACITY do return false
+        if !dock_valid_node(dst_group) do return false
         dst := &tree.nodes[dst_group]
         if dst.kind != .Group do return false
         if src_group == dst_group && src.tab_count <= 1 do return false
@@ -1128,7 +1128,7 @@ dock_place :: proc(
         dst_parent := dst.parent
 
         // Fast path: if dst's parent already splits along `axis`, splice sibling directly (no depth increase).
-        can_splice_parent := dst_parent >= 0 &&
+        can_splice_parent := dst_parent != DOCK_NODE_NIL &&
             tree.nodes[dst_parent].kind == .Split &&
             tree.nodes[dst_parent].axis == axis &&
             tree.nodes[dst_parent].child_count < DOCK_CHILDREN_MAX
@@ -1148,7 +1148,7 @@ dock_place :: proc(
             })
 
             parent := &tree.nodes[dst_parent]
-            pos    := -1
+            pos    := INDEX_NONE
             for ci in 0 ..< parent.child_count {
                 if parent.children[ci] == dst_group {
                     pos = ci
@@ -1164,7 +1164,7 @@ dock_place :: proc(
             parent.child_count         += 1
 
             tree.focused_group   = new_group
-            tree.maximized_group = -1
+            tree.maximized_group = DOCK_NODE_NIL
             dock_prune_and_tidy(tree)
             assert(dock_validate(tree), "dock invariant violated after same-axis split dock_place")
             return true
@@ -1199,7 +1199,7 @@ dock_place :: proc(
         tree.nodes[dst_group].weight = 0.5
         tree.nodes[new_group].parent = new_split
 
-        if dst_parent < 0 {
+        if dst_parent == DOCK_NODE_NIL {
             tree.root = new_split
         } else {
             parent := &tree.nodes[dst_parent]
@@ -1212,7 +1212,7 @@ dock_place :: proc(
         }
 
         tree.focused_group   = new_group
-        tree.maximized_group = -1
+        tree.maximized_group = DOCK_NODE_NIL
         dock_prune_and_tidy(tree)
         assert(dock_validate(tree), "dock invariant violated after split dock_place")
         return true
@@ -1225,7 +1225,7 @@ dock_place :: proc(
         before := zone == .Outer_Left || zone == .Outer_Top
 
         // Wrapping root with a different axis increases depth by 1; verify against DOCK_DEPTH_MAX.
-        root_same_axis := tree.root >= 0 && tree.nodes[tree.root].kind == .Split &&
+        root_same_axis := tree.root != DOCK_NODE_NIL && tree.nodes[tree.root].kind == .Split &&
             tree.nodes[tree.root].axis == axis &&
             tree.nodes[tree.root].child_count < DOCK_CHILDREN_MAX
         if !root_same_axis && dock_tree_max_depth(tree) >= DOCK_DEPTH_MAX do return false
@@ -1234,7 +1234,7 @@ dock_place :: proc(
         dock_prune_and_tidy(tree)
 
         old_root := tree.root
-        assert(old_root >= 0)
+        assert(old_root != DOCK_NODE_NIL)
 
         new_group := dock_alloc_node(tree, Dock_Node{
             kind      = .Group,
@@ -1244,7 +1244,7 @@ dock_place :: proc(
         })
         new_root := dock_alloc_node(tree, Dock_Node{
             kind        = .Split,
-            parent      = -1,
+            parent      = DOCK_NODE_NIL,
             weight      = 1.0,
             axis        = axis,
             child_count = 2,
@@ -1259,7 +1259,7 @@ dock_place :: proc(
         tree.nodes[new_group].parent = new_root
         tree.root                    = new_root
         tree.focused_group           = new_group
-        tree.maximized_group         = -1
+        tree.maximized_group         = DOCK_NODE_NIL
 
         dock_prune_and_tidy(tree)
         assert(dock_validate(tree), "dock invariant violated after .Outer dock_place")
@@ -1273,7 +1273,7 @@ dock_place :: proc(
 @(require_results)
 dock_add_tab :: proc(tree: ^Dock_Tree, group_idx: i32, view_id: string) -> bool {
     assert(tree != nil)
-    if group_idx < 0 || int(group_idx) >= DOCK_NODE_CAPACITY do return false
+    if !dock_valid_node(group_idx) do return false
     group := &tree.nodes[group_idx]
     if group.kind != .Group do return false
 
