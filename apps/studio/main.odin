@@ -107,7 +107,19 @@
         3-slot D3D11 GPU timestamp ring (live `gpu ms` in HUD/title), offscreen RGBA8 PNG capture
         (`--shot <out.png> [dark|light]`), and `--bench [count]` GPU/CPU percentile harness.
 
-  [DEFERRED / ON-DEMAND PLATFORM POLISH]
+  [DEFERRED / ON-DEMAND PLATFORM & LAYOUT POLISH]
+  - [x] Decoupled `UI_Platform_IO` (zero `^OS_State` in `UI_State`), chronological FIFO
+        `UI_Edit_Action` keymap seam (macOS `Cmd` + custom mapper hook), Tier-2 `UI_Box.custom_draw`
+        (0-frame resize lag, exact Z-order), `UI_Debug_Flags` (overflow magenta + dup-ID amber),
+        headless UI tests, pure-Odin `core:image/png` + `core:unicode` + `core:hash`, RAD `build.bat`.
+  - [ ] Scrollbar presentation modes: `Overlay_Auto_Hide` (fade when idle) vs `Gutter` (reserved
+        8-10 px track) + bottom scroll pad in `kit_table` so X-scroll never covers the last row.
+  - [ ] Flex Wrap (`UI_Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
+        clipping / label-wrapping polish across `demo_widgets`.
+  - [ ] `0`-sentinel nil-slot migration for `UI_Box` (`boxes[0]` = nil sentinel, root at `boxes[1]`)
+        and `Dock_Node` (zero-init = valid nil + optional debug magenta nil-box draw).
+  - [ ] Multi-viewport headless scene invariant tests (`480x320`, `1280x720`, `2560x1440` asserting
+        `debug_overflow_count == 0`, `debug_duplicate_id_count == 0`, `alloc_frame_count == 0`).
   - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.
   - [ ] Optional Win32 fiber message pump (`CreateFiber`/`SwitchToFiber`) for callback-free live resize.
   - [ ] Eskil Steenberg (Betray/Seduce) unified multi-pointer input (`Pointer_Id` table unifying
@@ -125,13 +137,19 @@
         (also powering `kit_inspect_struct` enums, Z-layered above all normal boxes), generic numeric
         `kit_slider($T)` & `kit_drag($T)`, `kit_section`, `kit_divider`, `kit_badge`,
         `kit_progress_bar`, `kit_tooltip` (topmost layer).
-  - [ ] Multi-line Text Area / Code Editor (buffer design: Gap Buffer vs Piece Table vs Rope,
-        line index, selection, virtualized scroll, syntax highlight spans, generic `Undo_Tree($T)`).
+  - [ ] P1.3 Multi-line Text Area & Code Editor (Step 1 `Undo_Tree($T)` + decoupled Gap `Text_Buffer`
+        & Step 2 `kit_code_editor` DONE; Step 3 wiring into `studio` & `demo_data` in progress;
+        future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
+        `core:diff` schedule/config diff view + Find/Replace via `core:text/match`).
+  - [ ] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `RHI_Texture_Handle` + RGBA8 SRV +
+        `PRIM_KIND_IMAGE` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
+        unlocks Pattern A offscreen 3D/custom-shader viewports with zero UI batch splitting).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
         * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
         * Controls: breadcrumbs, toast notifications, search input, standalone 2-pane splitter & tabs,
           range slider, color picker (HSV), native Win32 file picker (`IFileOpenDialog`).
+        * Mid-UI Custom GPU Pass (`RHI_Pipeline` batch-flush callback for direct swapchain shaders).
 
   [P2 — HEAVY CANVAS VIEWS (M4)]
   - [ ] Timeline View: 1M spans across 64 lanes, built-once min/max per-column pyramid,
