@@ -26,6 +26,7 @@ Sample_Device_Config :: struct {
 Widgets_Demo_State :: struct {
 	dark_theme:       bool,
 	flat_style:       bool,
+	scrollbar_idx:    int,
 	click_count:      int,
 	overflow_mode:    fw.UI_Text_Overflow,
 	show_modal:       bool,
@@ -61,14 +62,17 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		fw.theme_apply_flat(&theme)
 	}
 	host.theme = theme
+	host.ui.scrollbar_mode = fw.UI_Scrollbar_Mode(state.scrollbar_idx)
 
 	kit := fw.app_kit(host)
 
 	if fw.kit_scroll_col(kit, {id = "gallery", width = fw.size_grow(), height = fw.size_grow(), pad_px = {20, 16}, gap_px = 14}) {
 		// Header bar
-		if fw.kit_row(kit, {id = "hdr", width = fw.size_grow(), gap_px = 12, cross_align = .Center}) {
+		if fw.kit_row(kit, {id = "hdr", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
 			fw.kit_heading(kit, "Core Widgets Gallery", 18.0)
 			fw.kit_spacer(kit)
+			sb_modes := [?]string{"Auto-Hide", "Overlay", "Gutter"}
+			_ = fw.kit_segmented(kit, "sb_mode_seg", sb_modes[:], &state.scrollbar_idx)
 			fw.kit_switch(kit, "Dark", &state.dark_theme)
 			fw.kit_switch(kit, "Flat", &state.flat_style)
 			if fw.kit_button(kit, "Open Modal", {variant = .Primary, size = .Sm}).clicked {
@@ -83,7 +87,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				sizes := [?]fw.Kit_Size{.Sm, .Md, .Lg}
 				size_names := [?]string{"Sm", "Md", "Lg"}
 				for size_idx in 0 ..< len(sizes) {
-					if fw.kit_row(kit, {id = fmt.tprintf("sz_%d", size_idx), gap_px = 6, cross_align = .Center}) {
+					if fw.kit_row(kit, {id = fmt.tprintf("sz_%d", size_idx), width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_mono(kit, size_names[size_idx], .Dim, 11.0)
 						if fw.kit_button_f(kit, "Primary###p_%d", size_idx, desc = {variant = .Primary, size = sizes[size_idx]}).clicked {
 							state.click_count += 1
@@ -99,7 +103,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 						}
 					}
 				}
-				if fw.kit_row(kit, {id = "switches_row", gap_px = 16, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "switches_row", width = fw.size_grow(), gap_px = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
 					fw.kit_switch(kit, "Feature A", &state.switch_a)
 					fw.kit_switch(kit, "Feature B", &state.switch_b)
 					fw.kit_mono_f(kit, "Clicks: %d", state.click_count, tone = .Accent)
@@ -108,7 +112,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 			if fw.kit_card(kit, {id = "typo_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 8}) {
 				fw.kit_heading(kit, "Typography & Text Overflow", 13.0)
-				if fw.kit_row(kit, {id = "ovf_bar", gap_px = 4}) {
+				if fw.kit_row(kit, {id = "ovf_bar", width = fw.size_grow(), gap_px = 4, flags = {.Wrap_Children}}) {
 					modes := [?]fw.UI_Text_Overflow{.Wrap_Word, .Wrap_Char, .Ellipsis, .Ellipsis_Middle, .Clip}
 					names := [?]string{"Wrap Word", "Wrap Char", "Ellipsis", "Mid Ellipsis", "Clip"}
 					for mode_idx in 0 ..< len(modes) {
@@ -135,7 +139,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 		// Row 2: Tier-1 Atomic Controls (Checkboxes, Segmented, Dropdown, Sliders, Badges, Progress)
 		if fw.kit_card(kit, {id = "tier1_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
-			if fw.kit_row(kit, {id = "tier1_hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center}) {
+			if fw.kit_row(kit, {id = "tier1_hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_heading(kit, "Tier-1 Atomic Controls", 13.0)
 				fw.kit_badge(kit, "NEUTRAL", .Neutral)
 				fw.kit_badge(kit, "ACCENT", .Accent)
@@ -150,7 +154,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			fw.kit_divider(kit, "SELECTION & VALUES")
 
 			if fw.kit_row(kit, {id = "tier1_cols", width = fw.size_grow(), gap_px = 16}) {
-				if fw.kit_col(kit, {id = "t1_left", width = fw.size_grow(), gap_px = 8}) {
+				if fw.kit_col(kit, {id = "t1_left", width = fw.size_grow(), gap_px = 8, flags = {.Clip_Children}}) {
 					all_checked := state.check_alpha && state.check_beta
 					some_checked := state.check_alpha != state.check_beta
 					master := all_checked
@@ -158,34 +162,34 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 						state.check_alpha = master
 						state.check_beta  = master
 					}
-					if fw.kit_row(kit, {id = "sub_chks", pad_px = {16, 0}, gap_px = 16}) {
+					if fw.kit_row(kit, {id = "sub_chks", width = fw.size_grow(), pad_px = {16, 0}, gap_px = 12, flags = {.Wrap_Children}}) {
 						fw.kit_checkbox(kit, "Channel Alpha", &state.check_alpha)
 						fw.kit_checkbox(kit, "Channel Beta", &state.check_beta)
 					}
 
 					seg_opts := [?]string{"Fast", "Balanced", "Precise"}
-					if fw.kit_row(kit, {id = "seg_row", gap_px = 8, cross_align = .Center}) {
+					if fw.kit_row(kit, {id = "seg_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_label(kit, "Solver Mode", .Secondary)
 						_ = fw.kit_segmented(kit, "solver_seg", seg_opts[:], &state.segment_idx)
 					}
 
 					dd_opts := [?]string{"Strict Priority", "TAS 802.1Qbv", "CBS 802.1Qav", "ATS 802.1Qcr"}
-					if fw.kit_row(kit, {id = "dd_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center}) {
+					if fw.kit_row(kit, {id = "dd_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_label(kit, "Traffic Shaper", .Secondary)
 						_ = fw.kit_dropdown(kit, "shaper_dd", dd_opts[:], &state.dropdown_idx)
 					}
 				}
 
-				if fw.kit_col(kit, {id = "t1_right", width = fw.size_grow(), gap_px = 8}) {
-					fw.kit_label(kit, "Generic Float Slider (f32: 0.0 .. 1.0)", .Dim)
+				if fw.kit_col(kit, {id = "t1_right", width = fw.size_grow(), gap_px = 8, flags = {.Clip_Children}}) {
+					fw.kit_paragraph(kit, "Generic Float Slider (f32: 0.0 .. 1.0)", .Dim)
 					_ = fw.kit_slider(kit, "load_slider", &state.slider_val, f32(0.0), f32(1.0), "%.2f")
 
 					fw.kit_progress_bar(kit, state.slider_val, fmt.tprintf("Utilization %.0f%%", state.slider_val * 100.0))
 
-					fw.kit_label(kit, "Generic Integer Slider (u32: 0 .. 100)", .Dim)
+					fw.kit_paragraph(kit, "Generic Integer Slider (u32: 0 .. 100)", .Dim)
 					_ = fw.kit_slider(kit, "int_slider", &state.slider_u32, u32(0), u32(100), "%d%%")
 
-					fw.kit_label(kit, "Generic Drag Scrubber (Drag Left/Right, Shift = Fine)", .Dim)
+					fw.kit_paragraph(kit, "Generic Drag Scrubber (Drag Left/Right, Shift = Fine)", .Dim)
 					_ = fw.kit_drag(kit, "gain_drag", &state.drag_val, f32(-50.0), f32(50.0), 0.1, "%.2f", "dB")
 				}
 			}
@@ -196,21 +200,21 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			if fw.kit_card(kit, {id = "inputs_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 8}) {
 				fw.kit_heading(kit, "Collapsible Sections & Inputs", 13.0)
 				if fw.kit_section(kit, "Basic Fields", &state.section_inputs) {
-					fw.kit_label(kit, "Text Field (UTF-8, Ctrl+Arrows, double-click select, clipboard)", .Dim)
+					fw.kit_paragraph(kit, "Text Field (UTF-8, Ctrl+Arrows, double-click select, clipboard)", .Dim)
 					_ = fw.kit_text_field(kit, "txt_in", &state.text_value, "Type here...")
 
-					fw.kit_label(kit, "Unsigned Integer Field (10 .. 10000)", .Dim)
+					fw.kit_paragraph(kit, "Unsigned Integer Field (10 .. 10000)", .Dim)
 					_ = fw.kit_u32_field(kit, "u32_in", &state.int_value, 10, 10000, "ms")
 				}
 				if fw.kit_section(kit, "Advanced Voltage", &state.section_advanced) {
-					fw.kit_label(kit, "Float Field (0.01 .. 100.0)", .Dim)
+					fw.kit_paragraph(kit, "Float Field (0.01 .. 100.0)", .Dim)
 					_ = fw.kit_f32_field(kit, "f32_in", &state.float_value, 0.01, 100.0, "V")
 				}
 			}
 
 			if fw.kit_card(kit, {id = "insp_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 8}) {
 				fw.kit_heading(kit, "Reflection Property Inspector", 13.0)
-				fw.kit_mono(kit, "Enum fields now use kit_dropdown automatically!", .Dim, 11.0)
+				fw.kit_paragraph(kit, "Enum fields use kit_dropdown automatically!", .Dim)
 				_ = fw.kit_inspect_struct(kit, &state.device, "dev_cfg")
 			}
 		}

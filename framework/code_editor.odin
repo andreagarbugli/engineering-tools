@@ -350,6 +350,7 @@ code_line_read :: proc(
 
 @(private = "file")
 code_caret_x_px :: proc(
+	ui:          ^UI_State,
 	buf:         ^Text_Buffer,
 	byte_offset: int,
 	font_px:     f32,
@@ -360,11 +361,12 @@ code_caret_x_px :: proc(
 	line_start, _, line_text := code_line_read(buf, line_idx, scratch[:])
 	col_bytes := clamp(byte_offset - line_start, 0, len(line_text))
 	if col_bytes <= 0 do return 0.0
-	return text_measure(font_px, line_text[:col_bytes], font_id).x
+	return ui_measure_text(ui, font_px, line_text[:col_bytes], font_id).x
 }
 
 @(private = "file")
 code_move_vertical :: proc(
+	ui:         ^UI_State,
 	state:      ^Kit_Code_Editor_State,
 	delta_line: int,
 	extend_sel: bool,
@@ -372,7 +374,7 @@ code_move_vertical :: proc(
 	font_id:    Font_Id,
 ) {
 	if !state.has_pref_x {
-		state.preferred_x_px = code_caret_x_px(&state.buf, state.cursor_byte, font_px, font_id)
+		state.preferred_x_px = code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
 		state.has_pref_x     = true
 	}
 	line_count  := text_buffer_line_count(&state.buf)
@@ -381,7 +383,7 @@ code_move_vertical :: proc(
 
 	scratch: [CODE_LINE_SCRATCH_BYTES]u8
 	line_start, _, line_text := code_line_read(&state.buf, target_line, scratch[:])
-	col_bytes := ui_text_byte_for_x(font_px, line_text, state.preferred_x_px, font_id)
+	col_bytes := ui_text_byte_for_x(ui, font_px, line_text, state.preferred_x_px, font_id)
 	state.cursor_byte = line_start + col_bytes
 	if !extend_sel do state.mark_byte = state.cursor_byte
 	state.scroll_to_caret = true
@@ -473,7 +475,7 @@ kit_code_editor :: proc(
 
 		scratch: [CODE_LINE_SCRATCH_BYTES]u8
 		line_start, line_end, line_text := code_line_read(&state.buf, target_line, scratch[:])
-		col_bytes := ui_text_byte_for_x(font_px, line_text, rel_x_px, font_id)
+		col_bytes := ui_text_byte_for_x(ui, font_px, line_text, rel_x_px, font_id)
 		hit_byte  := line_start + col_bytes
 
 		if signal.pressed {
@@ -571,10 +573,10 @@ kit_code_editor :: proc(
 				state.has_pref_x      = false
 				state.scroll_to_caret = true
 
-			case .Move_Up:    code_move_vertical(state, -1, extend_sel, font_px, font_id)
-			case .Move_Down:  code_move_vertical(state, +1, extend_sel, font_px, font_id)
-			case .Page_Up:    code_move_vertical(state, -page_lines, extend_sel, font_px, font_id)
-			case .Page_Down:  code_move_vertical(state, +page_lines, extend_sel, font_px, font_id)
+			case .Move_Up:    code_move_vertical(ui, state, -1, extend_sel, font_px, font_id)
+			case .Move_Down:  code_move_vertical(ui, state, +1, extend_sel, font_px, font_id)
+			case .Page_Up:    code_move_vertical(ui, state, -page_lines, extend_sel, font_px, font_id)
+			case .Page_Down:  code_move_vertical(ui, state, +page_lines, extend_sel, font_px, font_id)
 
 			case .Line_Home:
 				cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
@@ -779,7 +781,7 @@ kit_code_editor :: proc(
 			ui_scroll_set_y(ui, editor_id, scroll_y_px)
 		}
 
-		caret_x := code_caret_x_px(&state.buf, state.cursor_byte, font_px, font_id)
+		caret_x := code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
 		text_view_w := max(view_px.x - content_x0_d - 16.0 * scale, 1.0)
 		if caret_x < scroll_x_px {
 			scroll_x_px = max(caret_x - 24.0 * scale, 0)
@@ -807,7 +809,8 @@ kit_code_editor :: proc(
 		},
 		loc,
 	) {
-		editor_box := &ui.boxes[ui.parent_stack[ui.parent_depth - 1]]
+		editor_box_idx := ui.parent_stack[ui.parent_depth - 1]
+		editor_draw    := &ui.box_draws[editor_box_idx]
 		draw_ctx := new(Code_Draw_Ctx, context.temp_allocator)
 		draw_ctx^ = Code_Draw_Ctx{
 			state          = state,
@@ -825,12 +828,12 @@ kit_code_editor :: proc(
 			line_count     = line_count,
 			focused        = signal.focused,
 		}
-		editor_box.custom_draw      = code_editor_draw_callback
-		editor_box.custom_draw_data = draw_ctx
+		editor_draw.custom_draw      = code_editor_draw_callback
+		editor_draw.custom_draw_data = draw_ctx
 
 		// Virtual sizer box sets total scrollable document dimensions (O(1) + dynamic max line width).
 		sizer_w_lp := max(gutter_w_lp + state.max_line_width_lp + 64.0, 240.0)
-		_ = ui_push_box(ui, UI_Box{
+		_ = ui_push_box(ui, {
 			id   = ui_id_from_string(ui, "__code_sizer"),
 			size = { size_px(sizer_w_lp), size_px(total_content_h_lp) },
 		})
@@ -889,7 +892,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 
 	// Gutter background strip
 	if show_gutter {
-		push_primitive(Primitive_Instance{
+		ui_push_primitive(ui, Primitive_Instance{
 			pos_px       = { ed_rect.x_px, ed_rect.y_px },
 			size_px      = { ctx.gutter_w_px, ed_rect.height_px },
 			borders_px   = { 0, 1, 0, 0 },
@@ -915,7 +918,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 
 		// Active line highlight band
 		if .Highlight_Current_Line in desc.flags && line_idx == caret_line {
-			push_primitive(Primitive_Instance{
+			ui_push_primitive(ui, Primitive_Instance{
 				pos_px     = { ed_rect.x_px + ctx.gutter_w_px, row_y_px },
 				size_px    = { max(ed_rect.width_px - ctx.gutter_w_px, 0), ctx.line_height_px },
 				clip_px    = text_clip,
@@ -927,11 +930,11 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		// Gutter line number
 		if show_gutter {
 			num_str := fmt.tprintf("%d", line_idx + 1)
-			num_sz  := text_measure(ctx.font_px * 0.9, num_str, .Mono_400)
+			num_sz  := ui_measure_text(ui, ctx.font_px * 0.9, num_str, .Mono_400)
 			num_x   := ed_rect.x_px + ctx.gutter_w_px - num_sz.x - 8.0 * scale
 			num_y   := row_y_px + (ctx.line_height_px - num_sz.y) * 0.5
 			num_col := theme.ink if line_idx == caret_line else theme.dim
-			draw_text({ num_x, num_y }, ctx.font_px * 0.9, num_col, num_str, ed_clip, .Mono_400)
+			_ = ui_draw_text(ui, { num_x, num_y }, ctx.font_px * 0.9, num_col, num_str, ed_clip, .Mono_400)
 		}
 
 		text_x0_px := ed_rect.x_px + ctx.content_x0_d - ctx.scroll_x_px
@@ -941,11 +944,11 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		if has_selection && sel_lo <= line_end && sel_hi >= line_start {
 			s0_rel := clamp(sel_lo - line_start, 0, len(line_text))
 			s1_rel := clamp(sel_hi - line_start, 0, len(line_text))
-			x0 := text_measure(ctx.font_px, line_text[:s0_rel], ctx.font_id).x if s0_rel > 0 else 0.0
-			x1 := text_measure(ctx.font_px, line_text[:s1_rel], ctx.font_id).x if s1_rel > 0 else 0.0
+			x0 := ui_measure_text(ui, ctx.font_px, line_text[:s0_rel], ctx.font_id).x if s0_rel > 0 else 0.0
+			x1 := ui_measure_text(ui, ctx.font_px, line_text[:s1_rel], ctx.font_id).x if s1_rel > 0 else 0.0
 			if sel_hi > line_end do x1 += ctx.font_px * 0.55 // Highlight newline extension
 			if x1 > x0 {
-				push_primitive(Primitive_Instance{
+				ui_push_primitive(ui, Primitive_Instance{
 					pos_px     = { text_x0_px + x0, row_y_px },
 					size_px    = { x1 - x0, ctx.line_height_px },
 					clip_px    = text_clip,
@@ -968,25 +971,21 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 					sp_end   := clamp(int(sp.end_byte), sp_start, len(line_text))
 					if sp_start > cursor_b {
 						gap_str := line_text[cursor_b:sp_start]
-						draw_text({ pen_x_px, text_y_px }, ctx.font_px, theme.ink, gap_str, text_clip, ctx.font_id)
-						pen_x_px += text_measure(ctx.font_px, gap_str, ctx.font_id).x
+						pen_x_px += ui_draw_text(ui, { pen_x_px, text_y_px }, ctx.font_px, theme.ink, gap_str, text_clip, ctx.font_id)
 					}
 					if sp_end > sp_start {
 						tok_str := line_text[sp_start:sp_end]
-						draw_text({ pen_x_px, text_y_px }, ctx.font_px, code_token_color(theme, sp.kind), tok_str, text_clip, ctx.font_id)
-						pen_x_px += text_measure(ctx.font_px, tok_str, ctx.font_id).x
+						pen_x_px += ui_draw_text(ui, { pen_x_px, text_y_px }, ctx.font_px, code_token_color(theme, sp.kind), tok_str, text_clip, ctx.font_id)
 					}
 					cursor_b = sp_end
 				}
 				if cursor_b < len(line_text) {
 					tail_str := line_text[cursor_b:]
-					draw_text({ pen_x_px, text_y_px }, ctx.font_px, theme.ink, tail_str, text_clip, ctx.font_id)
-					pen_x_px += text_measure(ctx.font_px, tail_str, ctx.font_id).x
+					pen_x_px += ui_draw_text(ui, { pen_x_px, text_y_px }, ctx.font_px, theme.ink, tail_str, text_clip, ctx.font_id)
 				}
 				line_w_px = pen_x_px - text_x0_px
 			} else {
-				draw_text({ text_x0_px, text_y_px }, ctx.font_px, theme.ink, line_text, text_clip, ctx.font_id)
-				line_w_px = text_measure(ctx.font_px, line_text, ctx.font_id).x
+				line_w_px = ui_draw_text(ui, { text_x0_px, text_y_px }, ctx.font_px, theme.ink, line_text, text_clip, ctx.font_id)
 			}
 			line_w_lp := line_w_px / scale
 			if line_w_lp > state.max_line_width_lp {
@@ -997,8 +996,8 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		// Caret bar when focused
 		if ctx.focused && line_idx == caret_line {
 			col_rel := clamp(state.cursor_byte - line_start, 0, len(line_text))
-			caret_x := text_measure(ctx.font_px, line_text[:col_rel], ctx.font_id).x if col_rel > 0 else 0.0
-			push_primitive(Primitive_Instance{
+			caret_x := ui_measure_text(ui, ctx.font_px, line_text[:col_rel], ctx.font_id).x if col_rel > 0 else 0.0
+			ui_push_primitive(ui, Primitive_Instance{
 				pos_px     = { math.round(text_x0_px + caret_x), row_y_px + 2.0 * scale },
 				size_px    = { max(2.0 * scale, 1.5), max(ctx.line_height_px - 4.0 * scale, 4.0) },
 				clip_px    = text_clip,

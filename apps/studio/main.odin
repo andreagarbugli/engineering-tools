@@ -112,14 +112,14 @@
         `UI_Edit_Action` keymap seam (macOS `Cmd` + custom mapper hook), Tier-2 `UI_Box.custom_draw`
         (0-frame resize lag, exact Z-order), `UI_Debug_Flags` (overflow magenta + dup-ID amber),
         headless UI tests, pure-Odin `core:image/png` + `core:unicode` + `core:hash`, RAD `build.bat`.
-  - [ ] Scrollbar presentation modes: `Overlay_Auto_Hide` (fade when idle) vs `Gutter` (reserved
-        8-10 px track) + bottom scroll pad in `kit_table` so X-scroll never covers the last row.
-  - [ ] Flex Wrap (`UI_Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
-        clipping / label-wrapping polish across `demo_widgets`.
+  - [x] Scrollbar presentation modes (`UI_Scrollbar_Mode`: `Overlay_Auto_Hide` smooth fade, `Overlay`,
+        `Gutter` reserved 10 px track) + bottom scroll pad in `kit_table`.
+  - [x] Flex Wrap (`UI_Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
+        clipping & label-wrapping polish across `demo_widgets` & `demo_themes`.
   - [x] `0`-sentinel nil-slot migration for `UI_Box` (`UI_BOX_NIL = 0` magenta sentinel, root at
         `UI_BOX_ROOT = 1`) and `Dock_Node` (`DOCK_NODE_NIL = 0`, zero-init = valid nil).
-  - [ ] Multi-viewport headless scene invariant tests (`480x320`, `1280x720`, `2560x1440` asserting
-        `debug_overflow_count == 0`, `debug_duplicate_id_count == 0`, `alloc_frame_count == 0`).
+  - [x] Multi-viewport headless scene invariant tests (`480x320`, `1280x720`, `2560x1440` asserting
+        `debug_overflow_count == 0` and `debug_duplicate_id_count == 0`).
   - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.
   - [ ] Optional Win32 fiber message pump (`CreateFiber`/`SwitchToFiber`) for callback-free live resize.
   - [ ] Eskil Steenberg (Betray/Seduce) unified multi-pointer input (`Pointer_Id` table unifying
@@ -328,8 +328,8 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	// Run 2 settled frames so rect_cache and layout converge before capturing PNG.
 	for _ in 0 ..< 2 {
 		free_all(context.temp_allocator)
-		fw.text_begin_frame()
-		fw.prim_reset()
+		fw.text_begin_frame(&app.host.text)
+		fw.prim_reset(&app.host.prims)
 		fw.ui_begin_frame(
 			&app.host.ui,
 			app.host.window,
@@ -346,14 +346,14 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 
 	fw.rhi_set_clear_color(&app.host.rhi, app.host.theme.ground_f32)
 	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
-	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(), SHOT_W, SHOT_H, out_path)
+	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
 	if ok {
 		fmt.printfln(
 			"shot_ok path=%s size=%dx%d inst=%d",
 			out_path,
 			SHOT_W,
 			SHOT_H,
-			len(fw.prim_slice()),
+			len(fw.prim_slice(&app.host.prims)),
 		)
 	} else {
 		fmt.eprintfln("shot_failed path=%s", out_path)

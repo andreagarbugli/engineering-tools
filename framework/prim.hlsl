@@ -39,6 +39,7 @@ struct PS_Input {
     float4               sv_pos  : SV_Position;
     float2               px_pos  : TEXCOORD0;
     nointerpolation uint prim_id : TEXCOORD1;
+    float2               uv      : TEXCOORD2;
 };
 
 float4 unpack_rgba8(uint c) {
@@ -70,6 +71,7 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
 
     float2 corner = float2(vertex_id & 1, (vertex_id >> 1) & 1); // (0,0), (1,0), (0,1), (1,1)
     float2 px = 0;
+    float2 uv = 0;
 
     uint kind = primitive.kind_flags & PRIM_KIND_MASK;
     switch (kind)
@@ -133,6 +135,8 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
             }
 
             px = lerp(quad_min, quad_max, corner);
+            float2 local_t = (px - primitive.pos_px) / max(primitive.size_px, 1e-4);
+            uv = lerp(primitive.uv_rect.xy, primitive.uv_rect.zw, local_t);
         } break;
 
         default: {
@@ -149,20 +153,12 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
     o.sv_pos  = float4(ndc, 0.0, 1.0);
     o.px_pos  = px;
     o.prim_id = instance_id;
+    o.uv      = uv;
     return o;
 }
 
 float4 ps_main(PS_Input input) : SV_Target {
     Primitive_Instance p = prims[input.prim_id];
-
-    // Stage 1: Per-instance clip rect (uniform per quad -> coherent [branch])
-    [branch] if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
-        if (input.px_pos.x < p.clip_px.x || input.px_pos.y < p.clip_px.y ||
-            input.px_pos.x > p.clip_px.z || input.px_pos.y > p.clip_px.w) {
-            discard;
-        }
-    }
-
     float4 out_color = 0;
 
     uint kind = p.kind_flags & PRIM_KIND_MASK;
@@ -173,12 +169,9 @@ float4 ps_main(PS_Input input) : SV_Target {
             float2 box_max = p.pos_px + p.size_px;
 
             // Fast path: sharp solid/bordered rects (tables, tree guides, hairlines, splitters) -> zero SDF / zero sqrt.
+            // (vs_main already clamps quad_min/quad_max tightly to box bounds and clip_px when radii == 0 && shadow == 0.)
             [branch] if (all(p.radii_px == 0.0) && p.shadow_blur_px == 0.0 && p.grad_stop == 0.0 &&
                          p.inset_px == 0.0 && (p.kind_flags & PRIM_FLAG_HATCH) == 0) {
-                if (input.px_pos.x < box_min.x || input.px_pos.y < box_min.y ||
-                    input.px_pos.x >= box_max.x || input.px_pos.y >= box_max.y) {
-                    discard;
-                }
                 float4 col = unpack_rgba8(p.fill_color);
                 [branch] if (any(p.borders_px > 0.0)) {
                     bool in_border = (p.borders_px.x > 0.0 && input.px_pos.y <  box_min.y + p.borders_px.x) ||
@@ -200,85 +193,86 @@ float4 ps_main(PS_Input input) : SV_Target {
             float d_outer   = sd_rounded_box_4(input.px_pos - center, half_size, p.radii_px);
             float outer_cov = smoothstep(0.5, -0.5, d_outer);
 
-            // Stage 3: Fill (solid or 2/3-stop vertical gradient) + optional top inset (--hi / --well-sh)
-            float4 fill_col = unpack_rgba8(p.fill_color);
-            [branch] if (p.grad_stop > 0.0) {
-                float  t       = saturate((input.px_pos.y - box_min.y) / max(p.size_px.y, 1.0));
-                float4 end_col = unpack_rgba8(p.fill_color_end);
-                [branch] if (p.grad_stop >= 1.0) {
-                    fill_col = lerp(fill_col, end_col, t);
-                } else {
-                    float4 mid_col = unpack_rgba8(p.fill_color_mid);
-                    if (t < p.grad_stop) {
-                        fill_col = lerp(fill_col, mid_col, t / p.grad_stop);
+            // Stage 3 & 4: Fill, hatch, inset, & border (skipped entirely on outer drop-shadow halo pixels)
+            float4 surf_pm = 0;
+            [branch] if (outer_cov > 0.0) {
+                float4 fill_col = unpack_rgba8(p.fill_color);
+                [branch] if (p.grad_stop > 0.0) {
+                    float  t       = saturate((input.px_pos.y - box_min.y) / max(p.size_px.y, 1.0));
+                    float4 end_col = unpack_rgba8(p.fill_color_end);
+                    [branch] if (p.grad_stop >= 1.0) {
+                        fill_col = lerp(fill_col, end_col, t);
                     } else {
-                        fill_col = lerp(mid_col, end_col, (t - p.grad_stop) / (1.0 - p.grad_stop));
+                        float4 mid_col = unpack_rgba8(p.fill_color_mid);
+                        if (t < p.grad_stop) {
+                            fill_col = lerp(fill_col, mid_col, t / p.grad_stop);
+                        } else {
+                            fill_col = lerp(mid_col, end_col, (t - p.grad_stop) / (1.0 - p.grad_stop));
+                        }
                     }
                 }
-            }
 
-            float4 fill_pm = float4(fill_col.rgb * fill_col.a, fill_col.a);
+                float4 fill_pm = float4(fill_col.rgb * fill_col.a, fill_col.a);
 
-            [branch] if ((p.kind_flags & PRIM_FLAG_HATCH) != 0) {
-                // 45-degree diagonal stripes every 8 px (3 px stripe width, 1 px AA)
-                float diag   = input.px_pos.x + input.px_pos.y;
-                float cell   = frac(diag / 8.0) * 8.0;
-                float stripe = smoothstep(2.5, 3.5, cell) * (1.0 - smoothstep(5.5, 6.5, cell));
-                // Darken or tint stripe over fill_pm (uses border_color or a subtle dark band)
-                float4 hatch_pm = float4(0.0, 0.0, 0.0, 0.28 * stripe);
+                [branch] if ((p.kind_flags & PRIM_FLAG_HATCH) != 0) {
+                    // 45-degree diagonal stripes every 8 px (3 px stripe width, 1 px AA)
+                    float diag      = input.px_pos.x + input.px_pos.y;
+                    float cell      = frac(diag / 8.0) * 8.0;
+                    float stripe    = smoothstep(2.5, 3.5, cell) * (1.0 - smoothstep(5.5, 6.5, cell));
+                    float4 hatch_pm = float4(0.0, 0.0, 0.0, 0.28 * stripe);
 
-                fill_pm = hatch_pm + fill_pm * (1.0 - hatch_pm.a);
-            }
-
-            [branch] if (p.inset_px > 0.0) {
-                float top_y   = box_min.y + p.borders_px.x;
-                float inset_t = (input.px_pos.y >= top_y) ? saturate(1.0 - (input.px_pos.y - top_y) / p.inset_px) : 0.0;
-                float4 in_col = unpack_rgba8(p.inset_color);
-                float  in_a   = in_col.a * inset_t;
-                float4 in_pm  = float4(in_col.rgb * in_a, in_a);
-
-                fill_pm = in_pm + fill_pm * (1.0 - in_pm.a);
-            }
-
-            // Stage 4: Optional per-edge inner border, masked by outer_cov
-            float4 surf_pm = fill_pm;
-            [branch] if (any(p.borders_px > 0.0)) {
-                float d_inner;
-                [branch] if (p.borders_px.x == p.borders_px.y && p.borders_px.x == p.borders_px.z && p.borders_px.x == p.borders_px.w) {
-                    // Fast path: uniform border is concentric with the outer SDF
-                    d_inner = d_outer + p.borders_px.x;
-                } else {
-                    // Asymmetric borders: shift & shrink inner box (push 0-width sides out by -2 px)
-                    float4 inset = float4(
-                        p.borders_px.x > 0.0 ? p.borders_px.x : -2.0,
-                        p.borders_px.y > 0.0 ? p.borders_px.y : -2.0,
-                        p.borders_px.z > 0.0 ? p.borders_px.z : -2.0,
-                        p.borders_px.w > 0.0 ? p.borders_px.w : -2.0
-                    );
-                    float2 inner_min  = box_min + float2(inset.w, inset.x);
-                    float2 inner_max  = box_max - float2(inset.y, inset.z);
-                    float2 inner_half = max((inner_max - inner_min) * 0.5, 0.0);
-                    float2 inner_ctr  = (inner_min + inner_max) * 0.5;
-                    float4 inner_radii = max(p.radii_px - float4(
-                        max(p.borders_px.w, p.borders_px.x),
-                        max(p.borders_px.y, p.borders_px.x),
-                        max(p.borders_px.y, p.borders_px.z),
-                        max(p.borders_px.w, p.borders_px.z)
-                    ), 0.0);
-                    d_inner = sd_rounded_box_4(input.px_pos - inner_ctr, inner_half, inner_radii);
+                    fill_pm = hatch_pm + fill_pm * (1.0 - hatch_pm.a);
                 }
 
-                float  inner_cov  = smoothstep(0.5, -0.5, d_inner);
-                float4 border_col = unpack_rgba8(p.border_color);
-                float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
+                [branch] if (p.inset_px > 0.0) {
+                    float top_y   = box_min.y + p.borders_px.x;
+                    float inset_t = (input.px_pos.y >= top_y) ? saturate(1.0 - (input.px_pos.y - top_y) / p.inset_px) : 0.0;
+                    float4 in_col = unpack_rgba8(p.inset_color);
+                    float  in_a   = in_col.a * inset_t;
+                    float4 in_pm  = float4(in_col.rgb * in_a, in_a);
 
-                surf_pm = lerp(border_pm, fill_pm, inner_cov);
+                    fill_pm = in_pm + fill_pm * (1.0 - in_pm.a);
+                }
+
+                surf_pm = fill_pm;
+                [branch] if (any(p.borders_px > 0.0)) {
+                    float d_inner;
+                    [branch] if (p.borders_px.x == p.borders_px.y && p.borders_px.x == p.borders_px.z && p.borders_px.x == p.borders_px.w) {
+                        // Fast path: uniform border is concentric with the outer SDF
+                        d_inner = d_outer + p.borders_px.x;
+                    } else {
+                        // Asymmetric borders: shift & shrink inner box (push 0-width sides out by -2 px)
+                        float4 inset = float4(
+                            p.borders_px.x > 0.0 ? p.borders_px.x : -2.0,
+                            p.borders_px.y > 0.0 ? p.borders_px.y : -2.0,
+                            p.borders_px.z > 0.0 ? p.borders_px.z : -2.0,
+                            p.borders_px.w > 0.0 ? p.borders_px.w : -2.0
+                        );
+                        float2 inner_min  = box_min + float2(inset.w, inset.x);
+                        float2 inner_max  = box_max - float2(inset.y, inset.z);
+                        float2 inner_half = max((inner_max - inner_min) * 0.5, 0.0);
+                        float2 inner_ctr  = (inner_min + inner_max) * 0.5;
+                        float4 inner_radii = max(p.radii_px - float4(
+                            max(p.borders_px.w, p.borders_px.x),
+                            max(p.borders_px.y, p.borders_px.x),
+                            max(p.borders_px.y, p.borders_px.z),
+                            max(p.borders_px.w, p.borders_px.z)
+                        ), 0.0);
+                        d_inner = sd_rounded_box_4(input.px_pos - inner_ctr, inner_half, inner_radii);
+                    }
+
+                    float  inner_cov  = smoothstep(0.5, -0.5, d_inner);
+                    float4 border_col = unpack_rgba8(p.border_color);
+                    float4 border_pm  = float4(border_col.rgb * border_col.a, border_col.a);
+
+                    surf_pm = lerp(border_pm, fill_pm, inner_cov);
+                }
+
+                surf_pm *= outer_cov;
             }
 
-            surf_pm *= outer_cov;
-
-            // Stage 5: Optional drop shadow behind surface (premultiplied SrcOver)
-            [branch] if (p.shadow_blur_px > 0.0) {
+            // Stage 5: Optional drop shadow behind surface (skipped on opaque interior where surf_pm.a == 1)
+            [branch] if (p.shadow_blur_px > 0.0 && surf_pm.a < 0.999) {
                 float  d_sh       = sd_rounded_box_4(input.px_pos - (center + p.shadow_offset_px), half_size, p.radii_px);
                 float  shadow_cov = smoothstep(p.shadow_blur_px, -p.shadow_blur_px, d_sh);
                 float4 sh_col     = unpack_rgba8(p.shadow_color);
@@ -292,6 +286,13 @@ float4 ps_main(PS_Input input) : SV_Target {
         } break;
 
         case PRIM_KIND_CAPSULE: {
+            // Oriented capsule quads cannot be axis-aligned clipped in vs_main -> clip in PS.
+            [branch] if (p.clip_px.z > p.clip_px.x && p.clip_px.w > p.clip_px.y) {
+                if (input.px_pos.x < p.clip_px.x || input.px_pos.y < p.clip_px.y ||
+                    input.px_pos.x > p.clip_px.z || input.px_pos.y > p.clip_px.w) {
+                    discard;
+                }
+            }
             float  d   = sd_capsule(input.px_pos, p.pos_px, p.size_px, p.radii_px.x);
             float  cov = smoothstep(0.5, -0.5, d);
             float4 col = unpack_rgba8(p.fill_color);
@@ -300,12 +301,15 @@ float4 ps_main(PS_Input input) : SV_Target {
         } break;
 
         case PRIM_KIND_GLYPH: {
-            float2 local_t = (input.px_pos - p.pos_px) / max(p.size_px, 1e-4);
-            float2 uv      = lerp(p.uv_rect.xy, p.uv_rect.zw, local_t);
-            float  cov     = glyph_atlas.SampleLevel(glyph_sampler, uv, 0);
-            cov            = pow(abs(cov), text_gamma);
-            float4 col     = unpack_rgba8(p.fill_color);
-            float  a       = col.a * cov;
+            float cov = glyph_atlas.SampleLevel(glyph_sampler, input.uv, 0);
+            if (cov <= 0.0) {
+                discard;
+            }
+            [branch] if (text_gamma != 1.0) {
+                cov = pow(abs(cov), text_gamma);
+            }
+            float4 col = unpack_rgba8(p.fill_color);
+            float  a   = col.a * cov;
 
             out_color = float4(col.rgb * a, a);
         } break;

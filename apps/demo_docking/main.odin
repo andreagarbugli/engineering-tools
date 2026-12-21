@@ -74,7 +74,7 @@ draw_layout_block :: proc(kit: fw.UI_Kit, label: string, width: fw.UI_Size, heig
 	}
 	_ = fw.ui_push_box(
 		kit.ui,
-		fw.UI_Box{
+		{
 			id     = fw.ui_id_from_string(kit.ui, label),
 			flags  = {.Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children},
 			size   = {width, height},

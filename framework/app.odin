@@ -28,6 +28,8 @@ App_Flags :: bit_set[App_Flag; u8]
 App :: struct {
     os:                OS_State,
     rhi:               RHI_State,
+    prims:             Prim_Buffer,
+    text:              Text_State,
     input:             Input_State,
     ui:                UI_State,
     theme:             UI_Theme,
@@ -104,15 +106,18 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     }
 
     prim_cap := desc.prim_capacity if desc.prim_capacity > 0 else u32(PRIM_COUNT_INTERACTIVE_MAX)
-    prim_init(prim_cap)
-    defer if !ok do prim_shutdown()
+    prim_init(&app.prims, prim_cap, allocator)
+    defer if !ok do prim_shutdown(&app.prims)
 
     if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap) do return false
     defer if !ok do rhi_shutdown(&app.rhi)
 
     os_window_get(&app.os, app.window).needs_resize = false
 
-    text_init(&app.rhi)
+    text_init(&app.text, &app.rhi, {}, allocator)
+    app.ui.prims   = &app.prims
+    app.ui.text    = &app.text
+    app.ui.metrics = app.theme.metrics
 
     app.os.on_live_resize      = app_on_os_live_resize
     app.os.on_live_resize_data = app
@@ -125,9 +130,9 @@ app_shutdown :: proc(app: ^App) {
     assert(app != nil)
     app.os.on_live_resize      = nil
     app.os.on_live_resize_data = nil
-    text_shutdown()
+    text_shutdown(&app.text)
     rhi_shutdown(&app.rhi)
-    prim_shutdown()
+    prim_shutdown(&app.prims)
     os_shutdown(&app.os)
     ui_shutdown(&app.ui)
 }
@@ -197,8 +202,9 @@ app_begin_frame :: proc(app: ^App) -> bool {
     app.last_frame_tick  = now
     app.frame_start_tick = now
 
-    text_begin_frame()
-    prim_reset()
+    text_begin_frame(&app.text)
+    prim_reset(&app.prims)
+    app.ui.metrics = app.theme.metrics
 
     effective_scale := win.dpi_scale * app.ui_zoom
     ui_begin_frame(
@@ -219,7 +225,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
 
     rhi_set_clear_color(&app.rhi, app.theme.ground_f32)
     rhi_set_text_gamma(&app.rhi, app.theme.text_gamma)
-    rhi_submit_frame(&app.rhi, prim_slice(), win.client_width_px, win.client_height_px)
+    rhi_submit_frame(&app.rhi, prim_slice(&app.prims), win.client_width_px, win.client_height_px)
 
     app.cpu_last_duration = time.tick_diff(app.frame_start_tick, time.tick_now())
     rhi_present(&app.rhi, sync_interval)

@@ -172,12 +172,14 @@ kit_table_pop :: proc(
 	entered: bool,
 ) {
 	if !entered do return
-	if state.range.bot_spacer_px > 0 {
+	x_scroll_pad_px := ui_metric_table_x_scroll_pad_px(kit.theme.metrics, kit.ui.scrollbar_mode)
+	bottom_pad_px   := state.range.bot_spacer_px + x_scroll_pad_px
+	if bottom_pad_px > 0 {
 		_ = ui_push_box(
 			kit.ui,
-			UI_Box{
+			{
 				id   = ui_id_from_string(kit.ui, "__tbl_bot"),
-				size = {size_px(1), size_px(state.range.bot_spacer_px)},
+				size = {size_px(1), size_px(bottom_pad_px)},
 			},
 		)
 	}
@@ -276,9 +278,8 @@ kit_table :: proc(
 
 			for col_idx in 0 ..< state.column_count {
 				column     := &state.columns[col_idx]
-				hdr_id_str := fmt.tprintf("__hdr_%d", col_idx)
 				hdr_flags  := UI_Box_Flags{.Draw_Text, .Clip_Children} | ({.Clickable} if column.sortable else {})
-				hdr_id     := ui_id_from_string(ui, hdr_id_str)
+				hdr_id     := ui_id_from_int(ui, "__hdr", col_idx)
 				hdr_signal := ui_interact(ui, hdr_id, hdr_flags) if column.sortable else {}
 
 				if column.sortable && hdr_signal.clicked {
@@ -318,7 +319,7 @@ kit_table :: proc(
 
 				_ = ui_push_box(
 					ui,
-					UI_Box{
+					{
 						id     = hdr_id,
 						flags  = hdr_flags | {.Draw_Border},
 						size   = {size_px(column.width_px), size_px(header_h_px)},
@@ -338,7 +339,7 @@ kit_table :: proc(
 							width_px  = grab_width_px,
 							height_px = hdr_rect.height_px,
 						}
-						resize_id     := ui_id_from_string(ui, fmt.tprintf("__col_res_%d", col_idx))
+						resize_id     := ui_id_from_int(ui, "__col_res", col_idx)
 						resize_signal := ui_interact(ui, resize_id, {.Clickable, .Draggable})
 						if resize_signal.hovered || state.resizing_column == col_idx {
 							ui.desired_cursor = .Resize_EW
@@ -350,7 +351,7 @@ kit_table :: proc(
 						}
 						_ = ui_push_box(
 							ui,
-							UI_Box{id = resize_id, flags = {.Floating}, floating_rect = grab_rect},
+							{id = resize_id, flags = {.Floating}, floating_rect = grab_rect},
 						)
 					}
 				}
@@ -375,7 +376,7 @@ kit_table :: proc(
 	if state.range.top_spacer_px > 0 {
 		_ = ui_push_box(
 			ui,
-			UI_Box{
+			{
 				id   = ui_id_from_string(ui, "__tbl_top"),
 				size = {size_px(kit_table_total_width_px(state)), size_px(state.range.top_spacer_px)},
 			},
@@ -405,8 +406,7 @@ kit_table_row :: proc(
 	loc := #caller_location,
 ) -> bool {
 	theme  := kit.theme
-	id_str := fmt.tprintf("__r_%d", row_idx)
-	row_id := ui_id_from_string(kit.ui, id_str, loc)
+	row_id := ui_id_from_int(kit.ui, "__r", row_idx)
 	signal := ui_interact(kit.ui, row_id, {.Clickable})
 	if signal.clicked {
 		state.clicked_row = row_idx
@@ -434,7 +434,7 @@ kit_table_row :: proc(
 		kit.ui,
 		.Row,
 		{
-			id          = id_str,
+			id_override = row_id,
 			width       = size_px(state.row_width_px),
 			height      = size_px(state.active_row_h_px),
 			cross_align = .Center,
@@ -472,8 +472,8 @@ kit_table_cell :: proc(
 	}
 	_ = ui_push_box(
 		kit.ui,
-		UI_Box{
-			id     = ui_id_from_string(kit.ui, fmt.tprintf("__c_%d", col_idx), loc),
+		{
+			id     = ui_id_from_int(kit.ui, "__c", col_idx),
 			flags  = cell_flags,
 			size   = {size_px(column.width_px), size_px(state.active_row_h_px)},
 			pad_px = {8, 0},

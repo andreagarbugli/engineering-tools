@@ -320,19 +320,8 @@ ui_utf8_word_bounds_at :: proc(text: string, byte_pos: int) -> (start, end: int)
 }
 
 @(private)
-ui_text_byte_for_x :: proc(font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
-	if len(text) == 0 || target_x_px <= 0 do return 0
-	prev_x: f32 = 0
-	byte_pos := 0
-	for byte_pos < len(text) {
-		next_pos := ui_utf8_next_boundary(text, byte_pos)
-		next_x   := text_measure(font_px, text[:next_pos], font_id).x
-		mid_x    := (prev_x + next_x) * 0.5
-		if target_x_px < mid_x do return byte_pos
-		prev_x   = next_x
-		byte_pos = next_pos
-	}
-	return len(text)
+ui_text_byte_for_x :: proc(ui: ^UI_State, font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
+	return text_byte_for_x(ui.text, font_px, text, target_x_px, font_id)
 }
 
 ui_text_edit_string :: proc(edit: ^UI_Text_Edit_State) -> string {
@@ -385,7 +374,7 @@ ui_text_edit_step :: proc(
 	// Mouse press / double-click word / triple-click all / drag selection
 	if sig.pressed && sig.rect.width_px > 0 {
 		rel_x := ui.input.mouse_pos_px.x - text_x0_px + edit.scroll_x_px
-		pos   := ui_text_byte_for_x(font_px, ui_text_edit_string(edit), rel_x, font_id)
+		pos   := ui_text_byte_for_x(ui, font_px, ui_text_edit_string(edit), rel_x, font_id)
 		if ui.input.click_count >= 3 {
 			edit.mark   = 0
 			edit.cursor = edit.len
@@ -400,7 +389,7 @@ ui_text_edit_step :: proc(
 		ui.needs_redraw = true
 	} else if sig.dragging && sig.rect.width_px > 0 && ui.input.click_count <= 1 {
 		rel_x := ui.input.mouse_pos_px.x - text_x0_px + edit.scroll_x_px
-		edit.cursor = ui_text_byte_for_x(font_px, ui_text_edit_string(edit), rel_x, font_id)
+		edit.cursor = ui_text_byte_for_x(ui, font_px, ui_text_edit_string(edit), rel_x, font_id)
 	}
 
 	// Semantic editing actions (decoupled from raw keybindings via ui_consume_edit_action)
@@ -541,7 +530,7 @@ ui_text_edit_step :: proc(
 
 	// Keep caret scrolled inside the visible padded box width
 	inner_w_px := max(sig.rect.width_px - pad_x_px * 2 * scale, 1.0)
-	caret_x_px := text_measure(font_px, string(edit.buf[:edit.cursor]), font_id).x
+	caret_x_px := ui_measure_text(ui, font_px, string(edit.buf[:edit.cursor]), font_id).x
 	if caret_x_px - edit.scroll_x_px > inner_w_px - 2 * scale {
 		edit.scroll_x_px = caret_x_px - (inner_w_px - 2 * scale)
 	} else if caret_x_px - edit.scroll_x_px < 0 {

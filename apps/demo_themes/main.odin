@@ -176,7 +176,7 @@ draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: fw.Color_Rgba8_Packed)
 	if fw.kit_row(kit, {id = label, gap_px = 6, cross_align = .Center}) {
 		_ = fw.ui_push_box(
 			kit.ui,
-			fw.UI_Box{
+			{
 				id    = fw.ui_id_from_string(kit.ui, "__sw"),
 				flags = {.Draw_Background, .Draw_Border},
 				size  = {fw.size_px(18), fw.size_px(18)},
@@ -219,7 +219,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 		// Preset selector strip
 		if fw.kit_card(kit, {id = "presets", width = fw.size_grow(), pad_px = {12, 10}, gap_px = 10}) {
 			fw.kit_heading(kit, "Theme Presets", 13.0)
-			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center}) {
+			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 				for preset in Theme_Preset {
 					is_selected := state.preset == preset
 					variant: fw.Kit_Button_Variant = .Primary if is_selected else .Default
@@ -228,12 +228,16 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 					}
 				}
 			}
-			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_px = 14, cross_align = .Center}) {
+			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_px = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_switch(kit, "Flat Surface Mode", &state.flat_mode)
-				fw.kit_label(kit, "Radius", .Dim)
-				_ = fw.kit_slider(kit, "rad_slider", &state.radius_px, f32(0.0), f32(12.0), "%.0fpx", fw.size_grow())
-				fw.kit_label(kit, "Shadow", .Dim)
-				_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_px, f32(0.0), f32(16.0), "%.0fpx", fw.size_grow())
+				if fw.kit_row(kit, {id = "rad_grp", gap_px = 8, cross_align = .Center}) {
+					fw.kit_label(kit, "Radius", .Dim)
+					_ = fw.kit_slider(kit, "rad_slider", &state.radius_px, f32(0.0), f32(12.0), "%.0fpx", fw.size_px(150))
+				}
+				if fw.kit_row(kit, {id = "shd_grp", gap_px = 8, cross_align = .Center}) {
+					fw.kit_label(kit, "Shadow", .Dim)
+					_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_px, f32(0.0), f32(16.0), "%.0fpx", fw.size_px(150))
+				}
 			}
 		}
 
@@ -241,7 +245,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 		if fw.kit_row(kit, {id = "preview_split", width = fw.size_grow(), gap_px = 14}) {
 			if fw.kit_card(kit, {id = "controls_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 				fw.kit_heading(kit, "Live Controls Preview", 13.0)
-				if fw.kit_row(kit, {id = "btn_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "btn_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 					if fw.kit_button_f(kit, "Primary (%d)", state.click_count, desc = {variant = .Primary}).clicked {
 						state.click_count += 1
 					}

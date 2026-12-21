@@ -24,6 +24,14 @@ UI_PARENT_STACK_CAPACITY         :: 32
 UI_OVERLAY_CAPACITY              :: 16
 UI_LAYER_COUNT                   :: 3    // 0 = normal UI, 1 = overlays/popups/modals, 2 = tooltips
 UI_WHEEL_SCROLL_STEP_PX          :: f32(36.0)
+UI_SCROLLBAR_GUTTER_PX           :: f32(10.0)
+UI_DRAG_THRESHOLD_PX             :: f32(6.0)
+
+UI_Scrollbar_Mode :: enum u8 {
+    Overlay_Auto_Hide, // Default: macOS/VS Code floating pill that fades smoothly when idle
+    Overlay,           // Always-visible floating pill
+    Gutter,            // Reserved 10 px track gutter (never overlaps scrolled content)
+}
 
 // Opt-in runtime layout/ID diagnostic flags (zero cost when empty; headless-testable counters).
 UI_Debug_Flag :: enum u8 {
@@ -99,6 +107,7 @@ UI_Box_Flag :: enum u32 {
     Scroll_X,        // Offsets horizontal children by scroll_offset_px.x and tracks content width
     Scroll_Y,        // Offsets vertical children by scroll_offset_px.y and tracks content height
     Hide_Scrollbars, // Suppresses automatic scrollbar thumbs on scrollable kit containers
+    Wrap_Children,   // CSS flex-wrap: wraps .Row children onto multiple lines when narrow
     Floating,        // Positioned directly at floating_rect (skips parent flow)
 }
 UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
@@ -153,6 +162,7 @@ UI_Box_Style :: struct {
 // POD descriptor for scoped UI containers (zero-value = valid defaults: .Row, .Fit, .Start).
 UI_Box_Desc :: struct {
     id:            string,
+    id_override:   UI_Id,        // Optional pre-hashed ID (e.g. ui_id_from_int -> skips string hash)
     axis:          UI_Axis,      // Default .Row (overridden by ui_row / ui_col / ui_floating_col)
     width:         UI_Size,      // Default { .Fit, 0 }
     height:        UI_Size,      // Default { .Fit, 0 }
@@ -165,6 +175,26 @@ UI_Box_Desc :: struct {
     style:         UI_Box_Style,
 }
 
+// POD input passed to `ui_push_box`; split internally into hot `UI_Box` + cold `UI_Box_Draw`.
+UI_Box_Spec :: struct {
+    id:               UI_Id,
+    flags:            UI_Box_Flags,
+    axis:             UI_Axis,
+    cross_align:      UI_Align,
+    layer:            u8,
+    size:             [2]UI_Size,
+    min_size_px:      [2]f32,
+    pad_px:           [2]f32,
+    gap_px:           f32,
+    scroll_offset_px: [2]f32,
+    floating_rect:    UI_Rect,
+    style:            UI_Box_Style,
+    text:             string,
+    custom_draw:      UI_Box_Custom_Draw_Proc,
+    custom_draw_data: rawptr,
+}
+
+// Hot layout node (128 bytes = 2 cache lines, zero padding): Passes 2/4/5 stay inside `ui.boxes[]`.
 UI_Box :: struct {
     id:               UI_Id,
     flags:            UI_Box_Flags,
@@ -174,57 +204,65 @@ UI_Box :: struct {
     next_sibling:     i32,
     child_count:      u32,
 
+    size:             [2]UI_Size,
+    min_size_px:      [2]f32,           // Logical px
+    pad_px:           [2]f32,           // Logical { horiz, vert }
+
+    // Solved physical-pixel geometry (filled by 5-pass ui_layout_solve; floating_rect starts in `rect`)
+    computed_size_px: [2]f32,
+    rect:             UI_Rect,
+    clip_px:          [4]f32,
+    scroll_offset_px: [2]f32,           // Physical { x, y } scroll offset (.Scroll_X / .Scroll_Y)
+    text_size_px:     [2]f32,
+    gap_px:           f32,              // Logical gap between children
     axis:             UI_Axis,
     cross_align:      UI_Align,
-    layer:            u8,             // Z-order draw layer (0 = normal, 1 = overlay/modal, 2 = tooltip)
-    debug_hits:       UI_Debug_Flags, // Diagnostic flags tripped this frame (fits in struct padding)
-    size:             [2]UI_Size,
-    min_size_px:      [2]f32, // Logical px
-    pad_px:           [2]f32, // Logical { horiz, vert }
-    gap_px:           f32,     // Logical gap between children
-    scroll_offset_px: [2]f32,  // Physical { x, y } scroll offset (.Scroll_X / .Scroll_Y)
-    floating_rect:    UI_Rect, // Physical px (used when .Floating in flags)
+    layer:            u8,               // Z-order draw layer (0 = normal, 1 = overlay/modal, 2 = tooltip)
+    text_overflow:    UI_Text_Overflow, // Mirrored from style so Pass 1/2/4 never touch cold `box_draws`
+}
+#assert(size_of(UI_Box) == 128)
 
+// Cold per-box visual/text/custom-draw payload (parallel `ui.box_draws[idx]`, touched in Pass 1/3 & draw).
+UI_Box_Draw :: struct {
     style:            UI_Box_Style,
     text:             string,
     custom_draw:      UI_Box_Custom_Draw_Proc,
     custom_draw_data: rawptr,
-
-    // Solved physical-pixel geometry (filled by 5-pass ui_layout_solve)
-    text_size_px:     [2]f32,
     first_line:       i32,
-    line_count:       u16,
     line_height_px:   f32,
-    computed_size_px: [2]f32,
-    rect:             UI_Rect,
-    clip_px:          [4]f32,
+    line_count:       u16,
+    debug_hits:       UI_Debug_Flags, // Diagnostic flags tripped this frame
 }
 
-// Byte slice [start:end] into a UI_Box's `text` string (zero-alloc wrapped line span).
+// Byte slice [start:end] into a UI_Box_Draw's `text` string (zero-alloc wrapped line span).
 UI_Text_Line :: struct {
     start: u32,
     end:   u32,
 }
 
 UI_Rect_Cache_Entry :: struct {
-    id:       UI_Id,
+    id:       UI_Id,   // UI_ID_NIL (0) = empty slot
     rect:     UI_Rect, // Full solved layout rect (for anchoring & auto-scroll)
     hit_rect: UI_Rect, // Clipped to ancestor clip_px (for pointer hit testing)
-    occupied: bool,
 }
+#assert(size_of(UI_Rect_Cache_Entry) == 40)
 
 UI_Scroll_Entry :: struct {
-    id:         UI_Id,
-    offset_px:  [2]f32,
-    content_px: [2]f32,
-    view_px:    [2]f32,
-    occupied:   bool,
+    id:          UI_Id,  // UI_ID_NIL (0) = empty slot
+    offset_px:   [2]f32,
+    content_px:  [2]f32,
+    view_px:     [2]f32,
+    thumb_alpha: f32,
 }
+#assert(size_of(UI_Scroll_Entry) == 40)
 
 UI_State :: struct {
     platform_io:          UI_Platform_IO,
     edit_action_mapper:   UI_Edit_Action_Mapper_Proc, // nil -> ui_default_edit_action_mapper
     edit_action_data:     rawptr,
+    prims:                ^Prim_Buffer,               // Non-owning pointer wired by App or headless test
+    text:                 ^Text_State,                // Non-owning pointer wired by App or headless test
+    metrics:              UI_Metrics,                 // Synced from UI_Theme.metrics each frame
     window:               OS_Window_Handle,
     input:                ^Input_State,
     events:               ^OS_Event_Queue,
@@ -234,6 +272,8 @@ UI_State :: struct {
     animating:            bool,
     needs_redraw:         bool,
     desired_cursor:       OS_Cursor,
+    scrollbar_mode:       UI_Scrollbar_Mode,
+    max_layer_used:       u8,                         // Fast-path draw bound (0 -> single pass over boxes)
 
     // Opt-in visual + headless diagnostic state (zero overhead when debug_flags == {})
     debug_flags:              UI_Debug_Flags,
@@ -274,6 +314,7 @@ UI_State :: struct {
     // Startup-allocated fixed buffers (0 steady-state heap allocs, keeps UI_State small & stack-safe)
     allocator:            mem.Allocator,
     boxes:                []UI_Box,
+    box_draws:            []UI_Box_Draw,
     box_count:            int,
     parent_stack:         [UI_PARENT_STACK_CAPACITY]i32,
     parent_depth:         int,
@@ -303,6 +344,7 @@ ui_init :: proc(ui: ^UI_State, desc: UI_Desc = {}, allocator := context.allocato
     assert(scroll_cap > 0 && (scroll_cap & (scroll_cap - 1)) == 0, "UI scroll_capacity must be a power of 2")
 
     ui.boxes         = make([]UI_Box, box_cap, allocator)
+    ui.box_draws     = make([]UI_Box_Draw, box_cap, allocator)
     ui.rect_cache    = make([]UI_Rect_Cache_Entry, cache_cap, allocator)
     ui.scroll_cache  = make([]UI_Scroll_Entry, scroll_cap, allocator)
     ui.wrapped_lines = make([]UI_Text_Line, line_cap, allocator)
@@ -311,10 +353,60 @@ ui_init :: proc(ui: ^UI_State, desc: UI_Desc = {}, allocator := context.allocato
 ui_shutdown :: proc(ui: ^UI_State) {
     assert(ui != nil)
     delete(ui.boxes, ui.allocator)
+    delete(ui.box_draws, ui.allocator)
     delete(ui.rect_cache, ui.allocator)
     delete(ui.scroll_cache, ui.allocator)
     delete(ui.wrapped_lines, ui.allocator)
     ui^ = {}
+}
+
+// =================================================================================================
+// Hybrid-A Facade Helpers (Zero Globals; Forward Through UI_State's Wired Prim_Buffer & Text_State)
+// =================================================================================================
+
+ui_push_primitive :: proc(ui: ^UI_State, primitive: Primitive_Instance) {
+    if ui != nil && ui.prims != nil {
+        prim_push(ui.prims, primitive)
+    }
+}
+
+@(require_results)
+ui_measure_text :: proc(
+    ui:           ^UI_State,
+    font_size_px: f32,
+    text:         string,
+    font_id:      Font_Id = .Sans_400,
+) -> [2]f32 {
+    if ui == nil || ui.text == nil do return { 0, font_size_px }
+    return text_measure(ui.text, font_size_px, text, font_id)
+}
+
+ui_draw_text :: proc(
+    ui:           ^UI_State,
+    pos_px:       [2]f32,
+    font_size_px: f32,
+    color:        Color_Rgba8_Packed,
+    text:         string,
+    clip_px:      [4]f32  = {},
+    font_id:      Font_Id = .Sans_400,
+) -> (advance_x_px: f32) {
+    if ui == nil || ui.text == nil || ui.prims == nil do return 0
+    return text_draw(ui.text, ui.prims, pos_px, font_size_px, color, text, clip_px, font_id)
+}
+
+ui_draw_text_ellipsis :: proc(
+    ui:             ^UI_State,
+    pos_px:         [2]f32,
+    avail_width_px: f32,
+    font_size_px:   f32,
+    color:          Color_Rgba8_Packed,
+    text:           string,
+    clip_px:        [4]f32  = {},
+    font_id:        Font_Id = .Sans_400,
+    middle:         bool    = false,
+) {
+    if ui == nil || ui.text == nil || ui.prims == nil do return
+    text_draw_ellipsis(ui.text, ui.prims, pos_px, avail_width_px, font_size_px, color, text, clip_px, font_id, middle)
 }
 
 // =================================================================================================
@@ -369,6 +461,22 @@ ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) 
     return UI_Id(combined != 0 ? combined : 1)
 }
 
+// Zero-alloc integer-indexed ID hash (eliminates fmt.tprintf in virtualized tables, trees, & tabs).
+@(require_results)
+ui_id_from_int :: proc(ui: ^UI_State, tag: string, index: int) -> UI_Id {
+    parent_seed: u64 = UI_HASH_SEED
+    if ui.parent_depth > 0 {
+        parent_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
+        if parent_id != UI_ID_NIL {
+            parent_seed = u64(parent_id)
+        }
+    }
+    combined := ui_hash_combine(parent_seed, tag)
+    idx_u64  := u64(index)
+    combined  = hash.fnv64a(mem.any_to_bytes(idx_u64), combined)
+    return UI_Id(combined != 0 ? combined : 1)
+}
+
 @(require_results)
 ui_display_label :: proc(text: string) -> string {
     if idx := strings.index(text, "##"); idx >= 0 {
@@ -417,8 +525,8 @@ ui_cache_get_entry :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, hit_rect
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
-        if !entry.occupied do return {}, {}, false
-        if entry.id == id  do return entry.rect, entry.hit_rect, true
+        if entry.id == UI_ID_NIL do return {}, {}, false
+        if entry.id == id        do return entry.rect, entry.hit_rect, true
         slot = (slot + 1) & mask
     }
     return {}, {}, false
@@ -426,8 +534,8 @@ ui_cache_get_entry :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, hit_rect
 
 @(private = "file")
 ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
-    r, _, found := ui_cache_get_entry(ui, id)
-    return r, found
+    cached_rect, _, found := ui_cache_get_entry(ui, id)
+    return cached_rect, found
 }
 
 @(private = "file")
@@ -439,12 +547,12 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, hit_rect: UI_Rect)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
-        if !entry.occupied {
-            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, occupied = true }
+        if entry.id == UI_ID_NIL {
+            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect }
             return false
         }
         if entry.id == id {
-            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, occupied = true }
+            entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect }
             return true
         }
         slot = (slot + 1) & mask
@@ -465,39 +573,47 @@ ui_last_hit_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
 
 @(private = "file")
 ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
+    assert(id != UI_ID_NIL)
     cap  := len(ui.scroll_cache)
     assert(cap > 0, "ui_init must be called before ui_begin_frame")
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
-        e := &ui.scroll_cache[slot]
-        if !e.occupied {
-            e^ = UI_Scroll_Entry{ id = id, occupied = true }
-            return e
+        entry := &ui.scroll_cache[slot]
+        if entry.id == UI_ID_NIL {
+            entry^ = UI_Scroll_Entry{ id = id }
+            return entry
         }
-        if e.id == id do return e
+        if entry.id == id do return entry
         slot = (slot + 1) & mask
     }
     // Reset on overflow (never panics on long-running sessions with dynamic scroll IDs).
     mem.zero_slice(ui.scroll_cache)
-    e := &ui.scroll_cache[ui_cache_slot_hash(id) & mask]
-    e^ = UI_Scroll_Entry{ id = id, occupied = true }
-    return e
+    entry := &ui.scroll_cache[ui_cache_slot_hash(id) & mask]
+    entry^ = UI_Scroll_Entry{ id = id }
+    return entry
+}
+
+@(private)
+ui_scroll_entry_ptr :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
+    cap := len(ui.scroll_cache)
+    if cap == 0 || id == UI_ID_NIL do return nil
+    mask := u64(cap - 1)
+    slot := ui_cache_slot_hash(id) & mask
+    for _ in 0 ..< cap {
+        entry := &ui.scroll_cache[slot]
+        if entry.id == UI_ID_NIL do return nil
+        if entry.id == id        do return entry
+        slot = (slot + 1) & mask
+    }
+    return nil
 }
 
 @(require_results)
 ui_scroll_info :: proc(ui: ^UI_State, id: UI_Id) -> (offset_px, content_px, view_px: [2]f32, ok: bool) {
-    cap := len(ui.scroll_cache)
-    if cap == 0 do return {}, {}, {}, false
-    mask := u64(cap - 1)
-    slot := ui_cache_slot_hash(id) & mask
-    for _ in 0 ..< cap {
-        e := &ui.scroll_cache[slot]
-        if !e.occupied do return {}, {}, {}, false
-        if e.id == id  do return e.offset_px, e.content_px, e.view_px, true
-        slot = (slot + 1) & mask
-    }
-    return {}, {}, {}, false
+    entry := ui_scroll_entry_ptr(ui, id)
+    if entry == nil do return {}, {}, {}, false
+    return entry.offset_px, entry.content_px, entry.view_px, true
 }
 
 // Frame-rate-independent exponential ease (`1 - exp(-speed * dt_s)`).
@@ -578,10 +694,12 @@ ui_begin_frame :: proc(
 
     // Seed reserved nil sentinel at index 0 (diagnostic magenta if ever drawn accidentally)
     // and viewport root container at index 1 (`UI_BOX_ROOT`).
+    ui.max_layer_used  = 0
     ui.box_count       = 2
     ui.parent_depth    = 1
     ui.parent_stack[0] = UI_BOX_ROOT
-    ui.boxes[UI_BOX_NIL] = UI_Box{
+    ui.boxes[UI_BOX_NIL]     = {}
+    ui.box_draws[UI_BOX_NIL] = UI_Box_Draw{
         style = UI_Box_Style{
             fill_color = rgba8(255, 0, 255, 255),
         },
@@ -597,6 +715,7 @@ ui_begin_frame :: proc(
         rect             = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
         clip_px          = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
     }
+    ui.box_draws[UI_BOX_ROOT] = {}
 }
 
 ui_request_redraw :: proc(ui: ^UI_State) {
@@ -650,7 +769,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
 // Generic Box Builders, Scoped Containers (`if ui_row(ui, { ... }) { ... }`), & Interaction
 // =================================================================================================
 
-ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
+ui_push_box :: proc(ui: ^UI_State, spec: UI_Box_Spec) -> i32 {
     assert(ui.box_count < len(ui.boxes), "UI box capacity exceeded")
     assert(ui.parent_depth > 0)
 
@@ -658,20 +777,45 @@ ui_push_box :: proc(ui: ^UI_State, box: UI_Box) -> i32 {
     parent_idx := ui.parent_stack[ui.parent_depth - 1]
     parent     := &ui.boxes[parent_idx]
 
-    b := box
-    if len(b.text) > 0 && .Draw_Text in b.flags {
+    box_text := spec.text
+    if len(box_text) > 0 && .Draw_Text in spec.flags {
         // Snapshot text into per-frame temp arena so stack-local caller buffers never dangle.
-        b.text = strings.clone(b.text, context.temp_allocator)
+        box_text = strings.clone(box_text, context.temp_allocator)
     }
-    b.parent       = parent_idx
-    if b.layer == 0 && ui.overlay_depth > 0 {
-        b.layer = u8(min(ui.overlay_depth, UI_LAYER_COUNT - 1))
+
+    layer := spec.layer
+    if layer == 0 && ui.overlay_depth > 0 {
+        layer = u8(min(ui.overlay_depth, UI_LAYER_COUNT - 1))
     }
-    b.first_child  = UI_BOX_NIL
-    b.last_child   = UI_BOX_NIL
-    b.next_sibling = UI_BOX_NIL
-    ui.boxes[idx]  = b
-    ui.box_count  += 1
+    if layer > ui.max_layer_used {
+        ui.max_layer_used = layer
+    }
+
+    ui.boxes[idx] = UI_Box{
+        id               = spec.id,
+        flags            = spec.flags,
+        parent           = parent_idx,
+        first_child      = UI_BOX_NIL,
+        last_child       = UI_BOX_NIL,
+        next_sibling     = UI_BOX_NIL,
+        size             = spec.size,
+        min_size_px      = spec.min_size_px,
+        pad_px           = spec.pad_px,
+        rect             = spec.floating_rect if (.Floating in spec.flags) else {},
+        scroll_offset_px = spec.scroll_offset_px,
+        gap_px           = spec.gap_px,
+        axis             = spec.axis,
+        cross_align      = spec.cross_align,
+        layer            = layer,
+        text_overflow    = spec.style.text_overflow,
+    }
+    ui.box_draws[idx] = UI_Box_Draw{
+        style            = spec.style,
+        text             = box_text,
+        custom_draw      = spec.custom_draw,
+        custom_draw_data = spec.custom_draw_data,
+    }
+    ui.box_count += 1
 
     if parent.first_child == UI_BOX_NIL {
         parent.first_child = idx
@@ -699,7 +843,7 @@ ui_pop_parent :: proc(ui: ^UI_State) {
 
 @(private)
 ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc := #caller_location) -> bool {
-    id           := ui_id_from_string(ui, desc.id, loc)
+    id           := desc.id_override if desc.id_override != UI_ID_NIL else ui_id_from_string(ui, desc.id, loc)
     flags        := desc.flags | ui_draw_flags_from_style(desc.style)
     has_scroll_x := .Scroll_X in flags
     has_scroll_y := .Scroll_Y in flags
@@ -712,11 +856,12 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc :
 
         if _, hit_rect, ok := ui_cache_get_entry(ui, id); ok && ui_pointer_allowed(ui) {
             if ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px) {
+                wheel_step_px := ui_metric_wheel_step_px(ui.metrics) * ui.dpi_scale
                 if ui.input.wheel_delta.x != 0 && has_scroll_x {
-                    entry.offset_px.x += ui.input.wheel_delta.x * UI_WHEEL_SCROLL_STEP_PX * ui.dpi_scale
+                    entry.offset_px.x += ui.input.wheel_delta.x * wheel_step_px
                 }
                 if ui.input.wheel_delta.y != 0 {
-                    step_y := ui.input.wheel_delta.y * UI_WHEEL_SCROLL_STEP_PX * ui.dpi_scale
+                    step_y := ui.input.wheel_delta.y * wheel_step_px
                     if has_scroll_x && has_scroll_y {
                         if .Shift in ui.input.modifiers {
                             entry.offset_px.x -= step_y
@@ -735,12 +880,13 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc :
         entry.offset_px.x = clamp(entry.offset_px.x, 0, max(entry.content_px.x - entry.view_px.x, 0)) if has_scroll_x else 0
         entry.offset_px.y = clamp(entry.offset_px.y, 0, max(entry.content_px.y - entry.view_px.y, 0)) if has_scroll_y else 0
         if entry.offset_px != prev {
-            ui.needs_redraw = true
+            entry.thumb_alpha = 1.0
+            ui.needs_redraw   = true
         }
         scroll_offset = entry.offset_px
     }
 
-    box_idx := ui_push_box(ui, UI_Box{
+    box_idx := ui_push_box(ui, UI_Box_Spec{
         id               = id,
         flags            = flags,
         axis             = axis,
@@ -868,7 +1014,7 @@ ui_scroll_set_y :: proc(ui: ^UI_State, id: UI_Id, offset_y_px: f32) {
 
 
 ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
-    _ = ui_push_box(ui, UI_Box{
+    _ = ui_push_box(ui, UI_Box_Spec{
         id   = ui_id_from_string(ui, "", loc),
         size = { size_grow(weight), size_grow(weight) },
     })
@@ -983,126 +1129,45 @@ ui_capture_tab_next_frame :: proc(ui: ^UI_State) {
 // Non-Recursive 5-Pass Split X/Y Layout Solver (Clay-Style: Fit X -> Grow/Shrink X -> Wrap -> Y)
 // =================================================================================================
 
+// O(glyphs) word-wrap (.Wrap_Word) or char-wrap (.Wrap_Char) into ui.wrapped_lines (0 heap allocs).
 @(private = "file")
-ui_push_wrapped_line :: proc(ui: ^UI_State, start, end: int) -> bool {
-    if ui.wrapped_line_count >= len(ui.wrapped_lines) do return false
-    ui.wrapped_lines[ui.wrapped_line_count] = UI_Text_Line{ start = u32(start), end = u32(end) }
-    ui.wrapped_line_count += 1
-    return true
-}
-
-// Greedy word-wrap (.Wrap_Word) or character-wrap (.Wrap_Char) into ui.wrapped_lines (0 heap allocs).
-@(private = "file")
-ui_wrap_box_text :: proc(ui: ^UI_State, b: ^UI_Box, avail_w_px, font_px: f32) {
-    text := b.text
+ui_wrap_box_text :: proc(ui: ^UI_State, box: ^UI_Box, draw: ^UI_Box_Draw, avail_w_px, font_px: f32) {
+    text := draw.text
     if len(text) == 0 do return
 
-    font_id   := b.style.font_id
-    char_only := b.style.text_overflow == .Wrap_Char
-    b.first_line = i32(ui.wrapped_line_count)
-    lines_added: u16 = 0
+    font_id       := draw.style.font_id
+    char_only     := box.text_overflow == .Wrap_Char
+    draw.first_line = i32(ui.wrapped_line_count)
+    lines_added   := u16(0)
+    line_height_px := box.text_size_px.y
 
     pos := 0
-    for pos < len(text) {
-        if text[pos] == '\n' {
-            if !ui_push_wrapped_line(ui, pos, pos) do break
-            lines_added += 1
-            pos += 1
-            continue
+    for pos <= len(text) {
+        if ui.wrapped_line_count >= len(ui.wrapped_lines) do break
+
+        hard_end := pos
+        for hard_end < len(text) && text[hard_end] != '\n' {
+            hard_end += 1
         }
+        hard_line := text[pos:hard_end]
+        out_slice := ui.wrapped_lines[ui.wrapped_line_count:]
+        added, measured_h := text_wrap_hard_line(
+            ui.text, font_px, hard_line, avail_w_px, font_id, u32(pos), out_slice, char_only,
+        )
+        if measured_h > 0 do line_height_px = measured_h
+        ui.wrapped_line_count += added
+        lines_added           += u16(added)
 
-        line_start := pos
-        line_end   := pos
-        cursor     := pos
-
-        if char_only {
-            for cursor < len(text) && text[cursor] != '\n' {
-                next_r := ui_utf8_next_boundary(text, cursor)
-                if cursor > line_start && text_measure(font_px, text[line_start:next_r], font_id).x > avail_w_px {
-                    break
-                }
-                cursor = next_r
-            }
-            if cursor == line_start && cursor < len(text) && text[cursor] != '\n' {
-                cursor = ui_utf8_next_boundary(text, cursor)
-            }
-            line_end = cursor
-            if cursor < len(text) && text[cursor] == '\n' do cursor += 1
-        } else {
-            for cursor < len(text) {
-                if text[cursor] == '\n' {
-                    line_end = cursor
-                    cursor  += 1
-                    break
-                }
-
-                word_start := cursor
-                for word_start < len(text) && text[word_start] == ' ' {
-                    word_start += 1
-                }
-                word_end := word_start
-                for word_end < len(text) && text[word_end] != ' ' && text[word_end] != '\n' {
-                    word_end += 1
-                }
-
-                if word_end == cursor {
-                    cursor = word_start
-                    continue
-                }
-
-                cand_w := text_measure(font_px, text[line_start:word_end], font_id).x
-                if cand_w <= avail_w_px {
-                    line_end = word_end
-                    cursor   = word_end
-                } else if line_end > line_start {
-                    cursor = word_start
-                    break
-                } else {
-                    rune_end := word_start
-                    for rune_end < word_end {
-                        next_r := ui_utf8_next_boundary(text, rune_end)
-                        if next_r > word_end do next_r = word_end
-                        if rune_end > line_start && text_measure(font_px, text[line_start:next_r], font_id).x > avail_w_px {
-                            break
-                        }
-                        rune_end = next_r
-                    }
-                    if rune_end == line_start {
-                        rune_end = ui_utf8_next_boundary(text, line_start)
-                    }
-                    line_end = rune_end
-                    cursor   = rune_end
-                    break
-                }
-            }
-        }
-
-        if !ui_push_wrapped_line(ui, line_start, line_end) do break
-        lines_added += 1
-        pos = cursor
+        if hard_end >= len(text) do break
+        pos = hard_end + 1
+        if pos == len(text) do break
     }
 
-    b.line_count = lines_added
-    base_h := b.text_size_px.y
-    if base_h <= 0 {
-        base_h = text_measure(font_px, "Ag", font_id).y
+    draw.line_count = lines_added
+    if line_height_px <= 0 {
+        line_height_px = ui_measure_text(ui, font_px, "Ag", font_id).y
     }
-    b.line_height_px = math.ceil(base_h * 1.25)
-}
-
-// Draws single-line text with O(glyphs) .Ellipsis or .Ellipsis_Middle truncation (0 prefix re-shaping).
-@(private = "file")
-ui_draw_text_ellipsis :: proc(
-    pos:        [2]f32,
-    avail_w_px: f32,
-    font_px:    f32,
-    color:      Color_Rgba8_Packed,
-    text:       string,
-    clip_px:    [4]f32,
-    font_id:    Font_Id,
-    middle:     bool,
-) {
-    draw_text_ellipsis(pos, avail_w_px, font_px, color, text, clip_px, font_id, middle)
+    draw.line_height_px = math.ceil(line_height_px * 1.25)
 }
 
 @(private = "file")
@@ -1113,7 +1178,7 @@ ui_child_can_shrink :: proc(child: ^UI_Box, axis: int) -> bool {
         return true
     case .Fit:
         // Fit boxes never crush content vertically; on X they only shrink when wrapping/ellipsizing/clipping.
-        return axis == 0 && (child.style.text_overflow != .Clip || .Clip_Children in child.flags)
+        return axis == 0 && (child.text_overflow != .Clip || .Clip_Children in child.flags)
     case .Fixed_Px, .Percent:
         return false
     }
@@ -1196,46 +1261,81 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
     for box_idx := ui.box_count - 1; box_idx > int(UI_BOX_ROOT); box_idx -= 1 {
         box := &ui.boxes[box_idx]
         if axis == .Row {
-            box.text_size_px   = {}
-            box.first_line     = 0
-            box.line_count     = 0
-            box.line_height_px = 0
+            box.text_size_px = {}
+            if .Draw_Text in box.flags {
+                draw := &ui.box_draws[box_idx]
+                if len(draw.text) > 0 && draw.style.font_size_px > 0 {
+                    box.text_size_px = ui_measure_text(ui, draw.style.font_size_px * scale, draw.text, draw.style.font_id)
+                }
+            }
         }
 
         if .Floating in box.flags {
             if axis == .Row {
-                box.computed_size_px = { box.floating_rect.width_px, box.floating_rect.height_px }
+                box.computed_size_px = { box.rect.width_px, box.rect.height_px }
             }
             continue
         }
 
-        if axis == .Row && .Draw_Text in box.flags && len(box.text) > 0 && box.style.font_size_px > 0 {
-            box.text_size_px = text_measure(box.style.font_size_px * scale, box.text, box.style.font_id)
-        }
-
         children_px: f32 = 0
         flow_child_count: u32 = 0
-        for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
-            child := &ui.boxes[child_idx]
-            if .Floating in child.flags do continue
-            flow_child_count += 1
-            if box.axis == axis {
-                children_px += child.computed_size_px[axis_idx]
-            } else if child.computed_size_px[axis_idx] > children_px {
-                children_px = child.computed_size_px[axis_idx]
+        is_wrap_row := box.axis == .Row && .Wrap_Children in box.flags
+        if is_wrap_row && axis == .Col {
+            // Pass 4 (Y) for .Wrap_Children rows: sum wrapped line heights using Pass-2 solved width.
+            inner_width_px := max(box.computed_size_px.x - box.pad_px.x * 2 * scale, 1.0)
+            gap_px         := box.gap_px * scale
+            line_x_px      := f32(0)
+            line_h_px      := f32(0)
+            line_count     := 0
+            for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+                child := &ui.boxes[child_idx]
+                if .Floating in child.flags do continue
+                child_w := child.computed_size_px.x
+                child_h := child.computed_size_px.y
+                if line_x_px > 0 && line_x_px + gap_px + child_w > inner_width_px + 0.5 {
+                    children_px += line_h_px
+                    line_count  += 1
+                    line_x_px    = child_w
+                    line_h_px    = child_h
+                } else {
+                    if line_x_px > 0 do line_x_px += gap_px
+                    line_x_px += child_w
+                    if child_h > line_h_px do line_h_px = child_h
+                }
             }
-        }
-        if box.axis == axis && flow_child_count > 1 {
-            children_px += box.gap_px * scale * f32(flow_child_count - 1)
+            if line_x_px > 0 || line_h_px > 0 {
+                children_px += line_h_px
+                line_count  += 1
+            }
+            if line_count > 1 {
+                children_px += gap_px * f32(line_count - 1)
+            }
+        } else {
+            for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+                child := &ui.boxes[child_idx]
+                if .Floating in child.flags do continue
+                flow_child_count += 1
+                if box.axis == axis && !is_wrap_row {
+                    children_px += child.computed_size_px[axis_idx]
+                } else if child.computed_size_px[axis_idx] > children_px {
+                    children_px = child.computed_size_px[axis_idx]
+                }
+            }
+            if box.axis == axis && !is_wrap_row && flow_child_count > 1 {
+                children_px += box.gap_px * scale * f32(flow_child_count - 1)
+            }
         }
 
         pad_px := box.pad_px[axis_idx] * scale
         min_px := box.min_size_px[axis_idx] * scale
         text_dim_px: f32
         if axis == .Row {
-            text_dim_px = 0.0 if (box.style.text_overflow != .Clip && box.size[0].kind == .Grow) else math.ceil(box.text_size_px.x)
+            text_dim_px = 0.0 if (box.text_overflow != .Clip && box.size[0].kind == .Grow) else math.ceil(box.text_size_px.x)
+        } else if .Draw_Text in box.flags && (box.text_overflow == .Wrap_Word || box.text_overflow == .Wrap_Char) {
+            draw := &ui.box_draws[box_idx]
+            text_dim_px = f32(draw.line_count) * draw.line_height_px if draw.line_count > 0 else box.text_size_px.y
         } else {
-            text_dim_px = f32(box.line_count) * box.line_height_px if box.line_count > 0 else box.text_size_px.y
+            text_dim_px = box.text_size_px.y
         }
         intrinsic_px := max(text_dim_px, children_px) + pad_px * 2
 
@@ -1258,6 +1358,27 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
     scroll_flag := UI_Box_Flag.Scroll_X if axis == .Row else .Scroll_Y
 
     if box.axis == axis {
+        if axis == .Row && .Wrap_Children in box.flags {
+            // Wrapped row: resolve .Percent / .Grow widths without crushing siblings onto one line.
+            for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+                child := &ui.boxes[child_idx]
+                if .Floating in child.flags do continue
+                child_min_px := child.min_size_px.x * scale
+                switch child.size[0].kind {
+                case .Percent:
+                    child.computed_size_px.x = max(child_min_px, inner_px * child.size[0].value)
+                case .Grow:
+                    // Give flexible children their intrinsic/min width capped to row width so siblings wrap naturally.
+                    child.computed_size_px.x = clamp(max(child.computed_size_px.x, child_min_px), child_min_px, max(inner_px, child_min_px))
+                case .Fit:
+                    if child.computed_size_px.x > inner_px && ui_child_can_shrink(child, 0) {
+                        child.computed_size_px.x = max(child_min_px, inner_px)
+                    }
+                case .Fixed_Px:
+                }
+            }
+            return
+        }
         ui_resolve_main_axis_sizes(ui, box, axis_idx, inner_px, gap_px, scroll_flag not_in box.flags, scale)
         return
     }
@@ -1272,7 +1393,7 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
         case .Grow:
             child.computed_size_px[axis_idx] = max(child_min_px, inner_px)
         case .Fit:
-            if axis == .Row && child.style.text_overflow != .Clip && child.computed_size_px.x > inner_px {
+            if axis == .Row && child.text_overflow != .Clip && child.computed_size_px.x > inner_px {
                 child.computed_size_px.x = max(child_min_px, inner_px)
             }
         case .Fixed_Px:
@@ -1299,10 +1420,13 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     ui.wrapped_line_count = 0
     for box_idx := int(UI_BOX_ROOT) + 1; box_idx < ui.box_count; box_idx += 1 {
         box     := &ui.boxes[box_idx]
-        is_wrap := box.style.text_overflow == .Wrap_Word || box.style.text_overflow == .Wrap_Char
-        if is_wrap && .Draw_Text in box.flags && len(box.text) > 0 && box.style.font_size_px > 0 {
-            avail_width_px := max(box.computed_size_px.x - box.pad_px.x * 2 * scale, 1.0)
-            ui_wrap_box_text(ui, box, avail_width_px, box.style.font_size_px * scale)
+        is_wrap := box.text_overflow == .Wrap_Word || box.text_overflow == .Wrap_Char
+        if is_wrap && .Draw_Text in box.flags {
+            draw := &ui.box_draws[box_idx]
+            if len(draw.text) > 0 && draw.style.font_size_px > 0 {
+                avail_width_px := max(box.computed_size_px.x - box.pad_px.x * 2 * scale, 1.0)
+                ui_wrap_box_text(ui, box, draw, avail_width_px, draw.style.font_size_px * scale)
+            }
         }
     }
 
@@ -1313,49 +1437,49 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     mem.zero_slice(ui.rect_cache)
     check_diag := ui.debug_flags != {}
     for box_idx := int(UI_BOX_ROOT); box_idx < ui.box_count; box_idx += 1 {
-        b        := &ui.boxes[box_idx]
-        hit_rect := ui_rect_intersect_clip(b.rect, b.clip_px)
-        was_dup  := ui_cache_put(ui, b.id, b.rect, hit_rect)
+        box      := &ui.boxes[box_idx]
+        hit_rect := ui_rect_intersect_clip(box.rect, box.clip_px)
+        was_dup  := ui_cache_put(ui, box.id, box.rect, hit_rect)
         if was_dup {
             ui.debug_duplicate_id_count += 1
             if .Highlight_Duplicate_Ids in ui.debug_flags {
-                b.debug_hits += { .Highlight_Duplicate_Ids }
+                ui.box_draws[box_idx].debug_hits += { .Highlight_Duplicate_Ids }
             }
         }
 
         // Detect unclipped visual spill past a non-scrollable parent container (only when enabled).
-        if check_diag && box_idx > int(UI_BOX_ROOT) && b.parent != UI_BOX_NIL && .Floating not_in b.flags {
-            parent_box := &ui.boxes[b.parent]
-            parent_rect := parent_box.rect
+        if check_diag && box_idx > int(UI_BOX_ROOT) && box.parent != UI_BOX_NIL && .Floating not_in box.flags {
+            parent_box   := &ui.boxes[box.parent]
+            parent_rect  := parent_box.rect
             parent_clips := .Clip_Children in parent_box.flags
             overflow_x := !parent_clips && .Scroll_X not_in parent_box.flags &&
-                (b.rect.x_px < parent_rect.x_px - 1.0 ||
-                 b.rect.x_px + b.rect.width_px > parent_rect.x_px + parent_rect.width_px + 1.0)
+                (box.rect.x_px < parent_rect.x_px - 1.0 ||
+                 box.rect.x_px + box.rect.width_px > parent_rect.x_px + parent_rect.width_px + 1.0)
             overflow_y := !parent_clips && .Scroll_Y not_in parent_box.flags &&
-                (b.rect.y_px < parent_rect.y_px - 1.0 ||
-                 b.rect.y_px + b.rect.height_px > parent_rect.y_px + parent_rect.height_px + 1.0)
+                (box.rect.y_px < parent_rect.y_px - 1.0 ||
+                 box.rect.y_px + box.rect.height_px > parent_rect.y_px + parent_rect.height_px + 1.0)
             if overflow_x || overflow_y {
                 ui.debug_overflow_count += 1
                 if .Highlight_Overflow in ui.debug_flags {
-                    b.debug_hits += { .Highlight_Overflow }
+                    ui.box_draws[box_idx].debug_hits += { .Highlight_Overflow }
                 }
             }
         }
 
-        if b.first_child == UI_BOX_NIL do continue
+        if box.first_child == UI_BOX_NIL do continue
 
-        pad_x_px   := b.pad_px.x * scale
-        pad_y_px   := b.pad_px.y * scale
-        gap_px     := b.gap_px * scale
-        inner_pos  := [2]f32{ b.rect.x_px + pad_x_px, b.rect.y_px + pad_y_px }
+        pad_x_px   := box.pad_px.x * scale
+        pad_y_px   := box.pad_px.y * scale
+        gap_px     := box.gap_px * scale
+        inner_pos  := [2]f32{ box.rect.x_px + pad_x_px, box.rect.y_px + pad_y_px }
         inner_size := [2]f32{
-            max(b.rect.width_px  - pad_x_px * 2, 0),
-            max(b.rect.height_px - pad_y_px * 2, 0),
+            max(box.rect.width_px  - pad_x_px * 2, 0),
+            max(box.rect.height_px - pad_y_px * 2, 0),
         }
 
-        child_clip := b.clip_px
-        if .Clip_Children in b.flags {
-            box_clip := [4]f32{ b.rect.x_px, b.rect.y_px, b.rect.x_px + b.rect.width_px, b.rect.y_px + b.rect.height_px }
+        child_clip := box.clip_px
+        if .Clip_Children in box.flags {
+            box_clip := [4]f32{ box.rect.x_px, box.rect.y_px, box.rect.x_px + box.rect.width_px, box.rect.y_px + box.rect.height_px }
             child_clip = {
                 max(child_clip.x, box_clip.x),
                 max(child_clip.y, box_clip.y),
@@ -1364,24 +1488,106 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             }
         }
 
-        ui_resolve_axis_sizes(ui, b, .Col, inner_size.y, gap_px, scale)
+        has_scroll_x := .Scroll_X in box.flags
+        has_scroll_y := .Scroll_Y in box.flags
 
-        main_axis    := int(b.axis)
+        // In .Gutter scrollbar mode, reserve real track space on overflowing scroll containers.
+        if ui.scrollbar_mode == .Gutter && (has_scroll_x || has_scroll_y) && .Hide_Scrollbars not_in box.flags {
+            if entry := ui_scroll_entry_ptr(ui, box.id); entry != nil {
+                gutter_px := ui_metric_scrollbar_gutter_px(ui.metrics) * scale
+                if has_scroll_y && entry.content_px.y > entry.view_px.y + 0.5 && inner_size.x > gutter_px * 2 {
+                    inner_size.x -= gutter_px
+                }
+                if has_scroll_x && entry.content_px.x > entry.view_px.x + 0.5 && inner_size.y > gutter_px * 2 {
+                    inner_size.y -= gutter_px
+                }
+            }
+        }
+
+        if box.axis == .Row && .Wrap_Children in box.flags {
+            // Line-wrapping placement for `.Wrap_Children` rows (matches Pass-4 height measurement).
+            cur_y_px      := inner_pos.y - box.scroll_offset_px.y
+            line_head     := box.first_child
+            max_line_w_px := f32(0)
+            for line_head != UI_BOX_NIL {
+                // Scan one wrapped line to find its end and max height for cross_align.
+                line_w_px  := f32(0)
+                line_h_px  := f32(0)
+                line_items := 0
+                scan_idx   := line_head
+                for scan_idx != UI_BOX_NIL {
+                    child := &ui.boxes[scan_idx]
+                    if .Floating in child.flags {
+                        child.clip_px = child_clip
+                        scan_idx = child.next_sibling
+                        continue
+                    }
+                    child_w := child.computed_size_px.x
+                    if line_items > 0 && line_w_px + gap_px + child_w > inner_size.x + 0.5 {
+                        break
+                    }
+                    if line_items > 0 do line_w_px += gap_px
+                    line_w_px += child_w
+                    if child.computed_size_px.y > line_h_px do line_h_px = child.computed_size_px.y
+                    line_items += 1
+                    scan_idx = child.next_sibling
+                }
+                if line_w_px > max_line_w_px do max_line_w_px = line_w_px
+
+                // Place every flow item on this wrapped line.
+                cur_x_px := inner_pos.x - box.scroll_offset_px.x
+                for place_idx := line_head; place_idx != scan_idx; place_idx = ui.boxes[place_idx].next_sibling {
+                    child := &ui.boxes[place_idx]
+                    if .Floating in child.flags do continue
+                    cross_slack := max(line_h_px - child.computed_size_px.y, 0)
+                    cross_off: f32 = 0
+                    switch box.cross_align {
+                    case .Start:  cross_off = 0
+                    case .Center: cross_off = cross_slack * 0.5
+                    case .End:    cross_off = cross_slack
+                    }
+                    child.rect = UI_Rect{
+                        x_px      = math.round(cur_x_px),
+                        y_px      = math.round(cur_y_px + cross_off),
+                        width_px  = math.round(child.computed_size_px.x),
+                        height_px = math.round(child.computed_size_px.y),
+                    }
+                    child.clip_px = child_clip
+                    cur_x_px += child.computed_size_px.x + gap_px
+                }
+
+                if line_items > 0 {
+                    cur_y_px += line_h_px + gap_px
+                }
+                line_head = scan_idx
+            }
+
+            if has_scroll_x || has_scroll_y {
+                total_h := max(cur_y_px - (inner_pos.y - box.scroll_offset_px.y) - gap_px, 0)
+                entry   := ui_scroll_get_or_create(ui, box.id)
+                entry.content_px  = { max_line_w_px, total_h }
+                entry.view_px     = inner_size
+                entry.offset_px.x = clamp(entry.offset_px.x, 0, max(max_line_w_px - inner_size.x, 0)) if has_scroll_x else 0
+                entry.offset_px.y = clamp(entry.offset_px.y, 0, max(total_h - inner_size.y, 0)) if has_scroll_y else 0
+            }
+            continue
+        }
+
+        ui_resolve_axis_sizes(ui, box, .Col, inner_size.y, gap_px, scale)
+
+        main_axis    := int(box.axis)
         cross_axis   := 1 - main_axis
-        has_scroll_x := .Scroll_X in b.flags
-        has_scroll_y := .Scroll_Y in b.flags
-        scroll_main  := b.scroll_offset_px.x if main_axis == 0 else b.scroll_offset_px.y
-        scroll_cross := b.scroll_offset_px.y if main_axis == 0 else b.scroll_offset_px.x
+        scroll_main  := box.scroll_offset_px.x if main_axis == 0 else box.scroll_offset_px.y
+        scroll_cross := box.scroll_offset_px.y if main_axis == 0 else box.scroll_offset_px.x
 
         cursor_main_px   := inner_pos[main_axis] - scroll_main
         start_main_px    := cursor_main_px
         max_cross_px     := f32(0)
         flow_child_count := i32(0)
 
-        for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
+        for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
             child := &ui.boxes[child_idx]
             if .Floating in child.flags {
-                child.rect    = child.floating_rect
                 child.clip_px = child_clip
                 continue
             }
@@ -1392,7 +1598,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 
             cross_slack_px := max(inner_size[cross_axis] - child.computed_size_px[cross_axis], 0)
             cross_offset_px: f32 = 0
-            switch b.cross_align {
+            switch box.cross_align {
             case .Start:  cross_offset_px = 0
             case .Center: cross_offset_px = cross_slack_px * 0.5
             case .End:    cross_offset_px = cross_slack_px
@@ -1418,7 +1624,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
             content_2d[main_axis]  = main_content
             content_2d[cross_axis] = max_cross_px
 
-            entry := ui_scroll_get_or_create(ui, b.id)
+            entry := ui_scroll_get_or_create(ui, box.id)
             entry.content_px  = content_2d
             entry.view_px     = inner_size
             entry.offset_px.x = clamp(entry.offset_px.x, 0, max(content_2d.x - inner_size.x, 0)) if has_scroll_x else 0
@@ -1431,118 +1637,117 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
 
-    for draw_layer in u8(0) ..< UI_LAYER_COUNT {
+    for draw_layer in u8(0) ..= ui.max_layer_used {
         for box_idx := int(UI_BOX_ROOT) + 1; box_idx < ui.box_count; box_idx += 1 {
-            b := &ui.boxes[box_idx]
-            if b.layer != draw_layer do continue
-            if b.clip_px.z <= b.clip_px.x || b.clip_px.w <= b.clip_px.y do continue
+            box := &ui.boxes[box_idx]
+            if box.layer != draw_layer do continue
+            if box.clip_px.z <= box.clip_px.x || box.clip_px.w <= box.clip_px.y do continue
 
-        r := b.rect
-        s := b.style
+            draw  := &ui.box_draws[box_idx]
+            rect  := box.rect
+            style := draw.style
 
-        // CPU AABB cull: skip completely off-screen scrolled/clipped boxes before touching GPU or text shaping.
-        shadow_pad_px := (s.shadow_blur_px * 2.0 + max(abs(s.shadow_offset_px.x), abs(s.shadow_offset_px.y))) * scale if (.Draw_Shadow in b.flags) else 0.0
-        if r.x_px + r.width_px + shadow_pad_px < b.clip_px.x ||
-           r.x_px - shadow_pad_px > b.clip_px.z ||
-           r.y_px + r.height_px + shadow_pad_px < b.clip_px.y ||
-           r.y_px - shadow_pad_px > b.clip_px.w {
-            continue
-        }
-
-        draw_bg     := .Draw_Background in b.flags
-        draw_border := .Draw_Border in b.flags
-        draw_shadow := .Draw_Shadow in b.flags
-        if draw_bg || draw_border || draw_shadow {
-            push_primitive(Primitive_Instance{
-                pos_px           = { r.x_px, r.y_px },
-                size_px          = { r.width_px, r.height_px },
-                radii_px         = s.radii_px * scale,
-                borders_px       = s.borders_px if draw_border else {},
-                clip_px          = b.clip_px,
-                shadow_offset_px = (s.shadow_offset_px * scale) if draw_shadow else {},
-                shadow_blur_px   = (s.shadow_blur_px * scale) if draw_shadow else 0,
-                grad_stop        = s.grad_stop if draw_bg else 0,
-                fill_color       = s.fill_color if draw_bg else 0,
-                fill_color_mid   = s.fill_color_mid if draw_bg else 0,
-                fill_color_end   = s.fill_color_end if draw_bg else 0,
-                border_color     = s.border_color if draw_border else 0,
-                shadow_color     = s.shadow_color if draw_shadow else 0,
-                inset_color      = s.inset_color if draw_bg else 0,
-                inset_px         = (s.inset_px * scale) if draw_bg else 0,
-                kind_flags       = PRIM_KIND_RECT | s.kind_flags,
-            })
-        }
-
-        if b.custom_draw != nil {
-            b.custom_draw(ui, b, b.custom_draw_data)
-        }
-
-        if .Draw_Text in b.flags && len(b.text) > 0 && s.font_size_px > 0 {
-            font_px := s.font_size_px * scale
-            pos     := [2]f32{ r.x_px + b.pad_px.x * scale, r.y_px + b.pad_px.y * scale }
-            if s.text_centered {
-                text_sz := text_measure(font_px, b.text, s.font_id)
-                avail_w := max(r.width_px - b.pad_px.x * 2 * scale, 0)
-                pos.x = r.x_px + b.pad_px.x * scale + max(avail_w - text_sz.x, 0) * 0.5
-                pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5
-            } else if s.text_vcentered {
-                text_sz := text_measure(font_px, b.text, s.font_id)
-                pos.y = r.y_px + (r.height_px - text_sz.y) * 0.5
-            }
-            pos.x += s.text_offset_x_px * scale
-            pos.y += s.text_offset_y_px * scale
-
-            text_clip := b.clip_px
-            if .Clip_Children in b.flags {
-                pad_x := b.pad_px.x * scale
-                self_clip := [4]f32{
-                    r.x_px + pad_x,
-                    r.y_px,
-                    max(r.x_px + r.width_px - pad_x, r.x_px + pad_x),
-                    r.y_px + r.height_px,
-                }
-                text_clip = {
-                    max(text_clip.x, self_clip.x),
-                    max(text_clip.y, self_clip.y),
-                    min(text_clip.z, self_clip.z),
-                    min(text_clip.w, self_clip.w),
-                }
+            // CPU AABB cull: skip completely off-screen scrolled/clipped boxes before touching GPU or text shaping.
+            shadow_pad_px := (style.shadow_blur_px * 2.0 + max(abs(style.shadow_offset_px.x), abs(style.shadow_offset_px.y))) * scale if (.Draw_Shadow in box.flags) else 0.0
+            if rect.x_px + rect.width_px + shadow_pad_px < box.clip_px.x ||
+               rect.x_px - shadow_pad_px > box.clip_px.z ||
+               rect.y_px + rect.height_px + shadow_pad_px < box.clip_px.y ||
+               rect.y_px - shadow_pad_px > box.clip_px.w {
+                continue
             }
 
-            if text_clip.z <= text_clip.x || text_clip.w <= text_clip.y do continue
+            draw_bg     := .Draw_Background in box.flags
+            draw_border := .Draw_Border in box.flags
+            draw_shadow := .Draw_Shadow in box.flags
+            if draw_bg || draw_border || draw_shadow {
+                ui_push_primitive(ui, Primitive_Instance{
+                    pos_px           = { rect.x_px, rect.y_px },
+                    size_px          = { rect.width_px, rect.height_px },
+                    radii_px         = style.radii_px * scale,
+                    borders_px       = style.borders_px if draw_border else {},
+                    clip_px          = box.clip_px,
+                    shadow_offset_px = (style.shadow_offset_px * scale) if draw_shadow else {},
+                    shadow_blur_px   = (style.shadow_blur_px * scale) if draw_shadow else 0,
+                    grad_stop        = style.grad_stop if draw_bg else 0,
+                    fill_color       = style.fill_color if draw_bg else 0,
+                    fill_color_mid   = style.fill_color_mid if draw_bg else 0,
+                    fill_color_end   = style.fill_color_end if draw_bg else 0,
+                    border_color     = style.border_color if draw_border else 0,
+                    shadow_color     = style.shadow_color if draw_shadow else 0,
+                    inset_color      = style.inset_color if draw_bg else 0,
+                    inset_px         = (style.inset_px * scale) if draw_bg else 0,
+                    kind_flags       = PRIM_KIND_RECT | style.kind_flags,
+                })
+            }
 
-            if b.line_count > 0 {
-                for li in 0 ..< int(b.line_count) {
-                    span := ui.wrapped_lines[int(b.first_line) + li]
-                    if span.end > span.start {
-                        line_pos := [2]f32{ pos.x, pos.y + f32(li) * b.line_height_px }
-                        draw_text(line_pos, font_px, s.text_color, b.text[span.start:span.end], text_clip, s.font_id)
+            if draw.custom_draw != nil {
+                draw.custom_draw(ui, box, draw.custom_draw_data)
+            }
+
+            if .Draw_Text in box.flags && len(draw.text) > 0 && style.font_size_px > 0 {
+                font_px := style.font_size_px * scale
+                pos     := [2]f32{ rect.x_px + box.pad_px.x * scale, rect.y_px + box.pad_px.y * scale }
+                if style.text_centered {
+                    avail_w := max(rect.width_px - box.pad_px.x * 2 * scale, 0)
+                    pos.x = rect.x_px + box.pad_px.x * scale + max(avail_w - box.text_size_px.x, 0) * 0.5
+                    pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
+                } else if style.text_vcentered {
+                    pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
+                }
+                pos.x += style.text_offset_x_px * scale
+                pos.y += style.text_offset_y_px * scale
+
+                text_clip := box.clip_px
+                if .Clip_Children in box.flags {
+                    pad_x := box.pad_px.x * scale
+                    self_clip := [4]f32{
+                        rect.x_px + pad_x,
+                        rect.y_px,
+                        max(rect.x_px + rect.width_px - pad_x, rect.x_px + pad_x),
+                        rect.y_px + rect.height_px,
+                    }
+                    text_clip = {
+                        max(text_clip.x, self_clip.x),
+                        max(text_clip.y, self_clip.y),
+                        min(text_clip.z, self_clip.z),
+                        min(text_clip.w, self_clip.w),
                     }
                 }
-            } else if (s.text_overflow == .Ellipsis || s.text_overflow == .Ellipsis_Middle) &&
-                      b.text_size_px.x > max(r.width_px - b.pad_px.x * 2 * scale, 0) + 0.5 {
-                avail_w := max(r.width_px - b.pad_px.x * 2 * scale, 0)
-                ui_draw_text_ellipsis(
-                    pos, avail_w, font_px, s.text_color, b.text, text_clip, s.font_id,
-                    s.text_overflow == .Ellipsis_Middle,
-                )
-            } else {
-                draw_text(pos, font_px, s.text_color, b.text, text_clip, s.font_id)
-            }
-        }
 
-        // Opt-in diagnostic outline overlay (magenta = container spill, amber = duplicate UI_Id).
-        if b.debug_hits != {} {
-            diag_color := rgba8(255, 32, 160, 235) if (.Highlight_Overflow in b.debug_hits) else rgba8(255, 196, 0, 235)
-            push_primitive(Primitive_Instance{
-                pos_px       = { r.x_px, r.y_px },
-                size_px      = { max(r.width_px, 2.0), max(r.height_px, 2.0) },
-                borders_px   = borders_all(max(2.0 * scale, 1.0)),
-                clip_px      = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
-                border_color = diag_color,
-                kind_flags   = PRIM_KIND_RECT,
-            })
-        }
+                if text_clip.z <= text_clip.x || text_clip.w <= text_clip.y do continue
+
+                if draw.line_count > 0 {
+                    for line_idx in 0 ..< int(draw.line_count) {
+                        span := ui.wrapped_lines[int(draw.first_line) + line_idx]
+                        if span.end > span.start {
+                            line_pos := [2]f32{ pos.x, pos.y + f32(line_idx) * draw.line_height_px }
+                            _ = ui_draw_text(ui, line_pos, font_px, style.text_color, draw.text[span.start:span.end], text_clip, style.font_id)
+                        }
+                    }
+                } else if (box.text_overflow == .Ellipsis || box.text_overflow == .Ellipsis_Middle) &&
+                          box.text_size_px.x > max(rect.width_px - box.pad_px.x * 2 * scale, 0) + 0.5 {
+                    avail_w := max(rect.width_px - box.pad_px.x * 2 * scale, 0)
+                    ui_draw_text_ellipsis(
+                        ui, pos, avail_w, font_px, style.text_color, draw.text, text_clip, style.font_id,
+                        box.text_overflow == .Ellipsis_Middle,
+                    )
+                } else {
+                    _ = ui_draw_text(ui, pos, font_px, style.text_color, draw.text, text_clip, style.font_id)
+                }
+            }
+
+            // Opt-in diagnostic outline overlay (magenta = container spill, amber = duplicate UI_Id).
+            if draw.debug_hits != {} {
+                diag_color := rgba8(255, 32, 160, 235) if (.Highlight_Overflow in draw.debug_hits) else rgba8(255, 196, 0, 235)
+                ui_push_primitive(ui, Primitive_Instance{
+                    pos_px       = { rect.x_px, rect.y_px },
+                    size_px      = { max(rect.width_px, 2.0), max(rect.height_px, 2.0) },
+                    borders_px   = borders_all(max(2.0 * scale, 1.0)),
+                    clip_px      = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
+                    border_color = diag_color,
+                    kind_flags   = PRIM_KIND_RECT,
+                })
+            }
         }
     }
 }
@@ -1553,36 +1758,104 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
 
 @(test)
 test_ui_layout_overflow_and_duplicate_id_detection :: proc(testing_ctx: ^testing.T) {
-    prim_init(128)
-    defer prim_shutdown()
+    prim_buf: Prim_Buffer
+    prim_init(&prim_buf, 128)
+    defer prim_shutdown(&prim_buf)
 
     ui_state: UI_State
     ui_init(&ui_state)
     defer ui_shutdown(&ui_state)
+    ui_state.prims       = &prim_buf
     ui_state.debug_flags = { .Highlight_Overflow, .Highlight_Duplicate_Ids }
 
     input_state: Input_State
     event_queue: OS_Event_Queue
 
     // Frame 1: Clean layout -> 0 overflows, 0 duplicate IDs
-    prim_reset()
+    prim_reset(&prim_buf)
     ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
     if ui_row(&ui_state, { id = "card_clean", width = size_px(200), height = size_px(40) }) {
-        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "item_a"), size = { size_px(80), size_px(20) } })
-        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "item_b"), size = { size_px(80), size_px(20) } })
+        _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "item_a"), size = { size_px(80), size_px(20) } })
+        _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "item_b"), size = { size_px(80), size_px(20) } })
     }
     _ = ui_end_frame(&ui_state)
     testing.expect_value(testing_ctx, ui_state.debug_overflow_count, 0)
     testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 0)
 
     // Frame 2: Intentional fixed-width child spilling past non-scroll parent + duplicate ID
-    prim_reset()
+    prim_reset(&prim_buf)
     ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
     if ui_row(&ui_state, { id = "card_spill", width = size_px(100), height = size_px(40) }) {
-        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "dup_item"), size = { size_px(160), size_px(20) } })
-        _ = ui_push_box(&ui_state, UI_Box{ id = ui_id_from_string(&ui_state, "dup_item"), size = { size_px(20), size_px(20) } })
+        _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "dup_item"), size = { size_px(160), size_px(20) } })
+        _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "dup_item"), size = { size_px(20), size_px(20) } })
     }
     _ = ui_end_frame(&ui_state)
     testing.expect(testing_ctx, ui_state.debug_overflow_count >= 1, "expected unclipped spill to be detected")
     testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 1)
+}
+
+@(test)
+test_ui_wrap_children_and_multi_viewport_invariants :: proc(testing_ctx: ^testing.T) {
+    prim_buf: Prim_Buffer
+    prim_init(&prim_buf, 256)
+    defer prim_shutdown(&prim_buf)
+
+    ui_state: UI_State
+    ui_init(&ui_state)
+    defer ui_shutdown(&ui_state)
+    ui_state.prims       = &prim_buf
+    ui_state.debug_flags = { .Highlight_Overflow, .Highlight_Duplicate_Ids }
+
+    input_state: Input_State
+    event_queue: OS_Event_Queue
+
+    // 1. Verify `.Wrap_Children` wraps 4x 80px items inside a 200px row onto 2 clean lines with 0 overflow.
+    prim_reset(&prim_buf)
+    ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
+    item0_id := UI_ID_NIL
+    item2_id := UI_ID_NIL
+    if ui_row(&ui_state, { id = "wrap_strip", width = size_px(200), gap_px = 8, flags = { .Wrap_Children } }) {
+        item0_id = ui_id_from_string(&ui_state, "w0")
+        _ = ui_push_box(&ui_state, { id = item0_id, size = { size_px(80), size_px(24) } })
+        _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "w1"), size = { size_px(80), size_px(24) } })
+        item2_id = ui_id_from_string(&ui_state, "w2")
+        _ = ui_push_box(&ui_state, { id = item2_id, size = { size_px(80), size_px(24) } })
+        _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "w3"), size = { size_px(80), size_px(24) } })
+    }
+    _ = ui_end_frame(&ui_state)
+
+    rect0, ok0 := ui_last_rect(&ui_state, item0_id)
+    rect2, ok2 := ui_last_rect(&ui_state, item2_id)
+    testing.expect(testing_ctx, ok0 && ok2)
+    testing.expect(testing_ctx, rect2.y_px > rect0.y_px, "expected 3rd item to wrap onto row 2")
+    testing.expect_value(testing_ctx, ui_state.debug_overflow_count, 0)
+    testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 0)
+
+    // 2. Multi-viewport invariant sweep (480x320, 1280x720, 2560x1440): 0 overflows, 0 duplicate IDs.
+    viewports := [?][2]i32{ { 480, 320 }, { 1280, 720 }, { 2560, 1440 } }
+    for vp in viewports {
+        prim_reset(&prim_buf)
+        ui_begin_frame(&ui_state, {}, &input_state, &event_queue, vp.x, vp.y, 1.0)
+        if ui_scroll_col(&ui_state, { id = "page", width = size_grow(), height = size_grow(), pad_px = { 12, 12 }, gap_px = 10 }) {
+            if ui_row(&ui_state, { id = "toolbar", width = size_grow(), gap_px = 6, flags = { .Wrap_Children } }) {
+                for chip_idx in 0 ..< 6 {
+                    _ = ui_push_box(&ui_state, {
+                        id   = ui_id_from_int(&ui_state, "chip", chip_idx),
+                        size = { size_px(72), size_px(24) },
+                    })
+                }
+            }
+            if ui_row(&ui_state, { id = "split", width = size_grow(), gap_px = 12 }) {
+                if ui_col(&ui_state, { id = "left_col", width = size_grow(), flags = { .Clip_Children }, gap_px = 6 }) {
+                    _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "l_box"), size = { size_grow(), size_px(32) } })
+                }
+                if ui_col(&ui_state, { id = "right_col", width = size_grow(), flags = { .Clip_Children }, gap_px = 6 }) {
+                    _ = ui_push_box(&ui_state, { id = ui_id_from_string(&ui_state, "r_box"), size = { size_grow(), size_px(32) } })
+                }
+            }
+        }
+        _ = ui_end_frame(&ui_state)
+        testing.expect_value(testing_ctx, ui_state.debug_overflow_count, 0)
+        testing.expect_value(testing_ctx, ui_state.debug_duplicate_id_count, 0)
+    }
 }
