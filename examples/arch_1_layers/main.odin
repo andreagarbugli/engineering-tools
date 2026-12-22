@@ -5,7 +5,7 @@ import fw "../../framework"
 
 // =================================================================================================
 // Architecture Demo 1: 4-Layer Lifetime Split (Document -> Derived Cache -> View State -> UI)
-// Build & run: `build.bat arch && build\arch_1_layers.exe`
+// Build & run: `.\build.bat arch_1`, then `build\debug\arch\arch_1_layers.exe`
 // =================================================================================================
 
 CHANNEL_COUNT :: 8

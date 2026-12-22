@@ -32,11 +32,7 @@ Effects_Demo_State :: struct {
 	device_generation: u32,
 }
 
-load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
-	if tex, ok := fw.image_load_from_file(rhi, rel_path); ok do return tex
-	if tex, ok := fw.image_load_from_file(rhi, fmt.tprintf("../%s", rel_path)); ok do return tex
-	return fw.RHI_TEXTURE_NIL
-}
+PHOTO_PNG :: #load("../../assets/test/kodim23.png") // In the exe, so it starts from any folder
 
 // Glass reads what is on screen, so the backdrop needs no texture.
 draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
@@ -225,7 +221,7 @@ attach_glass_backdrop :: proc(
 effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
-		state.tex_photo         = load_test_asset(&host.rhi, "assets/test/kodim23.png")
+		state.tex_photo, _      = fw.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 	}
 
 	if state.animate_bg {
@@ -396,7 +392,7 @@ main :: proc() {
 		dark_glass      = true,
 		prev_dark_glass = true,
 	}
-	state.tex_photo = load_test_asset(&host.rhi, "assets/test/kodim23.png")
+	state.tex_photo, _ = fw.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 
 	fw.app_run(&host, &state, effects_frame)
 }

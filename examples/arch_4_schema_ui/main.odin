@@ -6,7 +6,7 @@ import fw "../../framework"
 
 // =================================================================================================
 // Architecture Demo 4: Metadata / Reflection Schema-Driven UI + Dynamic Rules + Undo Patching
-// Build & run: `build.bat arch && build\arch_4_schema_ui.exe`
+// Build & run: `.\build.bat arch_4`, then `build\debug\arch\arch_4_schema_ui.exe`
 // =================================================================================================
 
 Control_Mode :: enum u8 {
@@ -19,12 +19,19 @@ Control_Mode :: enum u8 {
 Motor_Drive_Config :: struct {
 	name:       fw.Text_Buf(32) `ui:"Drive Name"`,
 	mode:       Control_Mode    `ui:"Control Mode"`,
-	target_rpm: u32             `ui:"Target Speed,rpm,min=0,max=3000"`,
+	target_rpm: u32             `ui:"Target Speed,rpm"`,
 	high_speed: bool            `ui:"High-Speed Mode (9000 RPM)"`,
 	pid_kp:     f32             `ui:"PID Proportional,Kp,min=0,max=50"`,
 	pid_ki:     f32             `ui:"PID Integral,Ki,min=0,max=20"`,
 	enabled:    bool            `ui:"Drive Enabled"`,
 	secret_id:  u32             `ui:"-"`, // Hidden from UI via "-" tag
+}
+
+RPM_MAX            :: u32(3000)
+RPM_MAX_HIGH_SPEED :: u32(9000)
+
+motor_rpm_max :: proc(cfg: ^Motor_Drive_Config) -> u32 {
+	return RPM_MAX_HIGH_SPEED if cfg.high_speed else RPM_MAX
 }
 
 Rule_Context :: struct {
@@ -42,11 +49,10 @@ motor_field_rule :: proc(user_data: rawptr, field_name: string) -> fw.Kit_Field_
 	if ctx.cfg.mode == .Open_Loop && (field_name == "pid_kp" || field_name == "pid_ki") {
 		rule.hidden = true // PID gains meaningless in Open_Loop -> automatically hidden!
 	}
-	if field_name == "target_rpm" && ctx.cfg.high_speed {
+	if field_name == "target_rpm" {
 		rule.has_range = true
-		rule.min_f64   = 0
-		rule.max_f64   = 9000 // Dynamic upper bound driven by domain state!
-		rule.unit      = "rpm (HI)"
+		rule.max_f64   = f64(motor_rpm_max(ctx.cfg)) // Dynamic upper bound driven by domain state!
+		if ctx.cfg.high_speed do rule.unit = "rpm (HI)"
 	}
 	return rule
 }
@@ -64,13 +70,22 @@ App_State :: struct {
 	start:      time.Tick,
 }
 
+// The only way to change the config, for an edit, an undo and a redo: the lock and the limits hold for all three.
+motor_set :: proc(state: ^App_State, wanted: Motor_Drive_Config) {
+	assert(!state.locked)
+	state.cfg            = wanted
+	state.cfg.target_rpm = min(state.cfg.target_rpm, motor_rpm_max(&state.cfg))
+	state.generation    += 1
+}
+
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	kit      := fw.app_kit(host)
-	ctrl     := .Ctrl in host.input.modifiers
-	key_undo := ctrl && fw.input_consume_key_press(&host.os.events, .Z)
-	key_redo := ctrl && fw.input_consume_key_press(&host.os.events, .Y)
+	key_undo := fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
+	key_redo := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 	btn_undo := false
 	btn_redo := false
+	is_edited: bool
+	draft    := state.cfg // The UI edits a copy, never the live config
 
 	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 18, 16 }, gap_px = 12, flags = { .Scroll_Y } }) {
 		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
@@ -78,29 +93,19 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, fmt.tprintf("gen=%d | history=%d", state.generation, state.undo.count - 1), .Accent)
 		}
-		fw.kit_paragraph(kit, "Zero per-field UI code: `kit_inspect_struct` reflects struct tags + domain `motor_field_rule`. Switch Control Mode to Open_Loop (PID fields vanish), toggle High-Speed (max RPM raises to 9000), or lock safety.", .Secondary)
+		fw.kit_paragraph(kit, "Zero per-field UI code: `kit_inspect_struct` reflects struct tags + domain `motor_field_rule`. Switch Control Mode to Open_Loop (PID fields vanish), toggle High-Speed (max RPM raises to 9000), or lock safety: then Undo is locked too.", .Secondary)
 
 		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
-			btn_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = !fw.undo_tree_can_undo(&state.undo), size = .Sm }).clicked
-			btn_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = !fw.undo_tree_can_redo(&state.undo), size = .Sm }).clicked
+			btn_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = state.locked || !fw.undo_tree_can_undo(&state.undo), size = .Sm }).clicked
+			btn_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = state.locked || !fw.undo_tree_can_redo(&state.undo), size = .Sm }).clicked
 			fw.kit_switch(kit, "Safety Interlock (Read-Only)", &state.locked)
 		}
 
 		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_px = 12 }) {
 			if fw.kit_card(kit, { id = "insp_card", width = fw.size_grow(), pad_px = { 16, 14 }, gap_px = 8 }) {
 				fw.kit_heading(kit, "Auto-Generated Inspector (Draft -> Undo Patch)", 13.0)
-				// Inspect a stack copy so UI NEVER mutates live state before validation/undo!
-				draft    := state.cfg
 				rule_ctx := Rule_Context{ cfg = &draft, locked = state.locked }
-				if fw.kit_inspect_struct(kit, &draft, "motor", motor_field_rule, &rule_ctx) {
-					if !draft.high_speed && draft.target_rpm > 3000 {
-						draft.target_rpm = 3000 // Domain invariant clamp
-					}
-					now_ms := time.duration_milliseconds(time.tick_diff(state.start, time.tick_now()))
-					_ = fw.undo_tree_push(&state.undo, Config_Patch{ before = state.cfg, after = draft }, now_ms)
-					state.cfg         = draft
-					state.generation += 1
-				}
+				is_edited = fw.kit_inspect_struct(kit, &draft, "motor", motor_field_rule, &rule_ctx)
 			}
 
 			if fw.kit_card(kit, { id = "state_card", width = fw.size_px(300), pad_px = { 14, 12 }, gap_px = 6 }) {
@@ -116,17 +121,18 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		}
 	}
 
+	if state.locked do return // Also for Ctrl+Z, which no disabled button stops
+	if is_edited {
+		before := state.cfg
+		motor_set(state, draft)
+		now_ms := time.duration_milliseconds(time.tick_diff(state.start, time.tick_now()))
+		_ = fw.undo_tree_push(&state.undo, Config_Patch{ before = before, after = state.cfg }, now_ms)
+	}
 	if key_undo || btn_undo {
-		if node, ok := fw.undo_tree_step_undo(&state.undo); ok {
-			state.cfg         = node.payload.before
-			state.generation += 1
-		}
+		if node, ok := fw.undo_tree_step_undo(&state.undo); ok do motor_set(state, node.payload.before)
 	}
 	if key_redo || btn_redo {
-		if node, ok := fw.undo_tree_step_redo(&state.undo); ok {
-			state.cfg         = node.payload.after
-			state.generation += 1
-		}
+		if node, ok := fw.undo_tree_step_redo(&state.undo); ok do motor_set(state, node.payload.after)
 	}
 }
 

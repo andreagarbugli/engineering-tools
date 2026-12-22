@@ -6,11 +6,13 @@ import fw "../../framework"
 
 // =================================================================================================
 // Architecture Demo 2: Unidirectional Data Flow + POD Command Queue + Branching Undo_Tree
-// Build & run: `build.bat arch && build\arch_2_commands.exe`
+// Build & run: `.\build.bat arch_2`, then `build\debug\arch\arch_2_commands.exe`
 // =================================================================================================
 
 CMD_QUEUE_CAP :: 32
 LOG_CAP       :: 8
+UNDO_CAP      :: 256
+UNDO_JOIN_MS  :: 500 // A slider drag is one undo step, not one per mouse move
 
 // Pure domain document (zero UI imports; could live in a separate headless `model` package).
 Link_Doc :: struct {
@@ -63,6 +65,24 @@ doc_reduce :: proc(doc: ^Link_Doc, cmd: Link_Cmd, forward: bool) {
 	doc.generation += 1
 }
 
+// Joins a quick change of the same slider into the last step. A step with later ones after it never changes.
+doc_commit :: proc(undo: ^fw.Undo_Tree(Link_Cmd), cmd: Link_Cmd, now_ms: f64) -> (joined: bool) {
+	last, is_leaf := fw.undo_tree_peek_leaf(undo)
+	if is_leaf && now_ms - last.timestamp_ms <= UNDO_JOIN_MS {
+		#partial switch &old in last.payload {
+		case Cmd_Set_Mtu:       if new, same := cmd.(Cmd_Set_Mtu); same       { old.after = new.after; joined = true }
+		case Cmd_Set_Bandwidth: if new, same := cmd.(Cmd_Set_Bandwidth); same { old.after = new.after; joined = true }
+		case Cmd_Set_Jitter:    if new, same := cmd.(Cmd_Set_Jitter); same    { old.after = new.after; joined = true }
+		}
+	}
+	if joined {
+		last.timestamp_ms = now_ms
+	} else {
+		_ = fw.undo_tree_push(undo, cmd, now_ms)
+	}
+	return joined
+}
+
 cmd_describe :: proc(cmd: Link_Cmd) -> string {
 	switch c in cmd {
 	case Cmd_Set_Mtu:        return fmt.tprintf("Set MTU %d -> %d B", c.before, c.after)
@@ -103,7 +123,7 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 			fw.kit_badge(kit, fmt.tprintf("gen=%d", doc.generation), .Accent)
 			fw.kit_badge(kit, fmt.tprintf("commits=%d head=%d", undo.count - 1, undo.head), .Neutral)
 		}
-		fw.kit_paragraph(kit, "UI treats Document as read-only and only pushes POD commands. Try editing, hitting Undo (Ctrl+Z), then editing again — Undo_Tree preserves every branch without losing history.", .Secondary)
+		fw.kit_paragraph(kit, "UI treats Document as read-only and only pushes POD commands. Try editing, hitting Undo (Ctrl+Z), then editing again: the old branch stays in the Undo_Tree. A slider drag is one step. Only when all 256 steps are used, the oldest ones and the other branches go.", .Secondary)
 
 		if fw.kit_row(kit, { id = "toolbar", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			want_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = !fw.undo_tree_can_undo(undo), size = .Sm }).clicked
@@ -154,9 +174,8 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	state.queue.count = 0
 
-	ctrl := .Ctrl in host.input.modifiers
-	key_undo := ctrl && fw.input_consume_key_press(&host.os.events, .Z)
-	key_redo := ctrl && fw.input_consume_key_press(&host.os.events, .Y)
+	key_undo := fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
+	key_redo := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 	btn_undo, btn_redo := draw_ui(fw.app_kit(host), &state.doc, &state.undo, state)
 
 	// Drain phase: all mutations happen in one deterministic place after UI projection!
@@ -164,8 +183,8 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	for idx in 0 ..< state.queue.count {
 		cmd := state.queue.items[idx]
 		doc_reduce(&state.doc, cmd, true)
-		_ = fw.undo_tree_push(&state.undo, cmd, now_ms)
-		log_push(state, fmt.tprintf("DO   %s", cmd_describe(cmd)))
+		if doc_commit(&state.undo, cmd, now_ms) && state.log_count > 0 do state.log_count -= 1 // Its line grows with it
+		log_push(state, fmt.tprintf("DO   %s", cmd_describe(state.undo.nodes[state.undo.head].payload)))
 	}
 	if key_undo || btn_undo {
 		if node, ok := fw.undo_tree_step_undo(&state.undo); ok {
@@ -192,7 +211,7 @@ main :: proc() {
 		doc   = { generation = 1, mtu_bytes = 1500, bandwidth_mb = 1000, jitter_us = 50, redundancy_on = true },
 		start = time.tick_now(),
 	}
-	fw.undo_tree_init(&state.undo, 256)
+	fw.undo_tree_init(&state.undo, UNDO_CAP)
 	defer fw.undo_tree_shutdown(&state.undo)
 
 	fw.app_run(&host, &state, arch_frame)

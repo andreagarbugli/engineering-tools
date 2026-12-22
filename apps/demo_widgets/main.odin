@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:slice"
 import fw "../../framework"
 
 // =================================================================================================
@@ -22,7 +23,20 @@ Sample_Device_Config :: struct {
 	calibration: bool            `ui:"Auto Calibrate"`,
 }
 
+Demo_Command :: enum u32 {
+	None, // A menu returns 0 for "nothing picked"
+	Open_Dialog,
+	Dark_Theme,
+	Flat_Style,
+	Bars_Auto_Hide, // In the order of fw.UI_Scrollbar_Mode
+	Bars_Overlay,
+	Bars_Gutter,
+	Add_Clicks,
+	Reset_Clicks,
+}
+
 Widgets_Demo_State :: struct {
+	last_command:     Demo_Command,
 	dark_theme:       bool,
 	flat_style:       bool,
 	scrollbar_idx:    int,
@@ -135,14 +149,9 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 		render_target = true,
 	})
 
-	// 5. PNG and QOI from disk (from the repo root or build/)
-	load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
-		if tex, ok := fw.image_load_from_file(rhi, rel_path); ok do return tex
-		if tex, ok := fw.image_load_from_file(rhi, fmt.tprintf("../%s", rel_path)); ok do return tex
-		return fw.RHI_TEXTURE_NIL
-	}
-	state.tex_kodak_png = load_test_asset(rhi, "assets/test/kodim23.png")
-	state.tex_dice_qoi  = load_test_asset(rhi, "assets/test/dice.qoi")
+	// 5. PNG and QOI, in the exe, so it starts from any folder
+	state.tex_kodak_png, _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/kodim23.png"))
+	state.tex_dice_qoi, _  = fw.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
 }
 
 demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
@@ -195,6 +204,70 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	fw.rhi_submit_to_texture(&host.rhi, state.tex_rtt_scope, scope_prims[:count], clear_rgba)
 }
 
+// Menus, icon buttons and keys all end here, so they cannot do different things.
+demo_run :: proc(host: ^fw.App, state: ^Widgets_Demo_State, command: Demo_Command) {
+	switch command {
+	case .None:         return
+	case .Open_Dialog:  state.show_modal = true
+	case .Dark_Theme:   state.dark_theme = !state.dark_theme
+	case .Flat_Style:   state.flat_style = !state.flat_style
+	case .Add_Clicks:   state.click_count += 10
+	case .Reset_Clicks: state.click_count = 0
+	case .Bars_Auto_Hide, .Bars_Overlay, .Bars_Gutter:
+		state.scrollbar_idx = int(command) - int(Demo_Command.Bars_Auto_Hide)
+	}
+	state.last_command = command
+	fw.app_request_redraw(host)
+}
+
+demo_menus_card :: proc(kit: fw.UI_Kit, state: ^Widgets_Demo_State) -> (command: Demo_Command) {
+	item :: proc(command: Demo_Command, label: string, shortcut := "", icon: fw.UI_Icon = nil, checked := false, disabled := false) -> fw.Kit_Menu_Item {
+		flags: fw.Kit_Menu_Item_Flags
+		if checked  do flags += {.Checked}
+		if disabled do flags += {.Disabled}
+		return {id = u32(command), label = label, shortcut = shortcut, icon = icon, flags = flags}
+	}
+	line :: fw.Kit_Menu_Item{}
+
+	// As long as the frame, like the boxes made from them
+	bars := slice.clone([]fw.Kit_Menu_Item{
+		item(.Bars_Auto_Hide, "Auto-hide", checked = state.scrollbar_idx == 0),
+		item(.Bars_Overlay, "Overlay", checked = state.scrollbar_idx == 1),
+		item(.Bars_Gutter, "Gutter", checked = state.scrollbar_idx == 2),
+	}, context.temp_allocator)
+	demo := slice.clone([]fw.Kit_Menu_Item{
+		item(.Open_Dialog, "Open dialog...", "Ctrl+D", .Window),
+		line,
+		item(.Add_Clicks, "Add 10 clicks", icon = .Plus),
+		item(.Reset_Clicks, "Reset clicks", icon = .Reset, disabled = state.click_count == 0),
+	}, context.temp_allocator)
+	view := slice.clone([]fw.Kit_Menu_Item{
+		item(.Dark_Theme, "Dark theme", "Ctrl+T", checked = state.dark_theme),
+		item(.Flat_Style, "Flat style", checked = state.flat_style),
+		line,
+		{label = "Scrollbars", children = bars},
+	}, context.temp_allocator)
+	menus := [?]fw.Kit_Menu{{"Demo", demo}, {"View", view}}
+
+	if fw.kit_card(kit, {id = "menus_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
+		fw.kit_heading(kit, "Menus, Right Click & Icon Buttons", 13.0)
+		if fw.kit_row(kit, {id = "menus_row", width = fw.size_grow(), gap_px = 4, cross_align = .Center}) {
+			if picked := fw.kit_menu_bar(kit, "demo_menus", menus[:]); picked != 0 do command = Demo_Command(picked)
+			fw.kit_spacer(kit)
+			fw.kit_mono_f(kit, "Last: %v", state.last_command, tone = .Accent)
+			if fw.kit_icon_button(kit, "ib_dialog", .Window, {variant = .Ghost, size = .Sm, tooltip = "Open dialog (Ctrl+D)"}).clicked do command = .Open_Dialog
+			if fw.kit_icon_button(kit, "ib_theme", .Sun if state.dark_theme else .Moon, {variant = .Ghost, size = .Sm, tooltip = "Dark theme (Ctrl+T)"}).clicked do command = .Dark_Theme
+			if fw.kit_icon_button(kit, "ib_reset", .Reset, {variant = .Ghost, size = .Sm, disabled = state.click_count == 0, tooltip = "Reset clicks"}).clicked do command = .Reset_Clicks
+		}
+		target_id := fw.ui_id_from_string(kit.ui, "right_click")
+		if fw.kit_well(kit, {id_override = target_id, width = fw.size_grow(), pad_px = {12, 14}, cross_align = .Center}) {
+			fw.kit_label(kit, "Right click here: the same items as in the Demo menu", .Secondary)
+		}
+		if picked := fw.kit_context_menu(kit, target_id, demo); picked != 0 do command = Demo_Command(picked)
+	}
+	return command
+}
+
 demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
@@ -210,6 +283,10 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 	kit := fw.app_kit(host)
 	demo_render_rtt_scope(host, state)
+
+	command: Demo_Command
+	if fw.input_consume_key_press(&host.os.events, .D, {.Ctrl}) do command = .Open_Dialog
+	if fw.input_consume_key_press(&host.os.events, .T, {.Ctrl}) do command = .Dark_Theme
 
 	if fw.kit_scroll_col(kit, {id = "gallery", width = fw.size_grow(), height = fw.size_grow(), pad_px = {20, 16}, gap_px = 14}) {
 		if fw.kit_row(kit, {id = "hdr", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
@@ -278,6 +355,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				fw.kit_label(kit, "Tone: Accent", .Accent)
 			}
 		}
+
+		if picked := demo_menus_card(kit, state); picked != .None do command = picked
 
 		if fw.kit_card(kit, {id = "tier1_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 			if fw.kit_row(kit, {id = "tier1_hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
@@ -417,6 +496,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 	}
+
+	demo_run(host, state, command)
 
 	if state.show_modal {
 		scale := host.ui.dpi_scale

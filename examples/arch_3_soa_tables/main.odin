@@ -5,7 +5,7 @@ import fw "../../framework"
 
 // =================================================================================================
 // Architecture Demo 3: Typed Generational Slot-Map + Hot/Cold SoA + Sparse Selection Bitmask
-// Build & run: `build.bat arch && build\arch_3_soa_tables.exe`
+// Build & run: `.\build.bat arch_3`, then `build\debug\arch\arch_3_soa_tables.exe`
 // =================================================================================================
 
 NODE_CAP :: 64 // Fits cleanly in a single `u64` sparse selection bitmask!

@@ -8,7 +8,7 @@ import fw "../../framework"
 
 // =================================================================================================
 // Architecture Demo 6: All 5 Patterns Combined (Layers + Commands + SoA + Schema UI + Async Worker)
-// Build & run: `build.bat arch && build\arch_6_combined.exe`
+// Build & run: `.\build.bat arch_6`, then `build\debug\arch\arch_6_combined.exe`
 // =================================================================================================
 
 LINK_CAP :: 32
@@ -55,10 +55,10 @@ Solve_Result :: struct {
 	solve_ms:   f32,
 }
 
-// LAYER 3: View State (selection bitmask + active handle; never invalidates Document/Derived!)
+// LAYER 3: View State (ticks + active handle; never invalidates Document/Derived!)
 View_State :: struct {
 	active:       Link_Handle,
-	checked_mask: u64,
+	checked_gen:  [LINK_CAP]u16, // Ticked = the generation of the slot, so a tick ends with its link
 	only_enabled: bool,
 }
 
@@ -79,6 +79,7 @@ Studio_State :: struct {
 	submitted_gen: u64,
 	jobs_in:       fw.SPSC_Ring(Solve_Job, 8),
 	results_out:   fw.SPSC_Ring(Solve_Result, 8),
+	wake_sema:     sync.Sema,
 	quit_flag:     bool,
 	start:         time.Tick,
 }
@@ -136,12 +137,11 @@ link_rule_proc :: proc(user_data: rawptr, field_name: string) -> fw.Kit_Field_Ru
 
 worker_proc :: proc(thr: ^thread.Thread) {
 	st := cast(^Studio_State)thr.data
-	for !sync.atomic_load_explicit(&st.quit_flag, .Acquire) {
+	for {
+		sync.sema_wait(&st.wake_sema)
+		if sync.atomic_load_explicit(&st.quit_flag, .Acquire) do break
 		job, ok := fw.spsc_pop(&st.jobs_in)
-		if !ok {
-			time.sleep(2 * time.Millisecond)
-			continue
-		}
+		if !ok do continue // Already taken with an earlier one
 		for {
 			newer, nok := fw.spsc_pop(&st.jobs_in)
 			if !nok do break
@@ -167,25 +167,25 @@ worker_proc :: proc(thr: ^thread.Thread) {
 }
 
 studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
-	// 1. Drain async worker snapshots (ignore stale)
+	// 1. Take every result, also an outdated one, or a drag shows none
 	for {
 		res, ok := fw.spsc_pop(&st.results_out)
 		if !ok do break
-		if res.source_gen >= st.doc.generation do st.derived = res
+		st.derived = res
 	}
+	is_outdated := st.derived.source_gen != st.doc.generation
 
 	st.queue_count = 0
 	kit      := fw.app_kit(host)
-	ctrl     := .Ctrl in host.input.modifiers
-	do_undo  := ctrl && fw.input_consume_key_press(&host.os.events, .Z)
-	do_redo  := ctrl && fw.input_consume_key_press(&host.os.events, .Y)
+	do_undo  := fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
+	do_redo  := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 
 	// 2. Pure read-only UI projection -> emits POD commands into `st.queue`
 	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 16, 14 }, gap_px = 10 }) {
 		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "6. All 5 Patterns Combined — Mini Industrial Link Studio", 15.0)
 			fw.kit_spacer(kit)
-			fw.kit_badge(kit, fmt.tprintf("gen=%d | 1G=%.0f%%", st.doc.generation, st.derived.total_mbps * 0.1), .Danger if st.derived.overloaded else .Success)
+			fw.kit_badge(kit, fmt.tprintf("gen=%d | 1G=%.0f%%%s", st.doc.generation, st.derived.total_mbps * 0.1, "..." if is_outdated else ""), .Danger if st.derived.overloaded else .Success)
 			fw.kit_badge(kit, fmt.tprintf("Tight<40us: %d", st.derived.tight_warn), .Warn if st.derived.tight_warn > 0 else .Neutral)
 		}
 
@@ -217,20 +217,16 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 		}
 
 		if fw.kit_row(kit, { id = "body", width = fw.size_grow(), height = fw.size_grow(), gap_px = 12 }) {
-			// Left: Generational Hot/Cold Table with View Filter & Bitmask Checkboxes
+			// Left: Generational Hot/Cold Table with View Filter & Checkboxes
 			if fw.kit_card(kit, { id = "list", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 12, 10 }, gap_px = 6, flags = { .Scroll_Y } }) {
 				fw.kit_heading(kit, "Links (Hot/Cold SoA)", 13.0)
 				for slot in u16(1) ..< u16(LINK_CAP) {
 					if !st.doc.alive[slot] || (st.view.only_enabled && !st.doc.enabled[slot]) do continue
 					is_act := st.view.active.slot == slot && st.view.active.gen == st.doc.gen[slot]
-					chk    := (st.view.checked_mask & (u64(1) << slot)) != 0
+					chk    := st.view.checked_gen[slot] == st.doc.gen[slot]
 					if fw.kit_row(kit, { id = fmt.tprintf("r_%d", slot), width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
 						if fw.kit_checkbox(kit, fmt.tprintf("##c_%d", slot), &chk).clicked {
-							if chk {
-								st.view.checked_mask |= (u64(1) << slot)
-							} else {
-								st.view.checked_mask &= ~(u64(1) << slot)
-							}
+							st.view.checked_gen[slot] = st.doc.gen[slot] if chk else 0
 						}
 						lbl := fmt.tprintf("%s###b_%d", fw.text_buf_str(&st.doc.name[slot]), slot)
 						if fw.kit_button(kit, lbl, { variant = .Ghost, size = .Sm, selected = is_act }).clicked {
@@ -282,7 +278,10 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 				job.count             += 1
 			}
 		}
-		if fw.spsc_push(&st.jobs_in, job) do st.submitted_gen = st.doc.generation
+		if fw.spsc_push(&st.jobs_in, job) {
+			st.submitted_gen = st.doc.generation
+			sync.sema_post(&st.wake_sema)
+		}
 	}
 }
 
@@ -306,6 +305,7 @@ main :: proc() {
 	thread.start(worker)
 	defer {
 		sync.atomic_store_explicit(&st.quit_flag, true, .Release)
+		sync.sema_post(&st.wake_sema)
 		thread.join(worker)
 		thread.destroy(worker)
 	}

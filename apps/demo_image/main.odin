@@ -24,12 +24,6 @@ VIEWER_CANVAS       :: fw.Canvas_Desc{ zoom_min = 0.1, zoom_max = 32, left_pans 
 VIEWER_FIT_ZOOM_MAX :: f64(2)  // A tiny image does not fill the window
 VIEWER_KEEP_LP      :: f64(48) // Always in view, or a long drag loses the image
 
-load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
-	if tex, ok := fw.image_load_from_file(rhi, rel_path); ok do return tex
-	if tex, ok := fw.image_load_from_file(rhi, fmt.tprintf("../%s", rel_path)); ok do return tex
-	return fw.RHI_TEXTURE_NIL
-}
-
 CHECKER_TILE_PX :: 128
 
 make_checker_texture :: proc(rhi: ^fw.RHI_State) -> fw.RHI_Texture_Handle {
@@ -127,9 +121,10 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 }
 
 viewer_load_textures :: proc(rhi: ^fw.RHI_State, state: ^Image_Viewer_State) {
-	state.textures[0] = load_test_asset(rhi, "assets/test/kodim23.png")
-	state.textures[1] = load_test_asset(rhi, "assets/test/dice.qoi")
-	state.textures[2] = load_test_asset(rhi, "assets/test/dice.png")
+	// In the exe, so it starts from any folder
+	state.textures[0], _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/kodim23.png"))
+	state.textures[1], _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
+	state.textures[2], _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/dice.png"))
 	state.tex_checker = make_checker_texture(rhi)
 }
 
