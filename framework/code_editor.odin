@@ -638,8 +638,11 @@ kit_code_editor :: proc(
 	scroll_x_px := scroll_offset_px.x if has_scroll else 0.0
 	scroll_y_px := scroll_offset_px.y if has_scroll else 0.0
 
+	menu_action, right_clicked := kit_text_menu(kit, editor_id, state.cursor_byte != state.mark_byte, !read_only)
+	menu_moves_caret           := right_clicked && state.cursor_byte == state.mark_byte // Else it is for the selection
+
 	// Click, double click = word, triple click = line, drag
-	if (signal.pressed || signal.dragging) && signal.rect.width_px > 0 {
+	if (signal.pressed || signal.dragging || menu_moves_caret) && signal.rect.width_px > 0 {
 		// Past the edge: keep scrolling and selecting while the button is held.
 		edge_y_px  := clamp(ui.input.mouse_pos_px.y, signal.rect.y_px, signal.rect.y_px + signal.rect.height_px - 1)
 		outside_px := ui.input.mouse_pos_px.y - edge_y_px
@@ -655,7 +658,11 @@ kit_code_editor :: proc(
 		col_bytes := ui_text_byte_for_x(ui, font_px, line_text, rel_x_px, font_id)
 		hit_byte  := line_start + col_bytes
 
-		if signal.pressed {
+		if menu_moves_caret {
+			state.cursor_byte = hit_byte
+			state.mark_byte   = hit_byte
+			state.has_pref_x  = false
+		} else if signal.pressed {
 			if ui.input.click_count >= 3 {
 				state.mark_byte   = line_start
 				state.cursor_byte = line_end
@@ -679,12 +686,18 @@ kit_code_editor :: proc(
 	}
 
 	// In the order they were pressed.
-	if signal.focused {
+	if (signal.focused && ui.menu.id != editor_id) || menu_action != .None {
+		from_menu  := menu_action
 		page_lines := max(int(view_px.y / max(line_height_px, 1.0)) - 1, 1) if (has_scroll && view_px.y > 0) else 15
 
 		for _ in 0 ..< OS_EVENT_CAPACITY {
-			input, has_input := ui_consume_edit_input(ui, true, ui.events.head, ui.events.tail)
-			if !has_input do break
+			input := UI_Edit_Input{ action = from_menu }
+			if from_menu == .None {
+				has_input: bool
+				input, has_input = ui_consume_edit_input(ui, true, ui.events.head, ui.events.tail)
+				if !has_input do break
+			}
+			from_menu = .None
 			ui_request_redraw(ui)
 
 			action     := input.action

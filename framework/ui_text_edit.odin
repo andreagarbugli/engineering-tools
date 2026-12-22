@@ -407,6 +407,7 @@ ui_text_edit_step :: proc(
 	font_size_px: f32,
 	font_id:      Font_Id,
 	max_len:      int = UI_TEXT_EDIT_CAPACITY,
+	menu_action:  UI_Edit_Action = .None, // From kit_text_menu
 ) -> (res: UI_Text_Edit_Result) {
 	assert(max_len > 0 && max_len <= UI_TEXT_EDIT_CAPACITY, "text field longer than UI_TEXT_EDIT_CAPACITY")
 	defer if res.changed || res.committed || res.cancelled {
@@ -476,11 +477,17 @@ ui_text_edit_step :: proc(
 	}
 
 	// In the order they were pressed.
-	accepts_keys := sig.focused || (owned && tabbed)
+	accepts_keys := (sig.focused && ui.menu.id != id) || (owned && tabbed)
+	from_menu    := menu_action
 	for _ in 0 ..< OS_EVENT_CAPACITY {
-		if !accepts_keys do break
-		input, has_input := ui_consume_edit_input(ui, false, first, last)
-		if !has_input do break
+		input := UI_Edit_Input{ action = from_menu }
+		if from_menu == .None {
+			if !accepts_keys do break
+			has_input: bool
+			input, has_input = ui_consume_edit_input(ui, false, first, last)
+			if !has_input do break
+		}
+		from_menu   = .None
 		extend_sel := input.extend_selection
 
 		if input.action == .None {

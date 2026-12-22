@@ -6,8 +6,6 @@ import "core:fmt"
 import "core:math"
 import "core:strconv"
 import "core:strings"
-import "core:unicode"
-import "core:unicode/utf8"
 
 // =================================================================================================
 // Widget Kit
@@ -523,7 +521,9 @@ kit_text_field_raw :: proc(
     }
     id  := ui_id_from_string(ui, id_str, loc)
     sig  = ui_interact(ui, id, flags)
-    res  = ui_text_edit_step(ui, id, sig, display_val, pad_x, font_px, font_id, max_len)
+    has_selection  := ui.text_edit.id == id && ui.text_edit.cursor != ui.text_edit.mark
+    menu_action, _ := kit_text_menu(kit, id, has_selection)
+    res  = ui_text_edit_step(ui, id, sig, display_val, pad_x, font_px, font_id, max_len, menu_action)
 
     ed := &ui.text_edit
     is_editing := res.editing && ed.id == id
@@ -1332,16 +1332,11 @@ kit_dropdown :: proc(
     flags   := UI_Box_Flags{ .Clickable, .Focusable, .Clip_Children }
     sig     := ui_interact(ui, drop_id, flags)
     opens   := sig.clicked
-    if sig.focused && !opens {
+    if sig.focused && !opens && ui.menu.id != drop_id {
         opens = input_consume_key_press(ui.events, .Down) || input_consume_key_press(ui.events, .Up)
     }
-    just_opened := opens && ui.open_popup_id != drop_id
-    if just_opened {
-        ui.open_popup_id = drop_id
-        ui.popup_cursor  = cur_idx
-        ui.needs_redraw  = true
-    }
-    is_open := ui.open_popup_id == drop_id
+    if opens do kit_menu_open(ui, drop_id, sig.rect, by_mouse = false, cursor = cur_idx)
+    is_open := ui.menu.id == drop_id
 
     // As wide as the widest option, so picking does not move it.
     PAD_X      :: f32(10.0)
@@ -1383,99 +1378,17 @@ kit_dropdown :: proc(
         kit_icon_color(kit, .Chevron_Down, CHEVRON_W, theme.dim)
     }
 
-    if !is_open || sig.rect.width_px <= 0 do return false
+    if !is_open do return false
 
-    item_h_px := theme.control_h_px[.Sm]
-    ITEM_GAP  :: f32(2.0)
-    list_h    := f32(len(options)) * (item_h_px + ITEM_GAP) - ITEM_GAP
-    margin_px := 4.0 * scale
-    anchor    := sig.rect
-    pop_w     := max(anchor.width_px, 140.0 * scale)
-    pop_h     := min(list_h + 10.0, KIT_DROPDOWN_MAX_H_PX) * scale
-    pop_x     := clamp(anchor.x_px, margin_px, max(ui.viewport_size_px.x - pop_w - margin_px, margin_px))
-    pop_y     := anchor.y_px + anchor.height_px + 2.0 * scale
-    if pop_y + pop_h > ui.viewport_size_px.y - margin_px {
-        pop_y = max(anchor.y_px - pop_h - 2.0 * scale, margin_px)
+    items := make([]Kit_Menu_Item, len(options), context.temp_allocator)
+    for option, idx in options {
+        items[idx] = { id = u32(idx + 1), label = option, flags = { .Checked } if idx == cur_idx else {} }
     }
-    pop_rect := UI_Rect{ x_px = pop_x, y_px = pop_y, width_px = pop_w, height_px = pop_h }
+    picked := int(kit_menu(kit, drop_id, items, sig.rect.width_px, KIT_DROPDOWN_MAX_H_PX * scale)) - 1
+    if picked < 0 do return false
 
-    picked := INDEX_NONE
-    closes := input_consume_press_outside_rect(ui.events, ui.window, pop_rect, ui_layer(ui) + 1)
-    if ui_overlay(ui, {
-        id            = fmt.tprintf("%s_pop", id_str),
-        floating_rect = pop_rect,
-        pad_px        = { 5, 5 },
-        gap_px        = ITEM_GAP,
-        flags         = { .Scroll_Y },
-        style         = style_popover(theme),
-    }, modal = true) {
-        list_id     := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
-        cursor_prev := ui.popup_cursor
-        for _ in 0 ..< OS_EVENT_CAPACITY {
-            if input_consume_key_press(ui.events, .Down, {}, true) {
-                ui.popup_cursor += 1
-            } else if input_consume_key_press(ui.events, .Up, {}, true) {
-                ui.popup_cursor -= 1
-            } else if input_consume_key_press(ui.events, .Home) {
-                ui.popup_cursor = 0
-            } else if input_consume_key_press(ui.events, .End) {
-                ui.popup_cursor = len(options) - 1
-            } else if letter, has_letter := input_consume_text_char(ui.events, ui.window); has_letter {
-                for step in 1 ..= len(options) {
-                    idx := (ui.popup_cursor + step) % len(options)
-                    first, _ := utf8.decode_rune_in_string(options[idx])
-                    if unicode.to_lower(first) == unicode.to_lower(letter) {
-                        ui.popup_cursor = idx
-                        break
-                    }
-                }
-            } else {
-                break
-            }
-            ui.popup_cursor = clamp(ui.popup_cursor, 0, len(options) - 1)
-        }
-        if input_consume_key_press(ui.events, .Enter) || input_consume_key_press(ui.events, .Space) do picked = ui.popup_cursor
-        if input_consume_key_press(ui.events, .Escape) do closes = true
-
-        if ui.popup_cursor != cursor_prev || just_opened {
-            row_top := f32(ui.popup_cursor) * (item_h_px + ITEM_GAP) * scale
-            ui_scroll_show_range(ui, list_id, row_top, row_top + (item_h_px + 10.0) * scale)
-        }
-
-        for option, opt_idx in options {
-            item_id  := ui_id_from_int(ui, "__opt", opt_idx)
-            item_sig := ui_interact(ui, item_id, { .Clickable })
-            if item_sig.hovered && ui.input.mouse_pos_px != ui.input.prev_mouse_pos_px do ui.popup_cursor = opt_idx
-            if item_sig.clicked do picked = opt_idx
-
-            is_cursor := opt_idx == ui.popup_cursor
-            state     := kit_control_state(item_sig, opt_idx == cur_idx && !is_cursor)
-            if is_cursor && state != .Active do state = .Hover
-            item_style, item_parts := kit_control_style(theme, .Item, state)
-            item_style.font_id        = .Sans_500 if opt_idx == cur_idx else .Sans_400
-            item_style.font_size_px   = font_px
-            item_style.text_vcentered = true
-            if opt_idx == cur_idx do item_style.text_color = theme.lime_line
-            _ = ui_push_box(ui, {
-                id     = item_id,
-                flags  = { .Clickable, .Draw_Text, .Clip_Children } | item_parts,
-                size   = { size_grow(), size_px(item_h_px) },
-                pad_px = { 7, 0 },
-                style  = item_style,
-                text   = option,
-            })
-        }
-    }
-
-    if picked >= 0 {
-        closes    = true
-        changed   = picked != selected^
-        selected^ = picked
-    }
-    if closes {
-        ui.open_popup_id = UI_ID_NIL
-        ui.needs_redraw  = true
-    }
+    changed   = picked != selected^
+    selected^ = picked
     return changed
 }
 

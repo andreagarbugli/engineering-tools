@@ -220,6 +220,121 @@ test_field_never_loses_an_edit :: proc(t: ^testing.T) {
     testing.expect_value(t, scene.number, 7)
 }
 
+@(private = "file", rodata)
+TEST_SUBMENU := [?]Kit_Menu_Item{ { id = 11, label = "Alpha" }, { id = 12, label = "Beta" }, { id = 13, label = "Gamma" } }
+
+// Right click on a box of 300 x 400
+@(private = "file")
+rig_menu_frame :: proc(rig: ^Test_Rig) -> (picked: u32) {
+    kit    := rig_begin(rig)
+    box_id := ui_id_from_string(kit.ui, "target")
+    items  := [?]Kit_Menu_Item{
+        { id = 1, label = "Open" },
+        {},
+        { id = 2, label = "Off", flags = { .Disabled } },
+        { label = "More", children = TEST_SUBMENU[:] },
+        { id = 3, label = "Move" },
+        { id = 4, label = "Quit" },
+    }
+    _ = ui_push_box(kit.ui, { id = box_id, size = { size_px(300), size_px(400) } })
+    picked = kit_context_menu(kit, box_id, items[:])
+    rig_end(rig)
+    return picked
+}
+
+@(private = "file")
+rig_menu_row :: proc(rig: ^Test_Rig, label: string) -> (center_px: [2]f32) {
+    for box_idx in 0 ..< rig.ui.box_count {
+        rect := rig.ui.boxes[box_idx].rect
+        if rig.ui.box_draws[box_idx].text == label do center_px = { rect.x_px + rect.width_px / 2, rect.y_px + rect.height_px / 2 }
+    }
+    return center_px
+}
+
+@(test)
+test_menu_submenu_waits_for_a_diagonal_mouse :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    menu := &rig.ui.menu
+    _ = rig_menu_frame(rig)
+    rig_button(rig, { 100, 100 }, true, .Right)
+    _ = rig_menu_frame(rig)
+    more_px := rig_menu_row(rig, "More")
+    rig_move(rig, more_px)
+    for _ in 0 ..< 20 do _ = rig_menu_frame(rig)
+    testing.expect_value(t, menu.level_count, 2)
+    testing.expect(t, !rig.ui.animating && !rig.ui.needs_redraw) // Open and at rest: idle
+
+    // Over "Move" and "Quit" to the last row of the submenu
+    gamma_px := rig_menu_row(rig, "Gamma")
+    for step in 1 ..= 12 {
+        rig_move(rig, more_px + (gamma_px - more_px) * (f32(step) / 12))
+        _ = rig_menu_frame(rig)
+        testing.expect_value(t, menu.cursor[0], 3)
+    }
+    testing.expect_value(t, menu.cursor[1], 2)
+
+    // Straight down is not on the way
+    rig_move(rig, more_px)
+    _ = rig_menu_frame(rig)
+    rig_move(rig, { more_px.x - 40, rig_menu_row(rig, "Move").y })
+    _ = rig_menu_frame(rig)
+    testing.expect_value(t, menu.cursor[0], 4)
+    testing.expect_value(t, menu.level_count, 1)
+}
+
+@(test)
+test_menu_takes_keys_in_the_order_pressed :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    _ = rig_menu_frame(rig)
+    rig_button(rig, { 100, 100 }, true, .Right)
+    _ = rig_menu_frame(rig)
+    for key in ([?]Key_Code{ .Down, .Down, .Right, .Down, .Enter }) do rig_key(rig, key) // All in one slow frame
+    testing.expect_value(t, rig_menu_frame(rig), 12)
+    testing.expect_value(t, rig.ui.menu.id, UI_ID_NIL)
+}
+
+@(test)
+test_menu_leaves_the_text_field_open :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    buf := text_buf_make(32, "hello")
+    frame :: proc(rig: ^Test_Rig, buf: ^Text_Buf(32)) {
+        kit := rig_begin(rig)
+        _ = kit_text_field(kit, "field", buf, width = size_px(200))
+        rig_end(rig)
+    }
+    frame(rig, &buf)
+    rig_button(rig, { 50, 10 }, true)
+    rig_button(rig, { 50, 10 }, false)
+    for _ in 0 ..< 2 do frame(rig, &buf)
+    rig_key(rig, .A, { .Ctrl })
+    frame(rig, &buf)
+    rig_button(rig, { 50, 10 }, true, .Right)
+    for _ in 0 ..< 3 do frame(rig, &buf)
+    testing.expect(t, rig.ui.menu.id != UI_ID_NIL && rig.ui.menu.id == rig.ui.text_edit.id)
+
+    cut_px := rig_menu_row(rig, "Cut")
+    rig_move(rig, cut_px)
+    rig_button(rig, cut_px, true)
+    frame(rig, &buf)
+    rig_button(rig, cut_px, false)
+    frame(rig, &buf)
+    testing.expect_value(t, buf.len, 0) // The whole selection, so it was still there
+
+    // Still being edited, and the space that picks a row is not typed
+    rig_type(rig, "a")
+    frame(rig, &buf)
+    rig_key(rig, .Menu)
+    rig_type(rig, "s")
+    rig_key(rig, .Space)
+    rig_type(rig, " ")
+    for _ in 0 ..< 2 do frame(rig, &buf)
+    testing.expect_value(t, text_buf_str(&buf), "a")
+    testing.expect(t, rig.ui.text_edit.mark != rig.ui.text_edit.cursor) // Select all
+}
+
 @(test)
 test_inspector_edits_every_number_type :: proc(t: ^testing.T) {
     Numbers :: struct {

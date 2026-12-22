@@ -138,9 +138,7 @@ Dock_State :: struct {
     drag:                     Dock_Drag_State,
     splitter_grab_px:         f32, // Offset of the cursor when grabbed, so nothing jumps
     add_popup_group:          i32, // DOCK_NODE_NIL = closed, also below
-    add_popup_anchor_px:      [2]f32,
-    overflow_popup_group:     i32,
-    overflow_popup_anchor_px: [2]f32,
+    add_popup_anchor:         UI_Rect,
     settings_popup_group:     i32,
     pending_reveal_group:     i32, // Scroll its active tab into view
 
@@ -201,7 +199,6 @@ dock_show_tree :: proc(dock: ^Dock_State, tree: Dock_Tree) {
     dock.active_tab_rects     = {}
     dock.drag                 = {}
     dock.add_popup_group      = DOCK_NODE_NIL
-    dock.overflow_popup_group = DOCK_NODE_NIL
     dock.settings_popup_group = DOCK_NODE_NIL
     dock.pending_reveal_group = DOCK_NODE_NIL
 }

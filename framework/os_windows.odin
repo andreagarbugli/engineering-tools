@@ -64,6 +64,7 @@ w32_vk_to_key := [256]Key_Code{
     w32.VK_MENU      = .Alt,
     w32.VK_LWIN      = .Super,
     w32.VK_RWIN      = .Super,
+    w32.VK_APPS      = .Menu,
     w32.VK_OEM_PLUS  = .Plus,
     w32.VK_ADD       = .Plus,
     w32.VK_OEM_MINUS = .Minus,

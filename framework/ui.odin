@@ -320,8 +320,8 @@ UI_State :: struct {
     active_button:        Mouse_Button, // Holds active_id; .Left when nothing does
     active_drag_start_px: [2]f32,
     drag_start_value:     f64,   // For kit_drag
-    open_popup_id:        UI_Id,
-    popup_cursor:         int,   // Row the keyboard is on
+    menu:                 UI_Menu_State, // menu.odin
+    context_layer_min:    u8,    // Like pointer_layer_min, but an open menu does not count
     tooltip_id:           UI_Id,
     tooltip_wait_s:       f32,   // Mouse at rest on the owner
     tooltip_seen:         bool,
@@ -791,7 +791,7 @@ ui_route_pointer :: proc(ui: ^UI_State) {
         }
         event.ui_target = ui.boxes[target].id if target != UI_BOX_NIL else UI_ID_NIL
         event.ui_layer  = layer
-        if ui.text_edit.id != UI_ID_NIL && event.ui_target != ui.text_edit.id && ui.pointer_floor_layer == 0 {
+        if ui.text_edit.id != UI_ID_NIL && event.ui_target != ui.text_edit.id && ui.pointer_floor_layer == 0 && ui.menu.id != ui.text_edit.id {
             ui.text_edit_blur = true
         }
     }
@@ -889,6 +889,8 @@ ui_begin_frame :: proc(
     }
 
     ui_route_pointer(ui) // Last use of the previous frame's boxes
+    ui.context_layer_min = max(ui.menu.layer, ui.pointer_floor_layer) if ui.menu.id != UI_ID_NIL else ui.pointer_layer_min
+    ui.menu.stepped      = false
 
     // The nil box is magenta, in case it is ever drawn.
     ui.max_layer_used  = 0
@@ -943,6 +945,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
         if ui.focus_id == ui.text_edit.id do ui.focus_id = UI_ID_NIL
         ui.text_edit.id = UI_ID_NIL
     }
+    if !ui.menu.stepped do ui.menu.id = UI_ID_NIL // Its owner is gone
 
     ui_layout_solve(ui)
 
@@ -1324,12 +1327,13 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
         ui.needs_redraw = true
     }
 
-    sig.focused       = focusable && ui.focus_id == id && ui_keyboard_allowed(ui)
+    owns_menu        := ui.menu.id == id // Keeps the focus, but the keys go to the menu
+    sig.focused       = focusable && ui.focus_id == id && (ui_keyboard_allowed(ui) || owns_menu)
     sig.focus_visible = sig.focused && ui.focus_by_keyboard
     if .Editable in flags && (sig.hovered || sig.active) {
         ui.desired_cursor = .IBeam
     }
-    if sig.focused && .Clickable in flags && .Editable not_in flags {
+    if sig.focused && !owns_menu && .Clickable in flags && .Editable not_in flags {
         if input_consume_key_press(ui.events, .Space) || input_consume_key_press(ui.events, .Enter) {
             sig.clicked = true
         }
