@@ -70,10 +70,12 @@ dock_strip_button :: proc(
     selected  := false,
     disabled  := false,
     icon_px:  f32 = 12.5,
+    tooltip   := "",
 ) -> UI_Signal {
     flags := UI_Box_Flags{ .Draw_Text }
     if !disabled do flags += { .Clickable }
     sig := ui_interact(kit.ui, id, flags)
+    if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.rect, tooltip)
     style, parts := kit_control_style(kit.theme, .Ghost, kit_control_state(sig, selected, disabled))
     style.radii_px      = radii_all(kit.theme.radius_item_px)
     style.font_id       = .Icons
@@ -324,7 +326,7 @@ kit_dock_group :: proc(
                         if info != nil && info.has_settings {
                             gear_id := ui_id_from_string(ui, "__tab_gear")
                             if is_active {
-                                if dock_strip_button(kit, gear_id, .Settings, { 18, 18 }, dock.settings_popup_group == group_idx, icon_px = 12.0).clicked {
+                                if dock_strip_button(kit, gear_id, .Settings, { 18, 18 }, dock.settings_popup_group == group_idx, icon_px = 12.0, tooltip = "Settings").clicked {
                                     dock.add_popup_group      = DOCK_NODE_NIL
                                     dock.settings_popup_group = group_idx
                                     changed                   = true
@@ -345,7 +347,8 @@ kit_dock_group :: proc(
                         } else if can_close {
                             close_id := ui_id_from_string(ui, "__tab_x")
                             if desc.tab_close_mode == .Always || is_active || tab_row_hovered {
-                                if dock_strip_button(kit, close_id, .Close, { 18, 18 }, icon_px = 12.0).clicked {
+                                takes_key := is_active && tree.focused_group == group_idx
+                                if dock_strip_button(kit, close_id, .Close, { 18, 18 }, icon_px = 12.0, tooltip = "Close (Ctrl+W)" if takes_key else "Close").clicked {
                                     close_tab_idx = tab_idx
                                 }
                             } else {
@@ -385,7 +388,7 @@ kit_dock_group :: proc(
                 switch desc.tab_overflow {
                 case .Scroll_And_Menu:
                     ovf_id  := ui_id_from_int(ui, "dock_ovf", int(group_idx))
-                    ovf_sig := dock_strip_button(kit, ovf_id, .Chevron_Down, { 20, 20 }, ui.menu.id == ovf_id)
+                    ovf_sig := dock_strip_button(kit, ovf_id, .Chevron_Down, { 20, 20 }, ui.menu.id == ovf_id, tooltip = "All tabs")
                     if ovf_sig.clicked do kit_menu_open(ui, ovf_id, ovf_sig.rect, by_mouse = false, align = .End, cursor = group.active_tab)
                     if ui.menu.id == ovf_id {
                         items := make([]Kit_Menu_Item, group.tab_count, context.temp_allocator)
@@ -423,7 +426,7 @@ kit_dock_group :: proc(
             // Right: '+' and maximize, always in reach
             if .Hide_Add_Button not_in desc.flags {
                 add_open := dock.add_popup_group == group_idx
-                add_sig  := dock_strip_button(kit, ui_id_from_int(ui, "dock_add", int(group_idx)), .Plus, { 22, 20 }, add_open, icon_px = 13.5)
+                add_sig  := dock_strip_button(kit, ui_id_from_int(ui, "dock_add", int(group_idx)), .Plus, { 22, 20 }, add_open, icon_px = 13.5, tooltip = "Add a view")
                 if add_sig.clicked {
                     dock.add_popup_group  = group_idx
                     dock.add_popup_anchor = add_sig.rect
@@ -432,7 +435,7 @@ kit_dock_group :: proc(
             }
 
             if .Hide_Max_Button not_in desc.flags {
-                if dock_strip_button(kit, ui_id_from_int(ui, "dock_max", int(group_idx)), .Contract if is_maximized else .Expand, { 22, 20 }, is_maximized).clicked {
+                if dock_strip_button(kit, ui_id_from_int(ui, "dock_max", int(group_idx)), .Contract if is_maximized else .Expand, { 22, 20 }, is_maximized, tooltip = "Restore" if is_maximized else "Maximize").clicked {
                     toggle_max = true
                 }
             }

@@ -264,7 +264,7 @@ kit_debug_hud :: proc(app: ^App) {
 		if ui_row(ui, { id_override = drag_id, width = size_grow(), gap_px = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
 			kit_heading(kit, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_px[.Control])
 			kit_spacer(kit)
-			if kit_icon_button(kit, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm }).clicked {
+			if kit_icon_button(kit, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm, tooltip = "Dock at the side" }).clicked {
 				app.devtools.floating = false
 			}
 			if kit_icon_button(kit, "dbg_close", .Close, { variant = .Ghost, size = .Sm }).clicked {

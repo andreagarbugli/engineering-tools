@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:math"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // =================================================================================================
 // Widget Kit
@@ -41,6 +42,7 @@ Kit_Button_Desc :: struct {
     disabled:     bool,
     selected:     bool, // Open menu, active mode
     align_left:   bool,
+    tooltip:      string,
 }
 
 // UTF-8 text in a fixed buffer, for kit_text_field and kit_inspect_struct.
@@ -391,6 +393,8 @@ kit_button_box :: proc(
     style.text_centered    = !desc.align_left
     style.text_vcentered   = desc.align_left
     style.text_offset_y_px = 1.0 if sig.active else 0
+
+    if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.rect, desc.tooltip)
 
     height_px := theme.control_h_px[desc.size]
     _ = ui_push_box(kit.ui, {
@@ -1392,56 +1396,79 @@ kit_dropdown :: proc(
     return changed
 }
 
-KIT_TOOLTIP_DELAY_S :: f32(0.35)
+KIT_TOOLTIP_DELAY_S :: f32(0.45)
+KIT_TOOLTIP_WARM_MS :: 400 // So soon after another one there is no delay: moving along a toolbar
+KIT_TOOLTIP_PAD_LP  :: [2]f32{ 7, 4 }
 
-// After a moment at rest, so crossing a toolbar does not flash one per button.
+// For what is under the mouse now. Buttons have `tooltip` in their desc, and cut-off text needs nothing.
+kit_tooltip_offer :: proc(ui: ^UI_State, id: UI_Id, anchor: UI_Rect, text: string) {
+    if len(text) == 0 do return
+    ui.tooltip.id     = id
+    ui.tooltip.anchor = anchor
+    ui.tooltip.text   = text
+}
+
+// Below the mouse, for something that is not a box.
 kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_location) {
-    if !show || len(text) == 0 do return
-    theme  := kit.theme
-    ui     := kit.ui
-    scale  := ui.dpi_scale
-    tip_id := ui_id_from_string(ui, "__tooltip", loc)
+    if !show do return
+    mouse_px := kit.ui.input.mouse_pos_px
+    kit_tooltip_offer(kit.ui, ui_id_from_string(kit.ui, "__tooltip", loc), { mouse_px.x, mouse_px.y, 1, 16 * kit.ui.dpi_scale }, text)
+}
 
-    if ui.tooltip_id != tip_id {
-        ui.tooltip_id     = tip_id
-        ui.tooltip_wait_s = 0
+// Last in the frame.
+@(private)
+kit_tooltip_show :: proc(kit: UI_Kit) {
+    ui, theme, scale := kit.ui, kit.theme, kit.ui.dpi_scale
+    tip    := &ui.tooltip
+    is_cut := tip.id == UI_ID_NIL && tip.cut_id != UI_ID_NIL
+    if is_cut do kit_tooltip_offer(ui, tip.cut_id, tip.cut_rect, text_buf_str(&tip.cut_text))
+
+    if tip.id != tip.timed_id {
+        is_warm     := time.duration_milliseconds(time.tick_since(tip.shown_at)) < KIT_TOOLTIP_WARM_MS
+        tip.timed_id = tip.id
+        tip.wait_s   = KIT_TOOLTIP_DELAY_S if is_warm else 0
+        tip.muted    = false
     }
-    ui.tooltip_seen    = true
-    ui.tooltip_wait_s += ui.dt_s
-    if ui.tooltip_wait_s < KIT_TOOLTIP_DELAY_S {
-        ui.animating = true // Frames until the delay has passed
+    if ui.active_id != UI_ID_NIL do tip.muted = true // Also while something is dragged over it
+    if tip.id == UI_ID_NIL || tip.muted do return
+    tip.wait_s += ui.dt_s
+    if tip.wait_s < KIT_TOOLTIP_DELAY_S {
+        ui.animating = true
         return
     }
+    tip.shown_at = time.tick_now()
 
-    font_px := theme.text_px[.Small] * scale
-    text_sz := ui_measure_text(ui, font_px, text, .Sans_400)
-    pad_x   := 8.0 * scale
-    pad_y   := 5.0 * scale
-    tip_w   := math.ceil(text_sz.x) + pad_x * 2.0
-    tip_h   := math.ceil(text_sz.y) + pad_y * 2.0
+    style := style_popover(theme)
+    style.shadow_offset_px = { 0, 4 }
+    style.shadow_blur_px   = 12
+    style.font_id          = tip.cut_font_id if is_cut else .Sans_400
+    style.font_size_px     = tip.cut_font_px if is_cut else theme.text_px[.Small]
+    style.text_centered    = true
+    style.text_color       = theme.ink
 
-    tip_x := clamp(ui.input.mouse_pos_px.x + 12.0 * scale, 4.0 * scale, max(ui.viewport_size_px.x - tip_w - 4.0 * scale, 4.0 * scale))
-    tip_y := ui.input.mouse_pos_px.y + 18.0 * scale
-    if tip_y + tip_h > ui.viewport_size_px.y - 4.0 * scale {
-        tip_y = max(ui.input.mouse_pos_px.y - tip_h - 8.0 * scale, 4.0 * scale)
+    text_px := ui_measure_text(ui, style.font_size_px * scale, tip.text, style.font_id)
+    pad_px  := KIT_TOOLTIP_PAD_LP * scale
+    size_px := [2]f32{ math.ceil(text_px.x), math.ceil(text_px.y) } + pad_px * 2
+    rect: UI_Rect
+    if is_cut {
+        // Over the cut-off text, letter on letter, as if the box had room for it.
+        middle_px := tip.anchor.y_px + tip.anchor.height_px * 0.5
+        rect       = ui_popup_rect(ui, { x_px = tip.anchor.x_px - pad_px.x, y_px = middle_px - size_px.y * 0.5 }, size_px)
+    } else {
+        centered      := tip.anchor
+        centered.x_px += (tip.anchor.width_px - size_px.x) * 0.5
+        rect           = ui_popup_rect(ui, centered, size_px)
     }
 
-    tip_style := style_popover(theme)
-    tip_style.shadow_offset_px = { 0, 4 }
-    tip_style.shadow_blur_px   = 12
-    tip_style.font_id          = .Sans_400
-    tip_style.font_size_px     = theme.text_px[.Small]
-    tip_style.text_centered    = true
-    tip_style.text_color       = theme.ink
     ui_push_parent(ui, UI_BOX_ROOT)
     defer ui_pop_parent(ui)
     _ = ui_push_box(ui, {
-        id            = tip_id,
-        flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text },
+        id            = ui_id_from_string(ui, "__tooltip"),
+        flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text, .Clip_Children },
         layer         = UI_LAYER_COUNT - 1,
-        floating_rect = { tip_x, tip_y, tip_w, tip_h },
-        style         = tip_style,
-        text          = text,
+        floating_rect = rect,
+        style         = style,
+        text          = tip.text,
     })
 }
 

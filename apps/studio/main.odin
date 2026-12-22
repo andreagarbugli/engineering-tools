@@ -38,7 +38,8 @@
       fonts/                     Built-in default IBM Plex Sans & Mono TTFs.
 
     apps/studio/                 Engineering studio stress-test app (`package main`)
-      main.odin                  Bootstrap, Alloc_Counter (0/frame), shortcuts, event loop.
+      main.odin                  Bootstrap, Alloc_Counter (0/frame), event loop.
+      actions.odin               Table of actions: menu bar, keys and the list of shortcuts come from it.
       bench.odin                 `--bench canvas`: whole frames with the load of a timeline and a node graph.
       studio.odin                Domain demo structs, theme sync, view dispatch, perf HUD.
       dock_test.odin             On-demand `@(test)` 200-random-moves fuzzer (`odin test apps/studio`).
@@ -70,17 +71,11 @@
       * Cold first frame: < 200 ms          * 100k primitives: < 2.0 ms GPU
       * 20k glyphs:       < 1.0 ms CPU      * Heavy views (M4): < 8.0 ms p99
 
-  ACTIVE SHORTCUTS (apps/studio)
-  ------------------------------
-    Ctrl + +/- / 0   Global UI zoom (75%..400% in 12.5% steps; 0 resets to 100%)
-    Alt  + 1..9      Switch workspace template
-    Ctrl + Tab       Next tab of the focused pane (+ Shift: previous); Ctrl + W closes the tab
-    Ctrl + Z / Y     Undo / redo (project, or the text editor that has the focus)
+  SHORTCUTS: the table in actions.odin, or F1 in the studio. Widgets have their own:
+  ---------------------------------------------------------------------------------
     Ctrl + F         Find in the text editor; Ctrl + G / Shift: next / previous match
     Ctrl + /         Comment or uncomment lines in the text editor
     Tab / Shift+Tab  Next / previous control; arrows change a slider, list or table selection
-    F3               Toggle DevTools (timing, box tree, box picker)
-    F11              Toggle borderless fullscreen
     Esc              Cancel drag / popup / text edit (never quits)
 
 ====================================================================================================
@@ -249,15 +244,11 @@ Alloc_Counter :: struct {
 	in_frame:          bool,
 }
 
-// Can be changed in the title bar.
+// Can be changed in the View menu.
 STUDIO_DOCK_DESC :: fw.Dock_UI_Desc {
 	tab_style      = .Underline,
 	tab_close_mode = .Active_Or_Hover,
 }
-
-@(rodata)
-STUDIO_TAB_STYLE_NAMES := [?]string{"Underline", "Pill", "Folder"}
-#assert(len(STUDIO_TAB_STYLE_NAMES) == len(fw.Dock_Tab_Style))
 
 // More than twice the peak in `--bench canvas` (48k in the node graph). One bar per column in 64 lanes (164k)
 // misses the 8 ms budget anyway.
@@ -285,6 +276,8 @@ App_State :: struct {
 	flat_style:     bool,
 	dock_desc:      fw.Dock_UI_Desc,
 	title_workspace: int, // -1 = not set yet
+	picked_action:   Studio_Action, // By a button or menu, runs before the next frame
+	keys_open:       bool,
 }
 
 alloc_counter: Alloc_Counter
@@ -560,7 +553,7 @@ main :: proc() {
 			title            = "Engineering Tools",
 			theme_kind       = app.theme_kind,
 			devtools         = .Always,
-			debug_hud_key    = .F3, // F11 is fullscreen here
+			debug_hud_key    = STUDIO_ACTIONS[.Devtools].keys[0].key,
 			custom_title_bar = true,
 			prim_capacity    = STUDIO_PRIM_COUNT_MAX,
 		},
@@ -593,7 +586,9 @@ main :: proc() {
 			if worker_pump(&app.worker, &app.model) {
 				fw.app_request_redraw(&app.host)
 			}
-			app_handle_shortcuts(app)
+			studio_run_action(app, app.picked_action)
+			app.picked_action = .None
+			studio_handle_keys(app)
 			if fw.os_should_quit(&app.host.os) do break
 
 			app.host.frame_alloc_count = alloc_counter.alloc_frame_count
@@ -601,6 +596,7 @@ main :: proc() {
 				studio_build_scene(app)
 				fw.app_end_frame(&app.host)
 				studio_apply_commands(app)
+				if app.picked_action != .None do fw.app_request_redraw(&app.host)
 				studio_update_title(app)
 
 				if !first_frame_done {
@@ -610,52 +606,6 @@ main :: proc() {
 					alloc_counter.in_frame = true
 				}
 			}
-		}
-	}
-}
-
-app_handle_shortcuts :: proc(app: ^App_State) {
-	host := &app.host
-	editing_code :=
-		(app.script_editor.scroll_id != fw.UI_ID_NIL && host.ui.focus_id == app.script_editor.scroll_id) ||
-		(app.notes_editor.scroll_id  != fw.UI_ID_NIL && host.ui.focus_id == app.notes_editor.scroll_id)
-	if fw.input_consume_key_press(&host.os.events, .F11) {
-		fw.os_window_toggle_fullscreen(&host.os, host.window)
-		fw.app_request_redraw(host)
-	}
-
-	ctrl := fw.Key_Modifier_Set{.Ctrl}
-	new_zoom := host.ui_zoom
-	if fw.input_consume_key_press(&host.os.events, .Plus, ctrl, true) ||
-	   fw.input_consume_key_press(&host.os.events, .Plus, {.Ctrl, .Shift}, true) {
-		new_zoom = min(host.ui_zoom + 0.125, 4.0)
-	} else if fw.input_consume_key_press(&host.os.events, .Minus, ctrl, true) {
-		new_zoom = max(host.ui_zoom - 0.125, 0.75)
-	} else if fw.input_consume_key_press(&host.os.events, .Digit_0, ctrl) {
-		new_zoom = 1.0
-	}
-	if new_zoom != host.ui_zoom {
-		host.ui_zoom = new_zoom
-		fw.app_request_redraw(host)
-	}
-
-	if host.ui.text_edit.id == fw.UI_ID_NIL && !editing_code {
-		if fw.input_consume_key_press(&host.os.events, .Z, ctrl, true) {
-			cmd_push(&app.cmds, Cmd_Undo{})
-			fw.app_request_redraw(host)
-		} else if fw.input_consume_key_press(&host.os.events, .Y, ctrl, true) ||
-		   fw.input_consume_key_press(&host.os.events, .Z, {.Ctrl, .Shift}, true) {
-			cmd_push(&app.cmds, Cmd_Redo{})
-			fw.app_request_redraw(host)
-		}
-	}
-
-	for i in 0 ..< min(app.dock.template_count, 9) {
-		digit_key := fw.Key_Code(int(fw.Key_Code.Digit_1) + i)
-		if fw.input_consume_key_press(&host.os.events, digit_key, {.Alt}) {
-			fw.dock_select_workspace(&app.dock, i)
-			fw.app_request_redraw(host)
-			break
 		}
 	}
 }

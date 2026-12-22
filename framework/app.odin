@@ -358,6 +358,8 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
         }
     }
 
+    kit_tooltip_show(app_kit(app))
+
     // Last: fields, popups, dialogs and drags get this Escape first.
     if .Quit_On_Escape in app.flags && input_consume_key_press(&app.os.events, .Escape) {
         app.os.should_quit = true

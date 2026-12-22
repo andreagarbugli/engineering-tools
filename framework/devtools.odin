@@ -188,7 +188,7 @@ devtools_details :: proc(kit: UI_Kit, app_theme: ^UI_Theme, box_idx: i32) {
         place := fmt.tprintf("%s:%d", loc.file_path[strings.last_index_any(loc.file_path, "/\\") + 1:], loc.line)
         if kit_row(kit, { id = "dt_loc", width = size_grow(), gap_px = 6, cross_align = .Center }) {
             kit_mono(kit, place, .Accent, small)
-            if kit_icon_button(kit, "dt_copy", .Copy, { variant = .Ghost, size = .Sm }, 12).clicked {
+            if kit_icon_button(kit, "dt_copy", .Copy, { variant = .Ghost, size = .Sm, tooltip = "Copy the place in the code" }, 12).clicked {
                 _ = ui_clipboard_set(ui, place)
             }
         }
@@ -332,10 +332,10 @@ kit_devtools :: proc(app: ^App) {
         if kit_row(kit, { id = "dt_head", width = size_grow(), gap_px = 4, cross_align = .Center }) {
             kit_heading(kit, "DevTools", theme.text_px[.Control])
             kit_spacer(kit)
-            if kit_icon_button(kit, "dt_pick", .Crosshair, { variant = .Ghost, size = .Sm, selected = dt.picking }).clicked {
+            if kit_icon_button(kit, "dt_pick", .Crosshair, { variant = .Ghost, size = .Sm, selected = dt.picking, tooltip = "Pick a box in the window" }).clicked {
                 dt.picking = !dt.picking
             }
-            if kit_icon_button(kit, "dt_float", .Window, { variant = .Ghost, size = .Sm }).clicked {
+            if kit_icon_button(kit, "dt_float", .Window, { variant = .Ghost, size = .Sm, tooltip = "Small panel over the app" }).clicked {
                 dt.floating = true
             }
             if kit_icon_button(kit, "dt_close", .Close, { variant = .Ghost, size = .Sm }).clicked {

@@ -97,19 +97,10 @@ studio_draw_dock_view :: proc(
 			}
 			fw.kit_spacer(k)
 			if fw.kit_button(k, "+ Add###cmd_add", {size = .Sm}).clicked {
-				new_stream := TSN_Stream {
-					name            = fw.text_buf_make(64, "New_Cyclic_Stream"),
-					period_us       = 1000,
-					max_frame_bytes = 256,
-					pcp             = 6,
-					jitter_ms       = 0.025,
-					shaper          = .TAS_802_1Qbv,
-					enabled         = true,
-				}
-				cmd_push(&app.cmds, Cmd_Add_Stream{initial = new_stream})
+				app.picked_action = .Add_Stream
 			}
-			if fw.kit_button(k, "Del###cmd_del", {variant = .Danger, size = .Sm, disabled = app.model.active_count == 0}).clicked {
-				cmd_push(&app.cmds, Cmd_Delete_Stream{id = app.model.selected_stream})
+			if fw.kit_button(k, "Del###cmd_del", {variant = .Danger, size = .Sm, disabled = .Disabled in studio_action_state(app, .Delete_Stream)}).clicked {
+				app.picked_action = .Delete_Stream
 			}
 		}
 
@@ -416,6 +407,7 @@ studio_build_scene :: proc(app: ^App_State) {
 	// 1. Title bar with the workspaces
 	if fw.kit_title_bar(&app.host, TOPBAR_H_PX) {
 		fw.kit_mono(k, "haze", .Accent, 13.0)
+		studio_menu_bar(app, k)
 
 		ws_well_style := fw.style_well(t)
 		ws_well_style.radii_px = fw.radii_all(t.radius_popup_px)
@@ -438,20 +430,15 @@ studio_build_scene :: proc(app: ^App_State) {
 		}
 
 		fw.kit_spacer(k)
-		if fw.kit_icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm}, 14.0).clicked {
-			fw.dock_reset_workspace(&app.dock)
+		if fw.kit_icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm, tooltip = studio_action_tooltip(app, .Reset_Workspace)}, 14.0).clicked {
+			app.picked_action = .Reset_Workspace
 		}
-		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open}, 14.0).clicked {
+		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open, tooltip = studio_action_tooltip(app, .Devtools)}, 14.0).clicked {
 			app.host.debug_hud.open = !app.host.debug_hud.open
 		}
-		tab_style := int(app.dock_desc.tab_style)
-		if fw.kit_dropdown(k, "tab_style", STUDIO_TAB_STYLE_NAMES[:], &tab_style, fw.size_fit()) {
-			app.dock_desc.tab_style = fw.Dock_Tab_Style(tab_style)
-		}
-		fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
 		theme_icon: fw.UI_Icon = .Sun if app.theme_kind == .Dark else .Moon
-		if fw.kit_icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm}, 14.0).clicked {
-			app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
+		if fw.kit_icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm, tooltip = "Light theme" if app.theme_kind == .Dark else "Dark theme"}, 14.0).clicked {
+			app.picked_action = .Dark_Theme
 		}
 		fw.kit_title_bar_window_controls(&app.host)
 	}
@@ -491,6 +478,8 @@ studio_build_scene :: proc(app: ^App_State) {
 		fw.kit_spacer(k)
 		fw.kit_mono_f(k, "Boxes: %d", ui.box_count)
 	}
+
+	studio_keys_panel(app, k)
 }
 
 TREE_ID_ROOT :: u64(1)

@@ -27,10 +27,12 @@ ui_popup_rect :: proc(ui: ^UI_State, anchor: UI_Rect, wanted_px: [2]f32, side: U
     cross     := 1 - main
     first_px  := [2]f32{ anchor.x_px, anchor.y_px }
     last_px   := first_px + { anchor.width_px, anchor.height_px }
-    room_px   := ui.viewport_size_px - margin_px * 2
+    window_px := ui.viewport_size_px
+    if anchor.x_px >= window_px.x do window_px.x = ui.boxes[UI_BOX_ROOT].clip_px.z // In DevTools, beside the app
+    room_px   := window_px - margin_px * 2
     size_px   := [2]f32{ min(wanted_px.x, room_px.x), min(wanted_px.y, room_px.y) }
 
-    after_px  := ui.viewport_size_px[main] - margin_px - gap_px - last_px[main]
+    after_px  := window_px[main] - margin_px - gap_px - last_px[main]
     before_px := first_px[main] - margin_px - gap_px
     is_after  := size_px[main] <= after_px || (size_px[main] > before_px && after_px >= before_px)
     if side == .Below && !is_point do size_px.y = min(size_px.y, max(after_px, before_px)) // Never over the anchor: it scrolls
@@ -39,7 +41,7 @@ ui_popup_rect :: proc(ui: ^UI_State, anchor: UI_Rect, wanted_px: [2]f32, side: U
     pos_px[main]  = last_px[main] + gap_px if is_after else first_px[main] - gap_px - size_px[main]
     pos_px[cross] = last_px[cross] - size_px[cross] if align == .End else first_px[cross]
     for axis in 0 ..< 2 {
-        pos_px[axis] = math.round(clamp(pos_px[axis], margin_px, max(ui.viewport_size_px[axis] - margin_px - size_px[axis], margin_px)))
+        pos_px[axis] = math.round(clamp(pos_px[axis], margin_px, max(window_px[axis] - margin_px - size_px[axis], margin_px)))
     }
     return { pos_px.x, pos_px.y, size_px.x, size_px.y }
 }

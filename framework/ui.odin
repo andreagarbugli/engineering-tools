@@ -5,6 +5,7 @@ import "core:hash"
 import "core:math"
 import "core:mem"
 import "core:strings"
+import "core:time"
 
 // =================================================================================================
 // UI Core: box tree, layout, signals
@@ -270,6 +271,25 @@ UI_Overlay :: struct {
     layer: u8,
 }
 
+UI_TOOLTIP_TEXT_MAX :: 512
+
+UI_Tooltip_State :: struct {
+    id:          UI_Id,     // Offered in this frame, 0 = none
+    anchor:      UI_Rect,
+    text:        string,
+    timed_id:    UI_Id,     // The one that waits or shows
+    wait_s:      f32,
+    muted:       bool,      // Pressed: quiet until the mouse is on something else
+    shown_at:    time.Tick,
+
+    // Cut-off text under the mouse. Found while drawing, shown by the next frame.
+    cut_id:      UI_Id,
+    cut_rect:    UI_Rect,   // From the first letter to the end of the box
+    cut_font_id: Font_Id,
+    cut_font_px: f32,
+    cut_text:    Text_Buf(UI_TOOLTIP_TEXT_MAX),
+}
+
 UI_State :: struct {
     platform_io:          UI_Platform_IO,
     edit_action_mapper:   UI_Edit_Action_Mapper_Proc, // nil -> ui_default_edit_action_mapper
@@ -322,9 +342,7 @@ UI_State :: struct {
     drag_start_value:     f64,   // For kit_drag
     menu:                 UI_Menu_State, // menu.odin
     context_layer_min:    u8,    // Like pointer_layer_min, but an open menu does not count
-    tooltip_id:           UI_Id,
-    tooltip_wait_s:       f32,   // Mouse at rest on the owner
-    tooltip_seen:         bool,
+    tooltip:              UI_Tooltip_State,
     focus_id:             UI_Id,
     frame_start_focus:    UI_Id,
     text_edit:            UI_Text_Edit_State,
@@ -866,8 +884,7 @@ ui_begin_frame :: proc(
     ui.prev_focus_id     = UI_ID_NIL
     ui.text_edit.stepped = false
     ui.text_input_active = false
-    if !ui.tooltip_seen do ui.tooltip_id = UI_ID_NIL
-    ui.tooltip_seen      = false
+    ui.tooltip.id        = UI_ID_NIL
 
     ui.overlay_depth     = 0
     ui.cur_overlay_count = 0
@@ -1292,6 +1309,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
                 ui.active_button        = button
                 ui.active_drag_start_px = down_pos_px
                 ui.focus_by_keyboard    = false
+                ui.tooltip.muted        = true
                 if focusable do ui.focus_id = id
                 sig.pressed = true
             }
@@ -1916,7 +1934,8 @@ ui_draw_surface :: proc(ui: ^UI_State, rect: UI_Rect, clip_px: [4]f32, style: ^U
 
 @(private = "file")
 ui_draw_boxes :: proc(ui: ^UI_State) {
-    scale := ui.dpi_scale
+    scale    := ui.dpi_scale
+    cut_text := int(UI_BOX_NIL) // Box with cut-off text under the mouse
 
     for draw_layer in u8(0) ..= ui.max_layer_used {
         ring_box := UI_BOX_NIL
@@ -1991,6 +2010,10 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                         ui, pos, avail_w, font_px, style.text_color, draw.text, text_clip, style.font_id,
                         box.text_overflow == .Ellipsis_Middle,
                     )
+                    is_hovered := ui.input.mouse_window == ui.window && box.layer >= ui.pointer_layer_min
+                    if is_hovered && ui_rect_contains(ui_rect_intersect_clip(rect, text_clip), ui.input.mouse_pos_px) {
+                        cut_text = box_idx
+                    }
                 } else {
                     _ = ui_draw_text(ui, pos, font_px, style.text_color, draw.text, text_clip, style.font_id)
                 }
@@ -2025,5 +2048,19 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 kind         = .Rect,
             })
         }
+    }
+
+    tip    := &ui.tooltip
+    box    := &ui.boxes[cut_text]
+    cut_id := box.id if cut_text != int(UI_BOX_NIL) else UI_ID_NIL
+    if cut_id != tip.cut_id do ui.needs_redraw = true
+    tip.cut_id = cut_id
+    if cut_id != UI_ID_NIL {
+        draw           := &ui.box_draws[cut_text]
+        pad_x_px       := box.pad_px.x * scale
+        tip.cut_rect    = { box.rect.x_px + pad_x_px, box.rect.y_px, box.rect.width_px - pad_x_px, box.rect.height_px }
+        tip.cut_font_id = draw.style.font_id
+        tip.cut_font_px = draw.style.font_size_px
+        tip.cut_text    = text_buf_make(UI_TOOLTIP_TEXT_MAX, draw.text)
     }
 }

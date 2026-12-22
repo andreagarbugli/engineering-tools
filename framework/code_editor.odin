@@ -1088,8 +1088,8 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 		}
 		if state.find_count_rev != state.buf.revision do code_find_recount(state)
 		kit_mono_f(kit, "%d", state.find_count, tone = .Dim if state.find_count > 0 else .Accent, size_px = 11)
-		if kit_icon_button(kit, "find_prev", .Chevron_Up, { variant = .Ghost, size = .Sm }).clicked   do step = -1
-		if kit_icon_button(kit, "find_next", .Chevron_Down, { variant = .Ghost, size = .Sm }).clicked do step = +1
+		if kit_icon_button(kit, "find_prev", .Chevron_Up, { variant = .Ghost, size = .Sm, tooltip = "Previous match (Ctrl+Shift+G)" }).clicked   do step = -1
+		if kit_icon_button(kit, "find_next", .Chevron_Down, { variant = .Ghost, size = .Sm, tooltip = "Next match (Ctrl+G)" }).clicked do step = +1
 		if kit_icon_button(kit, "find_close", .Close, { variant = .Ghost, size = .Sm }).clicked       do close = true
 		ui_pop_parent(ui)
 	}

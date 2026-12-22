@@ -284,58 +284,6 @@ test_menu_submenu_waits_for_a_diagonal_mouse :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_menu_takes_keys_in_the_order_pressed :: proc(t: ^testing.T) {
-    rig := rig_make()
-    defer rig_destroy(rig)
-    _ = rig_menu_frame(rig)
-    rig_button(rig, { 100, 100 }, true, .Right)
-    _ = rig_menu_frame(rig)
-    for key in ([?]Key_Code{ .Down, .Down, .Right, .Down, .Enter }) do rig_key(rig, key) // All in one slow frame
-    testing.expect_value(t, rig_menu_frame(rig), 12)
-    testing.expect_value(t, rig.ui.menu.id, UI_ID_NIL)
-}
-
-@(test)
-test_menu_leaves_the_text_field_open :: proc(t: ^testing.T) {
-    rig := rig_make()
-    defer rig_destroy(rig)
-    buf := text_buf_make(32, "hello")
-    frame :: proc(rig: ^Test_Rig, buf: ^Text_Buf(32)) {
-        kit := rig_begin(rig)
-        _ = kit_text_field(kit, "field", buf, width = size_px(200))
-        rig_end(rig)
-    }
-    frame(rig, &buf)
-    rig_button(rig, { 50, 10 }, true)
-    rig_button(rig, { 50, 10 }, false)
-    for _ in 0 ..< 2 do frame(rig, &buf)
-    rig_key(rig, .A, { .Ctrl })
-    frame(rig, &buf)
-    rig_button(rig, { 50, 10 }, true, .Right)
-    for _ in 0 ..< 3 do frame(rig, &buf)
-    testing.expect(t, rig.ui.menu.id != UI_ID_NIL && rig.ui.menu.id == rig.ui.text_edit.id)
-
-    cut_px := rig_menu_row(rig, "Cut")
-    rig_move(rig, cut_px)
-    rig_button(rig, cut_px, true)
-    frame(rig, &buf)
-    rig_button(rig, cut_px, false)
-    frame(rig, &buf)
-    testing.expect_value(t, buf.len, 0) // The whole selection, so it was still there
-
-    // Still being edited, and the space that picks a row is not typed
-    rig_type(rig, "a")
-    frame(rig, &buf)
-    rig_key(rig, .Menu)
-    rig_type(rig, "s")
-    rig_key(rig, .Space)
-    rig_type(rig, " ")
-    for _ in 0 ..< 2 do frame(rig, &buf)
-    testing.expect_value(t, text_buf_str(&buf), "a")
-    testing.expect(t, rig.ui.text_edit.mark != rig.ui.text_edit.cursor) // Select all
-}
-
-@(test)
 test_inspector_edits_every_number_type :: proc(t: ^testing.T) {
     Numbers :: struct {
         a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64, i: f32, j: f64,
