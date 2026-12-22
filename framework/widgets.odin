@@ -10,7 +10,7 @@ import "core:unicode"
 import "core:unicode/utf8"
 
 // =================================================================================================
-// Swappable Widget Kit (1-arg value UI_Kit + RAD-style UI_Box_Flags combinators)
+// Widget Kit
 // =================================================================================================
 
 UI_Kit :: struct {
@@ -30,22 +30,22 @@ Kit_Tone :: enum u8 {
 Kit_Button_Variant :: UI_Control_Role
 
 Kit_Size :: enum u8 {
-    Md, // Default
-    Sm, // Compact toolbars
-    Lg, // Prominent
+    Md,
+    Sm,
+    Lg,
 }
 
 Kit_Button_Desc :: struct {
     variant:      Kit_Button_Variant,
     size:         Kit_Size,
-    width:        UI_Size, // zero value = .Fit
+    width:        UI_Size, // Zero = .Fit
     min_width_px: f32,
     disabled:     bool,
-    selected:     bool, // Toggled on (open menu, active mode)
+    selected:     bool, // Open menu, active mode
     align_left:   bool,
 }
 
-// Fixed-capacity UTF-8 text buffer (0 heap allocs; works with kit_text_field & kit_inspect_struct).
+// UTF-8 text in a fixed buffer, for kit_text_field and kit_inspect_struct.
 Text_Buf :: struct($N: int) {
     data: [N]u8,
     len:  int,
@@ -87,7 +87,7 @@ kit_tone_color :: proc(theme: ^UI_Theme, tone: Kit_Tone) -> Color_Rgba8_Packed {
 }
 
 // =================================================================================================
-// Surface Style Presets
+// Surface Styles
 // =================================================================================================
 
 @(require_results)
@@ -124,7 +124,6 @@ style_well :: proc(theme: ^UI_Theme) -> UI_Box_Style {
     }
 }
 
-// Menus, popups and tooltips: raised above everything with a soft shadow.
 @(require_results)
 style_popover :: proc(theme: ^UI_Theme) -> UI_Box_Style {
     return UI_Box_Style{
@@ -138,8 +137,7 @@ style_popover :: proc(theme: ^UI_Theme) -> UI_Box_Style {
     }
 }
 
-// Fields set in `over` replace those of `base`, so a card can change one color and keep the rest.
-// A zero field means "not set": to remove a part, set its color to a transparent one.
+// Fields set in `over` win. 0 = not set: to remove a part, give it a transparent color.
 @(require_results)
 style_override :: proc(base, over: UI_Box_Style) -> UI_Box_Style {
     style := base
@@ -171,7 +169,7 @@ kit_control_state :: proc(sig: UI_Signal, selected := false, disabled := false) 
     return .Rest
 }
 
-// Turns one cell of the theme's control table into a box style and the parts to draw.
+// One cell of the theme's control table as a box style and the parts to draw.
 @(private)
 kit_control_style :: proc(
     theme: ^UI_Theme,
@@ -202,7 +200,7 @@ kit_control_style :: proc(
 }
 
 // =================================================================================================
-// Kit Layout Containers (Single-Handle `kit` Wrappers Over UI Core)
+// Layout Containers
 // =================================================================================================
 
 @(private = "file")
@@ -263,7 +261,7 @@ kit_spacer :: proc(kit: UI_Kit, weight: f32 = 1.0, loc := #caller_location) {
 }
 
 // =================================================================================================
-// Typography Shorthands
+// Text
 // =================================================================================================
 
 kit_label :: proc(kit: UI_Kit, text: string, tone: Kit_Tone = .Primary, loc := #caller_location) {
@@ -324,7 +322,7 @@ kit_paragraph_f :: proc(
     kit_paragraph(kit, fmt.aprintf(format, ..args, allocator = allocator), tone, overflow, loc)
 }
 
-// `size_px` = 0 takes the size from the theme's text scale (here and in kit_mono).
+// `size_px` = 0 takes the theme's size, here and in kit_mono.
 kit_heading :: proc(kit: UI_Kit, text: string, size_px: f32 = 0, loc := #caller_location) {
     heading_kit := kit
     heading_kit.font         = .Sans_600
@@ -363,7 +361,7 @@ kit_mono_f :: proc(
 }
 
 // =================================================================================================
-// Interactive Combinator Widgets (Buttons, Switches, Tabs)
+// Buttons, Switches & Tabs
 // =================================================================================================
 
 @(private = "file", rodata)
@@ -372,7 +370,7 @@ KIT_BUTTON_PAD_PX := [Kit_Size][2]f32{ .Sm = { 7, 2 }, .Md = { 10, 4 }, .Lg = { 
 @(private = "file", rodata)
 KIT_BUTTON_TEXT := [Kit_Size]UI_Text_Role{ .Sm = .Small, .Md = .Control, .Lg = .Title }
 
-// Body of every text and icon button: interaction, look from the control table, focus ring.
+// Behind every text and icon button.
 @(private)
 kit_button_box :: proc(
     kit:       UI_Kit,
@@ -432,7 +430,6 @@ kit_button_f :: proc(
     return kit_button(kit, fmt.aprintf(format, ..args, allocator = allocator), desc, loc)
 }
 
-// Toggle switch composed purely from UI_Box_Flags (.Clickable | .Focusable) + a sunken track + knob.
 kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_location) -> UI_Signal {
     assert(value != nil)
     theme := kit.theme
@@ -444,7 +441,7 @@ kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_loca
     }
 
     on := value^
-    // Row container holds the pill track + text label; shares `id` for click/focus rect.
+    // Track and label share `id`, so both click.
     if ui_row(kit.ui, { id = label, height = size_px(theme.control_h_px[.Md]), pad_px = { 2, 0 }, gap_px = 6, cross_align = .Center, flags = flags }, loc) {
         track_style := style_well(theme)
         track_style.radii_px = radii_all(theme_round_px(theme, 16))
@@ -489,7 +486,7 @@ kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_loca
     return sig
 }
 
-// Workspace pill tab inside the titlebar's sunken --well strip.
+// Workspace tab in the title bar.
 kit_workspace_tab :: proc(kit: UI_Kit, label: string, selected: bool, loc := #caller_location) -> UI_Signal {
     return kit_button_box(
         kit, ui_id_from_string(kit.ui, label, loc), ui_display_label(label),
@@ -499,7 +496,7 @@ kit_workspace_tab :: proc(kit: UI_Kit, label: string, selected: bool, loc := #ca
 }
 
 // =================================================================================================
-// Text & Numeric Input Fields (Sunken --well, Selection, Caret, Clipboard, Validation)
+// Text & Number Fields
 // =================================================================================================
 
 @(private = "file")
@@ -557,7 +554,6 @@ kit_text_field_raw :: proc(
         text   = placeholder if is_empty else shown_text,
     })
 
-    // Draw translucent selection highlight + crisp 1.5 px caret while actively editing.
     if is_editing && sig.rect.width_px > 0 {
         inner_left  := sig.rect.x_px + pad_x * scale
         inner_right := max(sig.rect.x_px + sig.rect.width_px - pad_x * scale, inner_left)
@@ -601,7 +597,7 @@ kit_text_field_raw :: proc(
     return res, sig
 }
 
-// Single-line text field editing a fixed byte buffer in place (0 heap allocs).
+// Edits the buffer in place.
 kit_text_field_slice :: proc(
     kit:         UI_Kit,
     id_str:      string,
@@ -615,7 +611,7 @@ kit_text_field_slice :: proc(
     cur_len := clamp(length^, 0, len(buf))
     res, _  := kit_text_field_raw(kit, id_str, string(buf[:cur_len]), placeholder, .Sans_400, width, false, len(buf), loc)
 
-    // Every keystroke is applied live, so leaving the field with nothing typed is not a change.
+    // Every key is applied live, so leaving without typing is not a change.
     if (res.changed || res.committed || res.cancelled) && res.text != string(buf[:cur_len]) {
         copy(buf, res.text)
         length^ = len(res.text)
@@ -641,10 +637,9 @@ kit_text_field :: proc{
     kit_text_field_slice,
 }
 
-KIT_NUMBER_TEXT_MAX :: 64 // Longest text a numeric field accepts (bytes)
+KIT_NUMBER_TEXT_MAX :: 64 // In bytes
 
-// Shortest decimal text that parses back to the same number. "%g" prints the f64 an f32 was widened
-// to, so 0.1 shows up as 0.10000000149.
+// Shortest text that parses back to the same number. "%g" shows an f32 0.1 as 0.10000000149.
 @(require_results)
 kit_float_string :: proc(value: $T, allocator := context.temp_allocator) -> string where intrinsics.type_is_float(T) {
     buf: [KIT_NUMBER_TEXT_MAX]u8
@@ -653,7 +648,6 @@ kit_float_string :: proc(value: $T, allocator := context.temp_allocator) -> stri
     return strings.clone(strconv.write_float(buf[:], f64(value), format, -1, size_of(T) * 8, {}), allocator)
 }
 
-// Validated integer field for any integer type (Mono font + live range check + optional unit suffix).
 kit_int_field :: proc(
     kit:     UI_Kit,
     id_str:  string,
@@ -665,8 +659,7 @@ kit_int_field :: proc(
     loc      := #caller_location,
 ) -> (changed: bool) where intrinsics.type_is_integer(T) {
     assert(value != nil)
-    // i128 holds the whole range of every integer type, so typing "-1" or a 20-digit number is seen
-    // as out of range instead of wrapping around.
+    // i128 holds every integer type, so "-1" or 20 digits are out of range instead of wrapping.
     committed, parsed := kit_number_field_raw(
         kit, id_str, fmt.tprintf("%d", value^), "0", unit, width, loc, i128(min_val), i128(max_val),
         proc(text: string) -> (i128, bool) { return strconv.parse_i128(text) },
@@ -678,7 +671,6 @@ kit_int_field :: proc(
     return changed
 }
 
-// Validated f32 / f64 field (Mono font + live range check + optional unit suffix).
 kit_float_field :: proc(
     kit:     UI_Kit,
     id_str:  string,
@@ -690,12 +682,12 @@ kit_float_field :: proc(
     loc      := #caller_location,
 ) -> (changed: bool) where intrinsics.type_is_float(T) {
     assert(value != nil)
-    // Range-check in f64: narrowing first would round 1000.00001 down to an accepted 1000.
+    // In f64: as f32, 1000.00001 rounds to an accepted 1000.
     committed, parsed := kit_number_field_raw(
         kit, id_str, kit_float_string(value^), "0.0", unit, width, loc, f64(min_val), f64(max_val),
         proc(text: string) -> (f64, bool) {
             parsed, ok := strconv.parse_f64(text)
-            return parsed, ok && parsed == parsed // "nan" parses, but it is not a value anyone can enter
+            return parsed, ok && parsed == parsed // Parses as "nan"
         },
     )
     if committed && T(parsed) != value^ {
@@ -735,16 +727,13 @@ kit_number_field_raw :: proc(
 }
 
 // =================================================================================================
-// Draggable Scrollbar Overlay
+// Scrollbars
 // =================================================================================================
 
 UI_SCROLLBAR_MIN_THUMB_PX :: f32(20.0)
-UI_SCROLLBAR_HIT_PX       :: f32(12.0) // Grab strip along the edge: the thumb itself is too thin to aim at
+UI_SCROLLBAR_HIT_PX       :: f32(12.0) // The thumb itself is too thin to aim at
 
-// Draws draggable vertical and/or horizontal scrollbars respecting `ui.scrollbar_mode`:
-// - .Overlay_Auto_Hide: macOS/VS Code floating pill that fades smoothly when idle
-// - .Overlay:           always-visible floating pill
-// - .Gutter:            recessed track strip inside reserved layout gutter (zero overlap)
+// See `ui.scrollbar_mode`.
 kit_scrollbar_overlay :: proc(kit: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags = { .Scroll_Y }) {
     ui    := kit.ui
     entry := ui_scroll_entry_ptr(ui, scroll_id)
@@ -760,7 +749,7 @@ kit_scrollbar_overlay :: proc(kit: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags
     }
     if !show[0] && !show[1] do return
 
-    // Interact first, so a drag keeps an auto-hiding bar fully visible.
+    // Before drawing, so a drag keeps an auto-hiding bar visible.
     bar_ids := [2]UI_Id{ ui_id_from_int(ui, "sb_x", int(scroll_id)), ui_id_from_int(ui, "sb_y", int(scroll_id)) }
     sigs: [2]UI_Signal
     for axis in 0 ..< 2 {
@@ -786,7 +775,7 @@ kit_scrollbar_overlay :: proc(kit: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags
     }
 }
 
-// One bar. `axis` 0 is horizontal, 1 vertical; `across` is the other one.
+// `axis` 0 is horizontal, 1 vertical; `across` is the other one.
 @(private = "file")
 kit_scrollbar_axis :: proc(
     kit:        UI_Kit,
@@ -823,7 +812,7 @@ kit_scrollbar_axis :: proc(
     thumb_start := track_start + travel * clamp(entry.offset_px[axis] / max_scroll, 0.0, 1.0)
 
     if sig.active && travel > 0 {
-        // Keep the grabbed point of the thumb under the mouse. A press on the empty track jumps there first.
+        // The grabbed point stays under the mouse. A press on the empty track jumps there first.
         if sig.pressed {
             press_px := ui.active_drag_start_px[axis]
             on_thumb := press_px >= thumb_start && press_px <= thumb_start + thumb_len
@@ -871,11 +860,9 @@ kit_scrollbar_axis :: proc(
 }
 
 // =================================================================================================
-// Tier-1 Atomic Controls: Divider, Badge, Progress Bar, Checkbox, Segmented, Section, Slider,
-// Drag Scrubber, Dropdown, & Tooltip
+// Divider, Badge, Progress, Checkbox, Segmented, Section, Slider, Drag, Dropdown & Tooltip
 // =================================================================================================
 
-// Horizontal 1 px hairline divider (with optional centered dim label).
 kit_divider :: proc(kit: UI_Kit, label: string = "", loc := #caller_location) {
     theme := kit.theme
     if len(label) == 0 {
@@ -912,7 +899,6 @@ Kit_Badge_Tone :: enum u8 {
     Danger,
 }
 
-// Compact rounded status pill (`OK`, `WARN`, `ERR`, `802.1Qbv`).
 kit_badge :: proc(kit: UI_Kit, text: string, tone: Kit_Badge_Tone = .Neutral, loc := #caller_location) {
     theme      := kit.theme
     bg_color   := theme.face1
@@ -957,7 +943,6 @@ kit_badge :: proc(kit: UI_Kit, text: string, tone: Kit_Badge_Tone = .Neutral, lo
     })
 }
 
-// Sunken horizontal progress bar with accent fill and optional centered mono label.
 kit_progress_bar :: proc(
     kit:       UI_Kit,
     fraction:  f32,
@@ -1003,7 +988,7 @@ kit_progress_bar :: proc(
     }
 }
 
-// Checkbox with optional indeterminate (`-`) state for partial multi-selection.
+// `-` when only some are checked.
 kit_checkbox :: proc(
     kit:           UI_Kit,
     label:         string,
@@ -1057,7 +1042,7 @@ kit_checkbox :: proc(
     return signal
 }
 
-// Mutually-exclusive pill control inside a sunken well (replaces repeated mode-button loops).
+// One of a few, in a well.
 kit_segmented :: proc(
     kit:      UI_Kit,
     id_str:   string,
@@ -1092,7 +1077,7 @@ kit_section_pop :: proc(kit: UI_Kit, _: string, _: ^bool, _: runtime.Source_Code
     if entered do ui_pop_parent(kit.ui)
 }
 
-// Collapsible accordion section (`if fw.kit_section(kit, "Timing", &open) { ... }`).
+// `if kit_section(kit, "Timing", &open) { ... }`
 @(deferred_in_out = kit_section_pop)
 kit_section :: proc(
     kit:   UI_Kit,
@@ -1131,7 +1116,7 @@ kit_section :: proc(
     }, loc)
 }
 
-// Keys of a focused slider or scrubber: arrows step, Page keys step by ten, Home / End jump.
+// Arrows step, Page keys step by ten, Home and End jump.
 @(private = "file")
 kit_value_keys :: proc(ui: ^UI_State, focused: bool) -> (steps: f64, to_min, to_max: bool) {
     if !focused do return
@@ -1155,7 +1140,7 @@ kit_value_keys :: proc(ui: ^UI_State, focused: bool) -> (steps: f64, to_min, to_
 
 @(private = "file")
 kit_value_set :: proc(ui: ^UI_State, value: ^$T, raw: f64, min_val, max_val: T) -> (changed: bool) {
-    // Compare before converting: f64(max(u64)) rounds up to a number that no longer fits a u64.
+    // Compare before converting: f64(max(u64)) no longer fits a u64.
     new_val: T
     if raw <= f64(min_val) {
         new_val = min_val
@@ -1170,7 +1155,7 @@ kit_value_set :: proc(ui: ^UI_State, value: ^$T, raw: f64, min_val, max_val: T) 
     return true
 }
 
-// Generic horizontal numeric slider supporting any float or integer type (`f32`, `f64`, `int`, `u32`, etc.).
+// `step` > 0 snaps, counted from `min_val`. Same `value_w_lp` = tracks of the same length.
 kit_slider :: proc(
     kit:     UI_Kit,
     id_str:  string,
@@ -1179,9 +1164,11 @@ kit_slider :: proc(
     max_val: T,
     format:  string  = "",
     width:   UI_Size = { .Grow, 1.0 },
+    step:    f64     = 0,
+    value_w_lp: f32  = 0, // Room for the number, at least for `min_val` and `max_val`
     loc      := #caller_location,
 ) -> (changed: bool) where intrinsics.type_is_numeric(T) {
-    assert(value != nil && max_val > min_val)
+    assert(value != nil && max_val > min_val && step >= 0)
     theme := kit.theme
     ui    := kit.ui
     scale := ui.dpi_scale
@@ -1189,18 +1176,21 @@ kit_slider :: proc(
     max_f := f64(max_val)
 
     if ui_row(ui, { id = fmt.tprintf("%s_row", id_str), width = width, height = size_px(22), gap_px = 8, cross_align = .Center }, loc) {
-        // The whole row height takes the mouse, not just the 6 px line drawn in the middle of it.
+        // The whole row takes the mouse, not only the 6 px line.
         flags := UI_Box_Flags{ .Clickable, .Draggable, .Focusable }
         id    := ui_id_from_string(ui, id_str, loc)
         sig   := ui_interact(ui, id, flags)
         if sig.active && sig.rect.width_px > 1.0 {
             norm_f := clamp(f64(ui.input.mouse_pos_px.x - sig.rect.x_px) / f64(sig.rect.width_px), 0.0, 1.0)
-            if kit_value_set(ui, value, min_f + norm_f * (max_f - min_f), min_val, max_val) do changed = true
+            offset_f := norm_f * (max_f - min_f)
+            if step > 0 do offset_f = math.round(offset_f / step) * step
+            if kit_value_set(ui, value, min_f + offset_f, min_val, max_val) do changed = true
         }
         if sig.active || sig.hovered do ui.desired_cursor = .Hand
 
         steps, to_min, to_max := kit_value_keys(ui, sig.focused)
         key_step := 1.0 when intrinsics.type_is_integer(T) else (max_f - min_f) / 100.0
+        if step > 0 do key_step = step
         if steps != 0 && kit_value_set(ui, value, f64(value^) + steps * key_step, min_val, max_val) do changed = true
         if to_min && kit_value_set(ui, value, min_f, min_val, max_val) do changed = true
         if to_max && kit_value_set(ui, value, max_f, min_val, max_val) do changed = true
@@ -1241,12 +1231,22 @@ kit_slider :: proc(
         }
         default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
         active_fmt  := format if len(format) > 0 else default_fmt
-        kit_mono_f(kit, active_fmt, value^, tone = .Primary if sig.active else .Secondary)
+        // Fixed: a longer number must not move the track under the mouse.
+        font_px    := theme.text_px[.Small] * scale
+        value_w_px := max(
+            value_w_lp * scale,
+            ui_measure_text(ui, font_px, fmt.tprintf(active_fmt, min_val), .Mono_400).x,
+            ui_measure_text(ui, font_px, fmt.tprintf(active_fmt, max_val), .Mono_400).x,
+        )
+        if ui_row(ui, { id = "__svalue", width = size_px(math.ceil(value_w_px) / scale) }) {
+            ui_spacer(ui)
+            kit_mono_f(kit, active_fmt, value^, tone = .Primary if sig.active else .Secondary)
+        }
     }
     return changed
 }
 
-// Generic Blender/ImGui-style horizontal drag scrubber supporting any float or integer type (Shift = 0.1x fine).
+// Drag sideways to change, Shift = 0.1x.
 kit_drag :: proc(
     kit:     UI_Kit,
     id_str:  string,
@@ -1266,8 +1266,8 @@ kit_drag :: proc(
     id    := ui_id_from_string(ui, id_str, loc)
     sig   := ui_interact(ui, id, flags)
 
-    // Accumulate per-frame movement: scaling the total distance would make the value jump the moment
-    // Shift goes down. The accumulator keeps fractions, so slow drags of an integer still move it.
+    // Added up per frame: scaling the whole distance would jump when Shift goes down.
+    // Fractions are kept, so slow drags of an integer still move it.
     if sig.pressed do ui.drag_start_value = f64(value^)
     if sig.dragging {
         fine := 0.1 if (.Shift in ui.input.modifiers) else 1.0
@@ -1308,10 +1308,9 @@ kit_drag :: proc(
 
 KIT_DROPDOWN_MIN_W_PX     :: f32(96.0)
 KIT_DROPDOWN_MAX_H_PX     :: f32(240.0)
-KIT_DROPDOWN_MEASURED_MAX :: 32 // Options measured to size a .Fit dropdown
+KIT_DROPDOWN_MEASURED_MAX :: 32 // To size a .Fit dropdown
 
-// Public dropdown select with floating modal `ui_overlay` menu (0 caller popup state needed).
-// Keys: Down / Up / Space / Enter open it; arrows, Home, End or the first letter move; Enter picks.
+// Keys: Down, Up, Space, Enter open it; arrows, Home, End, first letter move; Enter picks.
 kit_dropdown :: proc(
     kit:      UI_Kit,
     id_str:   string,
@@ -1344,7 +1343,7 @@ kit_dropdown :: proc(
     }
     is_open := ui.open_popup_id == drop_id
 
-    // A .Fit dropdown is as wide as its widest option, so it neither collapses nor moves when picking.
+    // As wide as the widest option, so picking does not move it.
     PAD_X      :: f32(10.0)
     CHEVRON_W  :: f32(14.0)
     box_width  := width
@@ -1401,7 +1400,7 @@ kit_dropdown :: proc(
     pop_rect := UI_Rect{ x_px = pop_x, y_px = pop_y, width_px = pop_w, height_px = pop_h }
 
     picked := INDEX_NONE
-    closes := input_consume_press_outside_rect(ui.events, ui.window, pop_rect)
+    closes := input_consume_press_outside_rect(ui.events, ui.window, pop_rect, ui_layer(ui) + 1)
     if ui_overlay(ui, {
         id            = fmt.tprintf("%s_pop", id_str),
         floating_rect = pop_rect,
@@ -1482,8 +1481,7 @@ kit_dropdown :: proc(
 
 KIT_TOOLTIP_DELAY_S :: f32(0.35)
 
-// Floating cursor-anchored tooltip (clamped inside viewport bounds). Shows once the mouse has rested
-// for a moment, so crossing a toolbar does not flash one tooltip per button.
+// After a moment at rest, so crossing a toolbar does not flash one per button.
 kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_location) {
     if !show || len(text) == 0 do return
     theme  := kit.theme
@@ -1498,7 +1496,7 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
     ui.tooltip_seen    = true
     ui.tooltip_wait_s += ui.dt_s
     if ui.tooltip_wait_s < KIT_TOOLTIP_DELAY_S {
-        ui.animating = true // Keep frames coming until the delay has passed
+        ui.animating = true // Frames until the delay has passed
         return
     }
 
@@ -1527,7 +1525,7 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
     _ = ui_push_box(ui, {
         id            = tip_id,
         flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text },
-        layer         = UI_LAYER_COUNT - 1, // Topmost layer (above modals & dropdowns)
+        layer         = UI_LAYER_COUNT - 1,
         floating_rect = { tip_x, tip_y, tip_w, tip_h },
         style         = tip_style,
         text          = text,
@@ -1537,12 +1535,12 @@ kit_tooltip :: proc(kit: UI_Kit, show: bool, text: string, loc := #caller_locati
 Kit_Image_Desc :: struct {
     width:         UI_Size,
     height:        UI_Size,
-    uv_rect:       [4]f32,           // {0,0,0,0} -> full {0,0,1,1} (set sub-rect for sprite/icon atlases)
-    radii_px:      f32,              // Logical corner radius
-    border_px:     f32,              // Optional 1 px border
+    uv_rect:       [4]f32,           // 0 -> the whole texture
+    radii_px:      f32,              // Logical px
+    border_px:     f32,              // Logical px
     border_color:  Color_Rgba8_Packed,
-    tint:          Color_Rgba8_Packed, // 0 -> opaque white (untinted)
-    force_nearest: bool,               // Override texture filter to crisp pixel-grid nearest sampling
+    tint:          Color_Rgba8_Packed, // 0 -> untinted
+    force_nearest: bool,               // Sharp pixels
 }
 
 @(private = "file")

@@ -6,7 +6,7 @@ import "core:mem"
 import w32 "core:sys/windows"
 
 // =================================================================================================
-// Constants & Win32 Platform Implementation Types
+// Win32 Constants & Types
 // =================================================================================================
 
 WINDOW_CLASS_NAME       :: "FrameworkNativeWindowClass"
@@ -25,8 +25,8 @@ _OS_Native_Window :: struct {
 _OS_Window :: struct {
     hwnd:            w32.HWND,
     saved_placement: w32.WINDOWPLACEMENT,
-    default_imc:     HIMC, // Input context taken off the window while no text caret is active
-    mouse_tracked:   bool, // WM_MOUSELEAVE is armed (Windows disarms it after each delivery)
+    default_imc:     HIMC, // Taken off the window while no caret is active
+    mouse_tracked:   bool, // WM_MOUSELEAVE is armed; Windows disarms it after each one
 }
 
 _OS_State :: struct {
@@ -38,11 +38,11 @@ _OS_State :: struct {
     class_registered: bool,
 }
 
-// Win32's WndProc callback has no user_data parameter, so the backend keeps one private active pointer.
+// WndProc has no user_data, so there is one global pointer.
 @(private = "file")
 w32_active_os: ^OS_State
 
-// Read-only lookup table mapping Win32 virtual keys (0..255) -> generic Key_Code.
+// Virtual key -> Key_Code.
 @(rodata)
 w32_vk_to_key := [256]Key_Code{
     w32.VK_ESCAPE    = .Escape,
@@ -84,9 +84,10 @@ w32_vk_to_key := [256]Key_Code{
 }
 
 // =================================================================================================
-// Foreign Win32 Declarations
+// Declarations core:sys/windows lacks
 // =================================================================================================
 
+foreign import kernel32 "system:kernel32.lib"
 foreign import user32 "system:user32.lib"
 foreign import dwmapi "system:dwmapi.lib"
 foreign import imm32 "system:imm32.lib"
@@ -119,6 +120,11 @@ W32_DWM_MARGINS :: struct {
 W32_NCCALCSIZE_PARAMS :: struct {
     rgrc:  [3]w32.RECT,
     lppos: rawptr,
+}
+
+@(default_calling_convention = "system")
+foreign kernel32 {
+    GetProcessHandleCount :: proc(hProcess: w32.HANDLE, pdwHandleCount: ^w32.DWORD) -> w32.BOOL ---
 }
 
 @(default_calling_convention = "system")
@@ -171,7 +177,7 @@ w32_rect4_contains :: proc(rect: [4]i32, x, y: i32) -> bool {
 }
 
 // =================================================================================================
-// Win32 Internals
+// Window Procedure
 // =================================================================================================
 
 @(private = "file")
@@ -186,8 +192,7 @@ w32_find_window_by_hwnd :: proc(os: ^OS_State, hwnd: w32.HWND) -> (win: ^OS_Wind
     return nil, {}
 }
 
-// Reads synchronous message-queue modifier state at the moment the current Win32 message arrived.
-// Covers Alt & Super too (Win32 mouse wparam only has MK_CONTROL and MK_SHIFT).
+// As of the current message. wparam would lack Alt and Super.
 @(private = "file")
 w32_current_modifiers :: proc() -> Key_Modifier_Set {
     mods: Key_Modifier_Set
@@ -204,10 +209,10 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     if os == nil {
         return w32.DefWindowProcW(hwnd, msg, wparam, lparam)
     }
-    // Restore the caller's Odin context so custom allocators/loggers work inside WM_SIZE callbacks too.
+    // The caller's allocators and logger, also in callbacks.
     context = os.saved_context
 
-    // Bind hwnd on WM_NCCREATE so every subsequent message (including initial WM_SIZE) finds the slot.
+    // WM_NCCREATE is first, so every later message finds the window.
     if msg == w32.WM_NCCREATE {
         cs := cast(^w32.CREATESTRUCTW)uintptr(lparam)
         if cs != nil && cs.lpCreateParams != nil {
@@ -271,7 +276,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             if dpi == 0 do dpi = 96
             border_x := max(i32(GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
             border_y := max(i32(GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
-            top_grip := min(border_y, 5) // Slim top resize grip so title bar controls stay easy to click
+            top_grip := min(border_y, 5) // Slim, so title bar buttons stay easy to click
 
             maximized := IsZoomed(hwnd) != w32.FALSE
             if !maximized {
@@ -292,7 +297,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
             if win.title_bar_height_px > 0 && pt.y >= 0 && pt.y < win.title_bar_height_px {
                 if w32_rect4_contains(win.title_bar_max_rect_px, pt.x, pt.y) {
-                    return W32_HTMAXBUTTON // Native Windows 11 Snap Layouts flyout!
+                    return W32_HTMAXBUTTON // Shows the Win11 snap layouts
                 }
                 for rect_idx in 0 ..< win.title_bar_client_rect_count {
                     if w32_rect4_contains(win.title_bar_client_rects_px[rect_idx], pt.x, pt.y) {
@@ -325,7 +330,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
     case w32.WM_NCLBUTTONDOWN:
         if .Custom_Title_Bar in win.flags && wparam == W32_HTMAXBUTTON {
-            // Suppress legacy Win32 non-client button chrome; toggle on release instead.
+            // Windows would draw its old buttons here; act on release instead.
             result = 0
         } else {
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -349,7 +354,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         info.ptMinTrackSize = { x = rect.right - rect.left, y = rect.bottom - rect.top }
 
     case w32.WM_MOUSELEAVE:
-        // Without this the last button under the mouse stays lit after the pointer left the window.
+        // Without this the last button stays lit after the mouse left the window.
         win.mouse_tracked = false
         os_event_push(&os.events, OS_Event{ kind = .Mouse_Leave, window = handle })
         os.needs_redraw = true
@@ -416,7 +421,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         os.needs_redraw = true
 
     case w32.WM_MOUSEWHEEL, w32.WM_MOUSEHWHEEL:
-        // WM_MOUSEWHEEL / WM_MOUSEHWHEEL deliver screen coordinates in lparam (unlike WM_MOUSEMOVE).
+        // Screen coordinates, unlike WM_MOUSEMOVE.
         screen_x_px := w32.GET_X_LPARAM(lparam)
         screen_y_px := w32.GET_Y_LPARAM(lparam)
         client_pt   := w32.POINT{ x = screen_x_px, y = screen_y_px }
@@ -439,7 +444,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         is_repeat := is_down && ((lparam & (1 << 30)) != 0)
         key       := w32_vk_to_key[u8(wparam)] if wparam < len(w32_vk_to_key) else .None
 
-        // Alt + numpad digits is how Windows types a character by code: those are not shortcuts.
+        // Alt + numpad types a character by code: not a shortcut.
         if is_down && wparam >= w32.VK_NUMPAD0 && wparam <= w32.VK_NUMPAD9 && w32.GetKeyState(w32.VK_MENU) < 0 {
             key = .None
         }
@@ -460,7 +465,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         }
 
     case w32.WM_SYSCHAR:
-        // Default handling beeps on every Alt+letter that is not a menu key. Alt+Space keeps its menu.
+        // By default Windows beeps on Alt+letter. Alt+Space keeps its menu.
         if wparam == w32.VK_SPACE {
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -558,7 +563,6 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_ERASEBKGND:
         result = 1
 
-    // Custom messages
     case WM_CUSTOM_APP_WAKE:
         os.needs_redraw = true
         result = 0
@@ -571,7 +575,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 }
 
 // =================================================================================================
-// Public OS API
+// Public API
 // =================================================================================================
 
 @(require_results)
@@ -681,12 +685,12 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         right  = i32(desc.width_px  * dpi_scale),
         bottom = i32(desc.height_px * dpi_scale),
     }
-    // With the custom title bar the client area is the whole window: there is no frame to add.
+    // With a custom title bar the client area is the whole window.
     if !desc.custom_title_bar {
         w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
     }
 
-    // Centred on the primary monitor, and never larger than its free area (taskbar excluded).
+    // Centred on the primary monitor, within its free area.
     window_w := rect.right - rect.left
     window_h := rect.bottom - rect.top
     window_x := i32(10)
@@ -728,7 +732,7 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
     slot.default_imc = ImmAssociateContext(hwnd, nil)
 
     if desc.custom_title_bar {
-        // 1 px DWM frame extension keeps crisp Win11 rounded corners + drop shadow without glass bleed.
+        // 1 px of DWM frame keeps the rounded corners and the shadow.
         margins := W32_DWM_MARGINS{ cyTopHeight = 1 }
         DwmExtendFrameIntoClientArea(hwnd, &margins)
         w32.SetWindowPos(
@@ -757,7 +761,7 @@ os_window_show :: proc(os: ^OS_State, handle: OS_Window_Handle) {
     w32.SetForegroundWindow(win.hwnd)
 }
 
-// Colours the system title bar and window edge to match the app theme.
+// Colours of the system title bar and window edge.
 os_window_set_dark_frame :: proc(os: ^OS_State, handle: OS_Window_Handle, dark: bool) {
     DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
     win   := os_window_get(os, handle)
@@ -767,8 +771,7 @@ os_window_set_dark_frame :: proc(os: ^OS_State, handle: OS_Window_Handle, dark: 
     else    do win.flags -= { .Dark_Frame }
 }
 
-// Turns the input method (Chinese, Japanese, Korean... composition) on while a caret is active and
-// keeps its window next to that caret. Off otherwise, so composition never swallows shortcuts.
+// The input method (IME) opens next to the caret, and is off without one or it swallows shortcuts.
 os_window_set_text_input :: proc(os: ^OS_State, handle: OS_Window_Handle, active: bool, caret_px: [2]f32, caret_height_px: f32) {
     win := os_window_get(os, handle)
     if active != (.Text_Input in win.flags) {
@@ -831,9 +834,32 @@ os_window_native_handle :: proc(os: ^OS_State, handle: OS_Window_Handle) -> OS_N
     return OS_Native_Window{ hwnd = win.hwnd }
 }
 
-os_wait_events :: proc(os: ^OS_State, timeout_ms: u32 = max(u32)) {
+// False = `timeout_ms` passed.
+@(require_results)
+os_wait_events :: proc(os: ^OS_State, timeout_ms: u32 = max(u32)) -> (woken: bool) {
     _ = os
-    MsgWaitForMultipleObjectsEx(0, nil, w32.DWORD(timeout_ms), w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+    return MsgWaitForMultipleObjectsEx(0, nil, w32.DWORD(timeout_ms), w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE) != w32.WAIT_TIMEOUT
+}
+
+@(require_results)
+os_process_info :: proc() -> (info: OS_Process_Info) {
+    process  := w32.GetCurrentProcess()
+    counters := w32.PROCESS_MEMORY_COUNTERS_EX2{ cb = size_of(w32.PROCESS_MEMORY_COUNTERS_EX2) }
+    if !w32.GetProcessMemoryInfo(process, &counters.counter, counters.cb) {
+        // Before Windows 10 22H2: the shorter form, without private RAM.
+        counters = { cb = size_of(w32.PROCESS_MEMORY_COUNTERS_EX) }
+        _ = w32.GetProcessMemoryInfo(process, &counters.counter, counters.cb)
+    }
+    info.committed_bytes   = u64(counters.PrivateUsage)
+    info.private_ram_bytes = u64(counters.PrivateWorkingSetSize)
+    _ = GetProcessHandleCount(process, &info.handle_count)
+    return info
+}
+
+// Frees RAM for other programs. The memory stays ours: Windows keeps the contents and brings each page back on its
+// next use.
+os_release_ram_pages :: proc() {
+    _ = w32.SetProcessWorkingSetSizeEx(w32.GetCurrentProcess(), max(w32.SIZE_T), max(w32.SIZE_T), 0)
 }
 
 os_wake :: proc(os: ^OS_State, handle: OS_Window_Handle){
@@ -887,7 +913,7 @@ os_window_toggle_fullscreen :: proc(os: ^OS_State, handle: OS_Window_Handle) {
     }
 }
 
-// Another program can hold the clipboard for a moment (clipboard history does so after each copy).
+// Another program can hold the clipboard for a moment.
 @(private = "file", require_results)
 w32_clipboard_open :: proc(hwnd: w32.HWND) -> bool {
     for _ in 0 ..< CLIPBOARD_OPEN_TRY_MAX {
@@ -914,7 +940,7 @@ os_clipboard_get :: proc(
     if ptr == nil do return "", false
     defer w32.GlobalUnlock(w32.HGLOBAL(handle))
 
-    // The text ends at its zero, but a broken program may omit it: the block size is the real bound.
+    // The final zero may be missing: the block size is the real bound.
     unit_cap   := min(int(w32.GlobalSize(w32.LPVOID(handle))) / size_of(u16), CLIPBOARD_UNITS_MAX)
     unit_count := 0
     for unit_count < unit_cap && ptr[unit_count] != 0 {

@@ -4,9 +4,7 @@ import "core:fmt"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: User-Space Theme Studio
-// Proves `fw.UI_Theme` is 100% caller-owned POD data: 7 distinct themes (Dark, Light, Solarized
-// Dark/Light, Nord, SCADA High-Contrast, Retro Win95) + live Flat / Radius / Shadow knobs.
+// Demo: 7 themes, made by the app
 // =================================================================================================
 
 Theme_Preset :: enum u8 {
@@ -41,7 +39,7 @@ Theme_Demo_State :: struct {
 	click_count:    int,
 }
 
-// A whole theme from a dozen colors: the framework derives hover, pressed, selected and disabled states.
+// The framework derives hover, pressed, selected and disabled.
 make_custom_theme :: proc(
 	kind: fw.Theme_Kind,
 	ground_hex, isle_hex, sheet_hex, well_hex, face_hex, edge_hex: u32,
@@ -158,7 +156,6 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 			.Secondary,
 		)
 
-		// Preset selector strip
 		if fw.kit_card(kit, {id = "presets", width = fw.size_grow(), pad_px = {12, 10}, gap_px = 10}) {
 			fw.kit_heading(kit, "Theme Presets", 13.0)
 			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
@@ -182,7 +179,6 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 			}
 		}
 
-		// Side-by-side live component preview + token swatches
 		if fw.kit_row(kit, {id = "preview_split", width = fw.size_grow(), gap_px = 14}) {
 			if fw.kit_card(kit, {id = "controls_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 				fw.kit_heading(kit, "Live Controls Preview", 13.0)
@@ -234,7 +230,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 980, height_px = 600, title = "Demo — Theme Studio", quit_on_escape = true}) {
+	if !fw.app_init(&host, {width_px = 980, height_px = 600, title = "Demo — Theme Studio", quit_on_escape = true, devtools = .Always}) {
 		fmt.eprintln("demo_themes: app_init failed")
 		return
 	}

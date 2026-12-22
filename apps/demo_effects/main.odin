@@ -5,24 +5,23 @@ import "core:math"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: Modern Translucent, Frosted Acrylic & Liquid Glass Effects (PRIM_FLAG_GLASS + scene copy)
+// Demo: frosted and liquid glass
 // =================================================================================================
 
 Effects_Demo_State :: struct {
-	backdrop_mode:   int, // 0 = Parrots Photo, 1 = Animated Aurora, 2 = Optical Grid
+	backdrop_mode:   int, // 0 = photo, 1 = aurora, 2 = grid
 	animate_bg:      bool,
 	phase_rad:       f32,
 
-	// Live material knobs
-	frost_blur_px:   f32, // Frosted acrylic card blur radius (px)
-	liquid_refract:  f32, // Curved rim refraction strength (0..2)
-	glass_tint_a:    f32, // Glass wash opacity (0..0.75)
-	specular_a:      f32, // Fresnel specular rim intensity (0..1)
-	corner_radius:   f32, // Card corner radius (logical px)
+	frost_blur_px:   f32, // px
+	liquid_refract:  f32, // 0..2
+	glass_tint_a:    f32, // 0..0.75
+	specular_a:      f32, // 0..1
+	corner_radius:   f32, // Logical px
 	dark_glass:      bool,
 	prev_dark_glass: bool,
 
-	// Draggable floating surface positions (physical px)
+	// Physical px
 	pos_initialized: bool,
 	ctrl_pos_px:     [2]f32,
 	lens_pos_px:     [2]f32,
@@ -39,7 +38,7 @@ load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_
 	return fw.RHI_TEXTURE_NIL
 }
 
-// Drawn straight into the window: glass reads what is on screen, so the backdrop needs no texture.
+// Glass reads what is on screen, so the backdrop needs no texture.
 draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	w := host.ui.viewport_size_px.x
 	h := host.ui.viewport_size_px.y
@@ -47,7 +46,7 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	count := 0
 
 	switch state.backdrop_mode {
-	case 0: // Parrots photo (cover-fit fullscreen)
+	case 0: // Photo
 		if photo_slot, ok := fw.rhi_texture_slot(&host.rhi, state.tex_photo); ok {
 			pw, ph, _, _ := fw.rhi_texture_info(&host.rhi, state.tex_photo)
 			img_aspect  := f32(pw) / max(f32(ph), 1.0)
@@ -73,7 +72,7 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 			count += 1
 		}
 
-	case 1: // Vibrant Animated Aurora Orbs + Glowing Ribbons
+	case 1: // Aurora
 		bg_prims[count] = fw.Primitive_Instance{
 			pos_px         = { 0, 0 },
 			size_px        = { w, h },
@@ -108,7 +107,7 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 			count += 1
 		}
 
-		// Crisp floating geometric rings & diagonal capsules for refraction clarity
+		// Rings and lines, to see the refraction
 		for ring_idx in 0 ..< 14 {
 			t  := f32(ring_idx) / 14.0
 			y0 := h * (0.12 + 0.76 * t) + math.sin(state.phase_rad + t * 6.0) * 18.0
@@ -122,7 +121,7 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 			count += 1
 		}
 
-	case 2: // High-Contrast Optical Calibration Grid (makes curved liquid refraction unmistakable!)
+	case 2: // Grid
 		bg_prims[count] = fw.Primitive_Instance{
 			pos_px         = { 0, 0 },
 			size_px        = { w, h },
@@ -160,7 +159,6 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 }
 
 Glass_Draw_Ctx :: struct {
-	vp_size_px:   [2]f32,
 	radii_px:     f32,
 	blur_px:      f32,
 	refract:      f32,
@@ -177,14 +175,6 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 
 	scale := max(ui.dpi_scale, 0.25)
 	rect  := box.rect
-	inv_w := 1.0 / max(ctx.vp_size_px.x, 1.0)
-	inv_h := 1.0 / max(ctx.vp_size_px.y, 1.0)
-	uv    := [4]f32{
-		rect.x_px * inv_w,
-		rect.y_px * inv_h,
-		(rect.x_px + rect.width_px) * inv_w,
-		(rect.y_px + rect.height_px) * inv_h,
-	}
 
 	fw.ui_push_primitive(ui, fw.Primitive_Instance{
 		pos_px           = { rect.x_px, rect.y_px },
@@ -192,7 +182,6 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 		radii_px         = fw.radii_all(ctx.radii_px * scale),
 		borders_px       = fw.borders_all(1.0),
 		clip_px          = box.clip_px,
-		uv_rect          = uv,
 		shadow_offset_px = { 0, 10.0 * scale },
 		shadow_blur_px   = ctx.shadow_blur * scale,
 		grad_stop        = ctx.refract,
@@ -220,7 +209,6 @@ attach_glass_backdrop :: proc(
 	box_idx := ui.parent_stack[ui.parent_depth - 1]
 	ctx     := new(Glass_Draw_Ctx, context.temp_allocator)
 	ctx^ = Glass_Draw_Ctx{
-		vp_size_px   = ui.viewport_size_px,
 		radii_px     = radii_px,
 		blur_px      = blur_px,
 		refract      = refract,
@@ -253,7 +241,6 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	kit   := fw.app_kit(host)
 	scale := max(host.ui.dpi_scale, 0.25)
 
-	// 1. Fullscreen backdrop
 	Backdrop_Ctx :: struct { host: ^fw.App, state: ^Effects_Demo_State }
 	backdrop_ctx := new(Backdrop_Ctx, context.temp_allocator)
 	backdrop_ctx^ = { host, state }
@@ -268,7 +255,6 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		custom_draw_data = backdrop_ctx,
 	})
 
-	// Initial floating glass card positions
 	ctrl_w := 330.0 * scale
 	ctrl_h := 426.0 * scale
 	lens_w := 240.0 * scale
@@ -294,7 +280,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	spec_color := fw.rgba8(255, 255, 255, u8(state.specular_a * 255.0))
 	rim_border := fw.rgba8(255, 255, 255, 58)
 
-	// 2. Draggable Frosted Acrylic Controls Card
+	// 1. Controls
 	ctrl_rect := fw.UI_Rect{ math.round(state.ctrl_pos_px.x), math.round(state.ctrl_pos_px.y), math.round(ctrl_w), math.round(ctrl_h) }
 	if fw.ui_floating_col(&host.ui, { id = "acrylic_card", floating_rect = ctrl_rect, pad_px = { 16, 14 }, gap_px = 9, flags = { .Clip_Children } }) {
 		attach_glass_backdrop(&host.ui, state.corner_radius, state.frost_blur_px, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
@@ -336,7 +322,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 			fw.kit_switch(kit, "Animate BG", &state.animate_bg)
 		}
 		if fw.kit_row(kit, { id = "hud_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
-			if fw.kit_button(kit, "Telemetry HUD (F11)", { size = .Sm, selected = host.debug_hud.open }).clicked {
+			if fw.kit_button(kit, "DevTools (F11)", { size = .Sm, selected = host.debug_hud.open }).clicked {
 				host.debug_hud.open = !host.debug_hud.open
 			}
 			fw.kit_spacer(kit)
@@ -344,7 +330,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		}
 	}
 
-	// 3. Draggable Clear Liquid Glass Lens (circular/squircle high-refraction droplet!)
+	// 2. Lens
 	lens_rect := fw.UI_Rect{ math.round(state.lens_pos_px.x), math.round(state.lens_pos_px.y), math.round(lens_w), math.round(lens_h) }
 	lens_id   := fw.ui_id_from_string(&host.ui, "liquid_lens")
 	lens_sig  := fw.ui_interact(&host.ui, lens_id, { .Clickable, .Draggable })
@@ -363,7 +349,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		fw.kit_spacer(kit)
 	}
 
-	// 4. Draggable Bottom Frosted Glass Pill Dock (macOS / iOS Liquid Control Bar)
+	// 3. Bottom bar
 	pill_rect := fw.UI_Rect{ math.round(state.pill_pos_px.x), math.round(state.pill_pos_px.y), math.round(pill_w), math.round(pill_h) }
 	pill_id   := fw.ui_id_from_string(&host.ui, "liquid_dock")
 	pill_sig  := fw.ui_interact(&host.ui, pill_id, { .Clickable, .Draggable })
@@ -393,7 +379,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 1200, height_px = 740, title = "Demo — Frosted & Liquid Glass Effects", quit_on_escape = true }) {
+	if !fw.app_init(&host, { width_px = 1200, height_px = 740, title = "Demo — Frosted & Liquid Glass Effects", quit_on_escape = true, devtools = .Always }) {
 		fmt.eprintln("demo_effects: app_init failed")
 		return
 	}

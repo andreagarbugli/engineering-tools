@@ -9,7 +9,7 @@ import fw "../../framework"
 MODEL_STREAM_CAPACITY_DEFAULT :: u32(16_384)
 MODEL_SEED_COUNT_DEFAULT      :: u32(10_000)
 CMD_QUEUE_CAPACITY            :: 64
-UNDO_NODE_CAPACITY            :: 2048 // Slot 0 = root sentinel; startup-allocated slice
+UNDO_NODE_CAPACITY            :: 2048 // Slot 0 = root
 UNDO_COALESCE_WINDOW_MS       :: 500.0
 
 Stream_Id :: struct {
@@ -41,7 +41,7 @@ Stream_Slot :: struct {
 }
 
 // =================================================================================================
-// POD Commands (Single Mutation Funnel)
+// Commands (every change goes through here)
 // =================================================================================================
 
 Cmd_Select_Stream :: struct { id: Stream_Id }
@@ -65,8 +65,8 @@ Command_Queue :: struct {
     count: u32,
 }
 
-// One frame can hold a handful of clicks and shortcuts, never CMD_QUEUE_CAPACITY of them: a full queue
-// means a view pushes commands without being asked, and dropping one would lose a user's edit.
+// Never full by clicks and keys: a view would be pushing commands without being asked.
+// Dropping one would lose a user's edit, so it asserts.
 cmd_push :: proc(q: ^Command_Queue, cmd: App_Command) {
     assert(q.count < CMD_QUEUE_CAPACITY, "command queue full: a view pushes commands every frame")
     q.items[q.count] = cmd
@@ -74,7 +74,7 @@ cmd_push :: proc(q: ^Command_Queue, cmd: App_Command) {
 }
 
 // =================================================================================================
-// Domain Undo Payload (Stored Inside Generic `fw.Undo_Tree(Model_Undo_Delta)`)
+// Undo Payload
 // =================================================================================================
 
 Undo_Kind :: enum u8 {
@@ -100,7 +100,7 @@ model_commit_delta :: proc(
     after:   TSN_Stream,
     now_ms:  f64,
 ) -> u32 {
-    // Coalesce rapid edits on the same stream ONLY if head is a leaf (never rewrite branch points).
+    // Join quick edits of one stream, but never rewrite a commit with children.
     if kind == .Update_Stream {
         if leaf, is_leaf := fw.undo_tree_peek_leaf(history); is_leaf {
             if leaf.payload.kind == .Update_Stream &&
@@ -120,12 +120,12 @@ model_commit_delta :: proc(
 }
 
 // =================================================================================================
-// Pure-Data Project Model
+// Project Model
 // =================================================================================================
 
 Project_Model :: struct {
     streams:         []Stream_Slot,
-    active_ids:      []Stream_Id, // Dense live list for O(1) table indexing
+    active_ids:      []Stream_Id, // Live ones, in order, for the table
     active_count:    u32,
     next_alloc_hint: u32,
     selected_stream: Stream_Id,
@@ -153,10 +153,10 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
     for i in u32(0) ..< seed_count {
         name_str := fmt.tprintf("PLC_Axis_%04d_Cyclic", i + 1)
         period   := periods[i % u32(len(periods))]
-        // Seed occasional intentional jitter violations so the Checks worker finds real diagnostics.
-        jitter := f32(f64(period) * 0.0001) // In f64, so 250 us gives the f32 that reads 0.025, not 0.024999999
+        // A few on purpose, so the checks find something.
+        jitter := f32(f64(period) * 0.0001) // In f64, so 250 us shows as 0.025
         if i % 37 == 5 {
-            jitter = f32(f64(period) * 0.0008) // Past 50% period limit -> Error
+            jitter = f32(f64(period) * 0.0008) // Over the limit of 50 % of the period
         }
         stream := TSN_Stream{
             name            = fw.text_buf_make(64, name_str),
@@ -221,7 +221,7 @@ model_rebuild_active_ids :: proc(m: ^Project_Model) {
             m.active_count += 1
         }
     }
-    // Keep selection valid if the active stream was deleted.
+    // The selected stream was deleted.
     if model_get_stream(m, m.selected_stream) == nil {
         m.selected_stream = m.active_ids[0] if m.active_count > 0 else Stream_Id{}
     }
@@ -254,7 +254,7 @@ model_apply_node_delta :: proc(m: ^Project_Model, delta: Model_Undo_Delta, forwa
     }
 }
 
-// Executes one command; returns true if document data changed (should bump revision & re-run checks).
+// True = the data changed: bump the revision, run the checks again.
 model_apply_command :: proc(m: ^Project_Model, cmd: App_Command, now_ms: f64) -> (data_changed: bool) {
     switch c in cmd {
     case Cmd_Select_Stream:
@@ -302,7 +302,7 @@ model_apply_command :: proc(m: ^Project_Model, cmd: App_Command, now_ms: f64) ->
 }
 
 @(test)
-test_model_undo_tree_branching_and_coalesce :: proc(t: ^testing.T) {
+test_model_undo_steps_and_undelete :: proc(t: ^testing.T) {
     m: Project_Model
     model_init(&m, capacity = 32, seed_count = 4)
     defer model_shutdown(&m)
@@ -310,35 +310,26 @@ test_model_undo_tree_branching_and_coalesce :: proc(t: ^testing.T) {
     id := m.selected_stream
     orig := model_get_stream(&m, id)^
 
-    // 1. Two rapid edits within 500ms coalesce into ONE commit.
+    // Two quick edits are one step.
     e1 := orig; e1.period_us = 2000
     e2 := orig; e2.period_us = 4000
     testing.expect(t, model_apply_command(&m, Cmd_Update_Stream{ id, orig, e1 }, now_ms = 100.0))
     testing.expect(t, model_apply_command(&m, Cmd_Update_Stream{ id, e1, e2 }, now_ms = 250.0))
-    testing.expect_value(t, m.history.count, u32(2)) // Root + 1 coalesced commit
+    testing.expect_value(t, m.history.count, u32(2)) // Root + 1
     testing.expect_value(t, model_get_stream(&m, id).period_us, u32(4000))
 
-    // 2. Undo returns bit-exact original; Redo returns 4000.
     testing.expect(t, model_apply_command(&m, Cmd_Undo{}, now_ms = 300.0))
     testing.expect_value(t, model_get_stream(&m, id).period_us, orig.period_us)
     testing.expect(t, model_apply_command(&m, Cmd_Redo{}, now_ms = 350.0))
     testing.expect_value(t, model_get_stream(&m, id).period_us, u32(4000))
 
-    // 3. Undo then make a DIFFERENT edit -> branches without destroying the 4000 commit!
-    testing.expect(t, model_apply_command(&m, Cmd_Undo{}, now_ms = 400.0))
-    branch := orig; branch.period_us = 8000
-    testing.expect(t, model_apply_command(&m, Cmd_Update_Stream{ id, orig, branch }, now_ms = 1200.0))
-    testing.expect_value(t, m.history.count, u32(3))            // Root + branch A (1) + branch B (2)
-    testing.expect_value(t, m.history.nodes[0].child_latest, u32(2))
-    testing.expect_value(t, m.history.nodes[2].sibling_next, u32(1)) // Old branch preserved!
-
-    // 4. Delete + Undo resurrects the exact same Stream_Id (index + gen).
+    // Undoing a delete brings back the same Stream_Id.
     testing.expect(t, model_apply_command(&m, Cmd_Delete_Stream{ id }, now_ms = 2000.0))
     testing.expect(t, model_get_stream(&m, id) == nil)
     testing.expect_value(t, m.active_count, u32(3))
 
     testing.expect(t, model_apply_command(&m, Cmd_Undo{}, now_ms = 2100.0))
     resurrected := model_get_stream(&m, id)
-    testing.expect(t, resurrected != nil && resurrected.period_us == 8000)
+    testing.expect(t, resurrected != nil && resurrected.period_us == 4000)
     testing.expect_value(t, m.active_count, u32(4))
 }

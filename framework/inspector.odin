@@ -1,25 +1,35 @@
 package framework
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
 
 // =================================================================================================
-// Hybrid Reflection + Dynamic-Rule Property Inspector (0 Heap Allocs)
+// Property Inspector (reflection + rules)
 // =================================================================================================
 
-// Dynamic per-field overrides passed to `kit_inspect_struct` (handles dynamic bounds, hidden, read-only).
+// Per-field overrides for kit_inspect_struct.
 Kit_Field_Rule :: struct {
     label:     string,
     unit:      string,
     min_f64:   f64,
     max_f64:   f64,
+    step_f64:  f64, // > 0 with a range: a slider with steps
     has_range: bool,
     hidden:    bool,
     read_only: bool,
 }
+
+Kit_Inspect_Layout :: enum u8 {
+    Stacked, // Label above the control
+    Rows,    // Label beside it, edge to edge
+}
+
+@(private = "file") KIT_INSPECT_VALUE_W_LP :: f32(48.0) // Fixed, so the tracks of all rows line up
 
 Kit_Field_Rule_Proc :: #type proc(user_data: rawptr, field_name: string) -> Kit_Field_Rule
 
@@ -47,6 +57,8 @@ kit_parse_field_tag :: proc(field_name: string, tag: reflect.Struct_Tag) -> Kit_
                 rule.max_f64   = v
                 rule.has_range = true
             }
+        } else if strings.has_prefix(p, "step=") {
+            if v, vok := strconv.parse_f64(p[5:]); vok do rule.step_f64 = v
         } else if part_idx == 0 && len(p) > 0 {
             rule.label = p
         } else if part_idx == 1 && len(p) > 0 {
@@ -82,7 +94,7 @@ kit_enum_write_i64 :: proc(ptr: rawptr, size_bytes: int, signed: bool, val: i64)
     }
 }
 
-// Generic enum cycle button (click advances; Shift+click steps backwards).
+// Click steps on, Shift+click back.
 kit_enum_picker_any :: proc(
     kit:       UI_Kit,
     id_str:    string,
@@ -143,18 +155,68 @@ kit_readonly_value :: proc(kit: UI_Kit, id_str: string, text: string, unit: stri
 }
 
 @(private = "file")
-kit_inspect_int :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Field_Rule) -> (changed: bool) {
-    // The bounds are f64: past 2^53 they round, and a bound outside T would wrap when converted.
+kit_inspect_cell_end :: proc(kit: UI_Kit, _: string, _: string, _: bool, _: Kit_Inspect_Layout, entered: bool) {
+    if entered do ui_pop_parent(kit.ui)
+}
+
+// The control goes inside.
+@(private = "file", deferred_in_out = kit_inspect_cell_end)
+kit_inspect_cell :: proc(kit: UI_Kit, field_id: string, label: string, read_only: bool, layout: Kit_Inspect_Layout) -> bool {
+    theme := kit.theme
+    tone  := Kit_Tone.Dim if read_only else .Secondary
+    desc  := UI_Box_Desc{ id = fmt.tprintf("%s_c", field_id), width = size_grow() }
+    switch layout {
+    case .Stacked:
+        desc.gap_px = 3
+        if !ui_push_container(kit.ui, .Col, desc) do return false
+        kit_label(kit, label, tone)
+    case .Rows:
+        desc.height      = size_px(theme.control_h_px[.Md] + 6)
+        desc.pad_px      = { 10, 0 }
+        desc.gap_px      = 8
+        desc.cross_align = .Center
+        desc.style       = { border_color = theme.hair, borders_px = { 0, 0, 1, 0 } }
+        if !ui_push_container(kit.ui, .Row, desc) do return false
+        if ui_row(kit.ui, { id = "name", width = size_percent(0.5), flags = { .Clip_Children } }) do kit_label(kit, label, tone)
+    }
+    return true
+}
+
+@(private = "file")
+kit_inspect_slider :: proc(kit: UI_Kit, field_id: string, value: ^$T, min_val, max_val: T, rule: Kit_Field_Rule) -> (changed: bool) {
+    unit, _ := strings.replace_all(rule.unit, "%", "%%", context.temp_allocator)
+    if len(unit) > 0 do unit = fmt.tprintf(" %s", unit)
+    format: string
+    when intrinsics.type_is_integer(T) {
+        format = fmt.tprintf("%%d%s", unit)
+    } else {
+        // As many decimals as the step has.
+        DECIMALS_MAX :: 6
+        decimals := 0
+        for scaled := rule.step_f64; decimals < DECIMALS_MAX && abs(scaled - math.round(scaled)) > 1e-6; scaled *= 10 {
+            decimals += 1
+        }
+        format = fmt.tprintf("%%.%df%s", decimals, unit)
+    }
+    return kit_slider(kit, field_id, value, min_val, max_val, format, step = rule.step_f64, value_w_lp = KIT_INSPECT_VALUE_W_LP)
+}
+
+@(private = "file")
+kit_inspect_int :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Field_Rule, layout: Kit_Inspect_Layout) -> (changed: bool) {
+    // f64 rounds past 2^53, and a bound outside T would wrap when converted.
     min_val, max_val := min(T), max(T)
     if rule.has_range {
         min_val = T(rule.min_f64) if rule.min_f64 > f64(min(T)) && rule.min_f64 < f64(max(T)) else min(T)
         max_val = T(rule.max_f64) if rule.max_f64 > f64(min(T)) && rule.max_f64 < f64(max(T)) else max(T)
     }
-    if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-        label := fmt.tprintf("%s (%d..%d)", rule.label, min_val, max_val) if rule.has_range else rule.label
-        kit_label(kit, label, .Dim if rule.read_only else .Secondary)
+    is_slider := rule.has_range && rule.step_f64 > 0
+    label     := rule.label
+    if rule.has_range && !is_slider && layout == .Stacked do label = fmt.tprintf("%s (%d..%d)", rule.label, min_val, max_val)
+    if kit_inspect_cell(kit, field_id, label, rule.read_only, layout) {
         if rule.read_only {
             kit_readonly_value(kit, field_id, fmt.tprintf("%d", value^), rule.unit)
+        } else if is_slider {
+            changed = kit_inspect_slider(kit, field_id, value, min_val, max_val, rule)
         } else {
             changed = kit_int_field(kit, field_id, value, min_val, max_val, rule.unit)
         }
@@ -163,14 +225,17 @@ kit_inspect_int :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Fie
 }
 
 @(private = "file")
-kit_inspect_float :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Field_Rule) -> (changed: bool) {
+kit_inspect_float :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Field_Rule, layout: Kit_Inspect_Layout) -> (changed: bool) {
     min_val := T(rule.min_f64) if rule.has_range else T(-1e9)
     max_val := T(rule.max_f64) if rule.has_range else T(1e9)
-    if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-        label := fmt.tprintf("%s (%g..%g)", rule.label, min_val, max_val) if rule.has_range else rule.label
-        kit_label(kit, label, .Dim if rule.read_only else .Secondary)
+    is_slider := rule.has_range && rule.step_f64 > 0
+    label     := rule.label
+    if rule.has_range && !is_slider && layout == .Stacked do label = fmt.tprintf("%s (%g..%g)", rule.label, min_val, max_val)
+    if kit_inspect_cell(kit, field_id, label, rule.read_only, layout) {
         if rule.read_only {
             kit_readonly_value(kit, field_id, kit_float_string(value^), rule.unit)
+        } else if is_slider {
+            changed = kit_inspect_slider(kit, field_id, value, min_val, max_val, rule)
         } else {
             changed = kit_float_field(kit, field_id, value, min_val, max_val, rule.unit)
         }
@@ -178,15 +243,14 @@ kit_inspect_float :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_F
     return changed
 }
 
-// Hybrid reflection + dynamic-rule property inspector for any Odin struct (0 heap allocs).
-// Reads optional `ui:"Label,unit"` tags as defaults and lets `rule_proc` override label, unit,
-// dynamic min/max bounds, hidden, or read_only state live at runtime.
+// Any struct. `ui:"Label,unit,min=0,max=10,step=1"` tags give the defaults, `rule_proc` overrides them.
 kit_inspect_struct :: proc(
     kit:            UI_Kit,
     ptr:            ^$T,
     id_prefix:      string              = "insp",
     rule_proc:      Kit_Field_Rule_Proc = nil,
     rule_user_data: rawptr              = nil,
+    layout:         Kit_Inspect_Layout  = .Stacked,
 ) -> (changed: bool) {
     assert(ptr != nil)
 
@@ -202,6 +266,7 @@ kit_inspect_struct :: proc(
                 rule.max_f64   = dyn.max_f64
                 rule.has_range = true
             }
+            if dyn.step_f64 > 0 do rule.step_f64 = dyn.step_f64
             if dyn.hidden    do rule.hidden    = true
             if dyn.read_only do rule.read_only = true
         }
@@ -214,10 +279,14 @@ kit_inspect_struct :: proc(
         #partial switch variant in ti.variant {
         case ^runtime.Type_Info_Boolean:
             bool_ptr := cast(^bool)field_ptr
-            if rule.read_only {
-                if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-                    kit_label(kit, rule.label, .Dim)
-                    kit_readonly_value(kit, field_id, "true" if bool_ptr^ else "false")
+            if rule.read_only || layout == .Rows {
+                if kit_inspect_cell(kit, field_id, rule.label, rule.read_only, layout) {
+                    if rule.read_only {
+                        kit_readonly_value(kit, field_id, "true" if bool_ptr^ else "false")
+                    } else {
+                        ui_spacer(kit.ui)
+                        if kit_switch(kit, fmt.tprintf("###%s", field_id), bool_ptr).clicked do changed = true
+                    }
                 }
             } else {
                 sw_label := fmt.tprintf("%s###%s", rule.label, field_id)
@@ -227,8 +296,7 @@ kit_inspect_struct :: proc(
             }
 
         case ^runtime.Type_Info_Enum:
-            if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-                kit_label(kit, rule.label, .Dim if rule.read_only else .Secondary)
+            if kit_inspect_cell(kit, field_id, rule.label, rule.read_only, layout) {
                 if kit_enum_picker_any(kit, field_id, field_ptr, variant, rule.read_only) {
                     changed = true
                 }
@@ -237,35 +305,34 @@ kit_inspect_struct :: proc(
         case ^runtime.Type_Info_Integer:
             if variant.signed {
                 switch ti.size {
-                case 1: changed |= kit_inspect_int(kit, field_id, cast(^i8)field_ptr, rule)
-                case 2: changed |= kit_inspect_int(kit, field_id, cast(^i16)field_ptr, rule)
-                case 4: changed |= kit_inspect_int(kit, field_id, cast(^i32)field_ptr, rule)
-                case 8: changed |= kit_inspect_int(kit, field_id, cast(^i64)field_ptr, rule)
+                case 1: changed |= kit_inspect_int(kit, field_id, cast(^i8)field_ptr, rule, layout)
+                case 2: changed |= kit_inspect_int(kit, field_id, cast(^i16)field_ptr, rule, layout)
+                case 4: changed |= kit_inspect_int(kit, field_id, cast(^i32)field_ptr, rule, layout)
+                case 8: changed |= kit_inspect_int(kit, field_id, cast(^i64)field_ptr, rule, layout)
                 }
             } else {
                 switch ti.size {
-                case 1: changed |= kit_inspect_int(kit, field_id, cast(^u8)field_ptr, rule)
-                case 2: changed |= kit_inspect_int(kit, field_id, cast(^u16)field_ptr, rule)
-                case 4: changed |= kit_inspect_int(kit, field_id, cast(^u32)field_ptr, rule)
-                case 8: changed |= kit_inspect_int(kit, field_id, cast(^u64)field_ptr, rule)
+                case 1: changed |= kit_inspect_int(kit, field_id, cast(^u8)field_ptr, rule, layout)
+                case 2: changed |= kit_inspect_int(kit, field_id, cast(^u16)field_ptr, rule, layout)
+                case 4: changed |= kit_inspect_int(kit, field_id, cast(^u32)field_ptr, rule, layout)
+                case 8: changed |= kit_inspect_int(kit, field_id, cast(^u64)field_ptr, rule, layout)
                 }
             }
 
         case ^runtime.Type_Info_Float:
             switch ti.size {
-            case 4: changed |= kit_inspect_float(kit, field_id, cast(^f32)field_ptr, rule)
-            case 8: changed |= kit_inspect_float(kit, field_id, cast(^f64)field_ptr, rule)
+            case 4: changed |= kit_inspect_float(kit, field_id, cast(^f32)field_ptr, rule, layout)
+            case 8: changed |= kit_inspect_float(kit, field_id, cast(^f64)field_ptr, rule, layout)
             }
 
         case ^runtime.Type_Info_Struct:
-            // Generic fixed text-buffer detection: any struct with `data: [N]u8` and `len: int`.
+            // Any struct with `data: [N]u8` and `len: int`.
             if variant.field_count == 2 && variant.names[0] == "data" && variant.names[1] == "len" {
                 arr_ti, is_arr := runtime.type_info_base(variant.types[0]).variant.(^runtime.Type_Info_Array)
                 if is_arr && arr_ti.elem == type_info_of(u8) && variant.types[1] == type_info_of(int) {
                     buf_ptr := (cast([^]u8)(uintptr(field_ptr) + variant.offsets[0]))[:arr_ti.count]
                     len_ptr := cast(^int)(uintptr(field_ptr) + variant.offsets[1])
-                    if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-                        kit_label(kit, rule.label, .Dim if rule.read_only else .Secondary)
+                    if kit_inspect_cell(kit, field_id, rule.label, rule.read_only, layout) {
                         if rule.read_only {
                             cur_len := clamp(len_ptr^, 0, len(buf_ptr))
                             kit_readonly_value(kit, field_id, string(buf_ptr[:cur_len]))

@@ -1,8 +1,15 @@
 package framework
 
+import "core:math"
+
 // =================================================================================================
-// Non-Recursive Virtualized Flat Tree View (`kit_tree`)
+// Tree View (virtualized)
 // =================================================================================================
+
+TREE_PAD_X_LP      :: f32(4)
+TREE_GAP_LP        :: f32(4)
+TREE_CHEVRON_W_LP  :: f32(16)
+TREE_BADGE_ROOM_LP :: f32(180) // In a narrower tree the labels get the room of the badges
 
 Kit_Tree_Row_Flag :: enum u8 {
 	HasChildren,
@@ -19,20 +26,63 @@ Kit_Tree_Row :: struct {
 }
 
 Kit_Tree_Flag :: enum u8 {
-	Hide_Guides,     // Suppress subtle vertical indent guide hairlines
-	Full_Row_Toggle, // Clicking anywhere on a folder row sets toggled_id
+	Hide_Guides,
+	Full_Row_Toggle, // Not only the chevron
 }
 Kit_Tree_Flags :: bit_set[Kit_Tree_Flag; u8]
 
 Kit_Tree_Desc :: struct {
 	flags:          Kit_Tree_Flags,
-	row_height_px:  f32,    // 0 -> 22.0 px
-	indent_step_px: f32,    // 0 -> 14.0 px
+	row_height_px:  f32,    // 0 -> 22
+	indent_step_px: f32,    // 0 -> 14
 }
 
 Kit_Tree_Result :: struct {
 	clicked_id: u64,
 	toggled_id: u64,
+	hovered_id: u64,
+}
+
+@(private = "file")
+Tree_Guides :: struct {
+	color:        Color_Rgba8_Packed,
+	active_color: Color_Rgba8_Packed,
+	step_lp:      f32,
+	level_count:  i32,
+	active_level: i32, // The selected row's parent, -1 = other rows
+}
+
+// One line per open parent, centred under its chevron. Not boxes: those would sit where the row was last frame.
+@(private = "file")
+tree_guides_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
+	guides  := cast(^Tree_Guides)user_data
+	line_px := max(math.round(ui.dpi_scale), 1)
+	for level in 0 ..< guides.level_count {
+		// Rounded like the layout rounds the chevron's box.
+		chevron_px := math.round(box.rect.x_px + (TREE_PAD_X_LP + f32(level) * guides.step_lp) * ui.dpi_scale)
+		ui_push_primitive(ui, Primitive_Instance{
+			pos_px     = { math.round(chevron_px + (TREE_CHEVRON_W_LP * ui.dpi_scale - line_px) * 0.5), box.rect.y_px },
+			size_px    = { line_px, box.rect.height_px },
+			clip_px    = box.clip_px,
+			fill_color = guides.active_color if level == guides.active_level else guides.color,
+		})
+	}
+}
+
+// The visible rows below the selected row's parent, and that parent's level (-1 = none).
+@(private = "file", require_results)
+tree_selected_group :: proc(rows: []Kit_Tree_Row, range: Kit_List_Range, selected_id: u64) -> (first, last: int, level: i32) {
+	if selected_id == 0 do return 0, 0, -1
+	for idx in range.first_row ..< range.last_row {
+		if rows[idx].id != selected_id do continue
+		depth := rows[idx].depth
+		if depth == 0 do break
+		first, last = idx, idx + 1
+		for first > range.first_row && rows[first - 1].depth >= depth do first -= 1
+		for last  < range.last_row  && rows[last].depth      >= depth do last  += 1
+		return first, last, i32(depth) - 1
+	}
+	return 0, 0, -1
 }
 
 kit_tree :: proc(
@@ -55,6 +105,11 @@ kit_tree :: proc(
 		scroll_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
 		visible_range := kit_list_range(ui, scroll_id, len(rows), row_height_px)
 		has_focus     := len(rows) > 0 && ui_focusable(ui, scroll_id)
+
+		_, _, tree_px, _ := ui_scroll_info(ui, scroll_id)
+		has_badge_room   := tree_px.x == 0 || tree_px.x >= TREE_BADGE_ROOM_LP * scale
+		guides           := make([]Tree_Guides, visible_range.last_row - visible_range.first_row, context.temp_allocator)
+		group_first, group_last, group_level := tree_selected_group(rows, visible_range, selected_id)
 
 		if visible_range.top_spacer_px > 0 {
 			_ = ui_push_box(
@@ -79,6 +134,8 @@ kit_tree :: proc(
 				}
 			}
 
+			if row_signal.hovered_within do result.hovered_id = row.id
+
 			row_style := UI_Box_Style{
 				radii_px = radii_all(theme.radius_item_px),
 			}
@@ -92,54 +149,42 @@ kit_tree :: proc(
 				row_style.fill_color = theme.hover
 			}
 
+			row_guides := &guides[row_idx - visible_range.first_row]
+			row_guides^ = Tree_Guides{
+				color        = color_with_alpha(theme.dim, 80), // Shows on the selected row too
+				active_color = color_with_alpha(theme.lime_line, 170),
+				step_lp      = indent_step_px,
+				level_count  = 0 if .Hide_Guides in desc.flags else i32(row.depth),
+				active_level = group_level if row_idx >= group_first && row_idx < group_last else -1,
+			}
+
 			if ui_row(
 				ui,
 				{
-					id_override = row_id,
-					width       = size_grow(),
-					height      = size_px(row_height_px),
-					pad_px      = {4, 0},
-					gap_px      = 4,
-					cross_align = .Center,
-					flags       = {.Clickable, .Clip_Children},
-					style       = row_style,
+					id_override      = row_id,
+					width            = size_grow(),
+					height           = size_px(row_height_px),
+					pad_px           = {TREE_PAD_X_LP, 0},
+					gap_px           = TREE_GAP_LP,
+					cross_align      = .Center,
+					flags            = {.Clickable, .Clip_Children},
+					style            = row_style,
+					custom_draw      = tree_guides_draw,
+					custom_draw_data = row_guides,
 				},
 			) {
-				// Subtle vertical indent guide hairlines + indentation spacer
 				if row.depth > 0 {
-					if .Hide_Guides not_in desc.flags {
-						if row_rect, has_rect := ui_last_rect(ui, row_id); has_rect {
-							for depth_idx in u16(0) ..< row.depth {
-								guide_x_px :=
-									row_rect.x_px +
-									(4.0 + f32(depth_idx) * indent_step_px + 7.0) * scale
-								_ = ui_push_box(
-									ui,
-									{
-										id = ui_id_from_int(ui, "__guide", int(depth_idx)),
-										flags = {.Floating, .Draw_Background},
-										floating_rect = {
-											guide_x_px,
-											row_rect.y_px,
-											max(1.0 * scale, 1.0),
-											row_rect.height_px,
-										},
-										style = UI_Box_Style{fill_color = theme.hair},
-									},
-								)
-							}
-						}
-					}
+					// The row adds a gap after it.
 					_ = ui_push_box(
 						ui,
 						{
 							id   = ui_id_from_string(ui, "__indent"),
-							size = {size_px(f32(row.depth) * indent_step_px), size_px(1)},
+							size = {size_px(max(f32(row.depth) * indent_step_px - TREE_GAP_LP, 0)), size_px(1)},
 						},
 					)
 				}
 
-				// Disclosure chevron (or matching 16 px blank slot so leaves align with sibling folders)
+				// Leaves get the same width, so labels line up.
 				if .HasChildren in row.flags {
 					chevron_id     := ui_id_from_string(ui, "__chevron")
 					chevron_signal := ui_interact(ui, chevron_id, {.Clickable, .Draw_Text})
@@ -152,7 +197,7 @@ kit_tree :: proc(
 						{
 							id    = chevron_id,
 							flags = {.Clickable, .Draw_Text},
-							size  = {size_px(16), size_px(16)},
+							size  = {size_px(TREE_CHEVRON_W_LP), size_px(16)},
 							text  = ui_icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
 							style = UI_Box_Style{
 								font_id       = .Icons,
@@ -167,12 +212,11 @@ kit_tree :: proc(
 						ui,
 						{
 							id   = ui_id_from_string(ui, "__leaf_pad"),
-							size = {size_px(16), size_px(16)},
+							size = {size_px(TREE_CHEVRON_W_LP), size_px(16)},
 						},
 					)
 				}
 
-				// Ellipsized node label
 				_ = ui_push_box(
 					ui,
 					{
@@ -190,10 +234,10 @@ kit_tree :: proc(
 					},
 				)
 
-				if len(row.badge) > 0 {
+				if len(row.badge) > 0 && has_badge_room {
 					kit_mono(kit, row.badge, .Dim, theme.text_px[.Caption])
 				}
-				// Reserve trailing gutter in overlay modes so badges never collide with the scrollbar thumb.
+				// Room for the scrollbar, or it covers the badges.
 				if ui.scrollbar_mode != .Gutter {
 					_ = ui_push_box(
 						ui,
@@ -216,7 +260,6 @@ kit_tree :: proc(
 			)
 		}
 
-		// Keyboard navigation (arrows, Home/End, Page keys, Enter folds) + auto-scroll when tree has focus.
 		if has_focus {
 			row_h_phys := row_height_px * max(scale, 0.25)
 			_, _, view_px, _ := ui_scroll_info(ui, scroll_id)

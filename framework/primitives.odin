@@ -4,9 +4,10 @@ import "core:math"
 import "core:mem"
 
 // =================================================================================================
-// Primitive Types & Per-Frame Draw Buffer (128-Byte StructuredBuffer Layout)
+// Primitives & Per-Frame Draw Buffer
 // =================================================================================================
 
+// Per frame. A high limit is cheap: memory grows with what is drawn.
 PRIM_COUNT_INTERACTIVE_MAX :: 16_384
 
 Primitive_Kind :: enum u8 {
@@ -17,10 +18,10 @@ Primitive_Kind :: enum u8 {
 }
 
 Primitive_Flag :: enum u8 {
-    Hatch   = 0, // bit 0 of flags -> bit 8  of HLSL kind_flags
-    Nearest = 1, // bit 1 of flags -> bit 9  of HLSL kind_flags
-    Glass   = 2, // bit 2 of flags -> bit 10 of HLSL kind_flags (frosted blur + liquid edge refraction)
-    Premultiplied = 3, // bit 3 -> bit 11: the texture holds premultiplied colour (every render target does)
+    Hatch   = 0, // Bit n is bit n + 8 of kind_flags in HLSL
+    Nearest = 1,
+    Glass   = 2,
+    Premultiplied = 3, // As in every render target
 }
 Primitive_Flags :: bit_set[Primitive_Flag; u8]
 
@@ -29,23 +30,23 @@ Color_Rgba8_Packed :: distinct u32
 Primitive_Instance :: struct {
 	pos_px:           [2]f32,
 	size_px:          [2]f32,
-	radii_px:         [4]f32, // (TL, TR, BR, BL) 16-byte aligned
-	borders_px:       [4]f32, // (Top, Right, Bottom, Left) 16-byte aligned
-	clip_px:          [4]f32, // (min_x, min_y, max_x, max_y; 0 = unclipped)
+	radii_px:         [4]f32, // TL, TR, BR, BL
+	borders_px:       [4]f32, // Top, right, bottom, left
+	clip_px:          [4]f32, // Min, max; 0 = unclipped
 	uv_rect:          [4]f32,
-	shadow_offset_px: [2]f32, // 8-byte aligned
+	shadow_offset_px: [2]f32,
 	shadow_blur_px:   f32,
-	grad_stop:        f32, // (0 = solid, >= 1 -> 2-stop, 0<t<1 -> 3-stop)
+	grad_stop:        f32, // 0 = solid, >= 1: 2 stops, between: 3 stops
 	fill_color:       Color_Rgba8_Packed,
 	fill_color_mid:   Color_Rgba8_Packed,
 	fill_color_end:   Color_Rgba8_Packed,
 	border_color:     Color_Rgba8_Packed,
 	shadow_color:     Color_Rgba8_Packed,
 	inset_color:      Color_Rgba8_Packed,
-	inset_px:         f32,             // 120..124
-	kind:             Primitive_Kind,  // 124 (bits  0..7  in HLSL uint kind_flags)
-	flags:            Primitive_Flags, // 125 (bits  8..15 in HLSL uint kind_flags)
-	tex_slot:         u16,             // 126 (bits 16..31 in HLSL uint kind_flags; 126 % 2 == 0 -> zero padding!)
+	inset_px:         f32,
+	kind:             Primitive_Kind,  // These three are kind_flags in HLSL
+	flags:            Primitive_Flags,
+	tex_slot:         u16,
 }
 #assert(ODIN_ENDIAN == .Little)
 #assert(size_of(Primitive_Instance) == 128)
@@ -54,12 +55,11 @@ Primitive_Instance :: struct {
 #assert(offset_of(Primitive_Instance, flags)    == 125)
 #assert(offset_of(Primitive_Instance, tex_slot) == 126)
 
-// Explicit per-instance primitive draw buffer (zero package globals -> parallel-test & multi-window safe).
 Prim_Buffer :: struct {
 	allocator:     mem.Allocator,
 	items:         []Primitive_Instance,
 	count:         u32,
-	dropped_count: u32, // Primitives past capacity this frame (shown in the HUD)
+	dropped_count: u32, // Past the capacity this frame
 }
 
 prim_init :: proc(
@@ -94,8 +94,7 @@ prim_slice :: proc(buffer: ^Prim_Buffer) -> []Primitive_Instance {
 	return buffer.items[:buffer.count]
 }
 
-// NOTE(garbu): how much is on screen depends on the user's data and window size, so running out is an
-// operating condition and not a bug. Drop and count it: a missing glyph beats losing unsaved work.
+// NOTE(garbu): how much is on screen depends on the user's data, so a full buffer is not a bug: drop and count.
 prim_push :: proc(buffer: ^Prim_Buffer, primitive: Primitive_Instance) {
 	assert(buffer != nil)
 	if int(buffer.count) >= len(buffer.items) {
@@ -106,20 +105,19 @@ prim_push :: proc(buffer: ^Prim_Buffer, primitive: Primitive_Instance) {
 	buffer.count += 1
 }
 
-// Bounds are { min_x, min_y, max_x, max_y } in physical px. The empty value is neutral for bounds_union.
+// { min_x, min_y, max_x, max_y } in physical px. The empty value is neutral for bounds_union.
 BOUNDS_EMPTY :: [4]f32{ math.F32_MAX, math.F32_MAX, -math.F32_MAX, -math.F32_MAX }
 
 bounds_union     :: proc(a, b: [4]f32) -> [4]f32 { return { min(a.x, b.x), min(a.y, b.y), max(a.z, b.z), max(a.w, b.w) } }
 bounds_intersect :: proc(a, b: [4]f32) -> [4]f32 { return { max(a.x, b.x), max(a.y, b.y), min(a.z, b.z), min(a.w, b.w) } }
 bounds_overlap   :: proc(a, b: [4]f32) -> bool   { return a.x < b.z && b.x < a.z && a.y < b.w && b.y < a.w }
 
-// Every pixel this primitive can change. Has to cover the quad vs_main builds: too large costs a scene
-// copy, too small leaves a stale piece of picture inside a glass surface.
+// Must cover the quad vs_main builds: too small leaves a stale piece of picture inside glass.
 @(require_results)
 prim_write_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
 	bounds: [4]f32
 	if prim.kind == .Capsule {
-		// pos_px and size_px are the two end points, radii_px.x the half width
+		// Two end points and half the width
 		pad   := prim.radii_px.x + 1.5
 		bounds = {
 			min(prim.pos_px.x, prim.size_px.x) - pad, min(prim.pos_px.y, prim.size_px.y) - pad,
@@ -142,15 +140,14 @@ prim_write_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
 	return bounds if bounds.z > bounds.x && bounds.w > bounds.y else BOUNDS_EMPTY
 }
 
-// Every pixel a glass primitive can read. The rim bends the view inward (18 px, plus 3.5 px of colour
-// fringe, per unit of grad_stop in ps_main), so it leaves the box only when the box is smaller than that.
+// What a glass primitive can read: ps_main bends the view inward by 18 px + 3.5 px per unit of grad_stop.
 GLASS_BEND_PX :: 18.0 + 3.5
 
 @(require_results)
 prim_glass_read_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
 	assert(prim.kind == .Image && .Glass in prim.flags)
 	overshoot_px := max(prim.grad_stop * GLASS_BEND_PX - min(prim.size_px.x, prim.size_px.y), 0)
-	reach_px     := prim.inset_px + overshoot_px + 1 // 1: the bilinear filter reads one texel further
+	reach_px     := prim.inset_px + overshoot_px + 1 // 1: the bilinear filter
 	return {
 		prim.pos_px.x - reach_px, prim.pos_px.y - reach_px,
 		prim.pos_px.x + prim.size_px.x + reach_px, prim.pos_px.y + prim.size_px.y + reach_px,
@@ -158,7 +155,7 @@ prim_glass_read_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
 }
 
 // =================================================================================================
-// Color & Geometry Helpers
+// Colors & Geometry
 // =================================================================================================
 
 rgba8 :: proc(red, green, blue, alpha: u8) -> Color_Rgba8_Packed {
@@ -178,7 +175,7 @@ color_with_alpha :: proc(color: Color_Rgba8_Packed, alpha: u8) -> Color_Rgba8_Pa
 
 color_alpha :: proc(color: Color_Rgba8_Packed) -> u8 { return u8(u32(color) >> 24) }
 
-// 0 = `a`, 1 = `b`. Mixed in gamma space, like every blend on the GPU here.
+// 0 = `a`, 1 = `b`, in gamma space like the GPU's blending.
 color_mix :: proc(a, b: Color_Rgba8_Packed, t: f32) -> Color_Rgba8_Packed {
 	mixed: u32
 	for shift := uint(0); shift < 32; shift += 8 {
@@ -194,7 +191,7 @@ color_to_f32 :: proc(color: Color_Rgba8_Packed) -> [4]f32 {
 	return { f32(bits & 0xFF), f32((bits >> 8) & 0xFF), f32((bits >> 16) & 0xFF), f32(bits >> 24) } / 255.0
 }
 
-// WCAG contrast ratio of two opaque colors: 1 (same) to 21 (black on white).
+// WCAG contrast of two opaque colors, 1 to 21.
 @(require_results)
 color_contrast :: proc(a, b: Color_Rgba8_Packed) -> f32 {
 	luminance :: proc(color: Color_Rgba8_Packed) -> f32 {

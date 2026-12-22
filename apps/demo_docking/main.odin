@@ -4,9 +4,7 @@ import "core:fmt"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: Layout & Docking Playground
-// Standalone docking & Flexbox showcase with live `fw.Dock_UI_Desc` controls (tab styles,
-// splitter styles, overflow modes, close-button modes, focus/hover borders, drag/split/maximize).
+// Demo: docking, with every option of Dock_UI_Desc
 // =================================================================================================
 
 DEMO_VIEWS_JSON :: `{
@@ -120,7 +118,7 @@ demo_draw_dock_view :: proc(user_data: rawptr, kit: fw.UI_Kit, view_id: string, 
 			if fw.kit_row(kit, {id = "pct_row", width = fw.size_grow(), gap_px = 6}) {
 				draw_layout_block(kit, "25%", fw.size_percent(0.25), fw.size_px(32))
 				draw_layout_block(kit, "50%", fw.size_percent(0.50), fw.size_px(32), accent = true)
-				draw_layout_block(kit, "25%", fw.size_percent(0.25), fw.size_px(32))
+				draw_layout_block(kit, "25%##right", fw.size_percent(0.25), fw.size_px(32))
 			}
 		}
 		return true, changed
@@ -215,7 +213,7 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1180, height_px = 720, title = "Demo — Layout & Docking Playground", quit_on_escape = true}) {
+	if !fw.app_init(&host, {width_px = 1180, height_px = 720, title = "Demo — Layout & Docking Playground", quit_on_escape = true, devtools = .Always}) {
 		fmt.eprintln("demo_docking: app_init failed")
 		return
 	}

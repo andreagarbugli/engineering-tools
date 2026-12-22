@@ -5,9 +5,7 @@ import "core:math"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: Core Widgets Gallery
-// Showcases Typography, Text Overflow modes, Buttons (variants x sizes), Switches, Validated
-// Inputs, Reflection Property Inspector, Overlays/Modals, and 2D Scrollable containers.
+// Demo: every widget
 // =================================================================================================
 
 Sample_Mode :: enum u8 {
@@ -47,7 +45,7 @@ Widgets_Demo_State :: struct {
 	float_value:      f32,
 	device:           Sample_Device_Config,
 
-	// P1.4 Image, Icon, & Pattern A Offscreen Render-to-Texture Showcase
+	// Images, Icons & Render-to-Texture
 	tex_gradient:     fw.RHI_Texture_Handle,
 	tex_pixel_art:    fw.RHI_Texture_Handle,
 	tex_icon_gear:    fw.RHI_Texture_Handle,
@@ -63,7 +61,7 @@ RTT_SCOPE_W_PX :: u32(256)
 RTT_SCOPE_H_PX :: u32(96)
 
 demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
-	// 1. Smooth RGBA8 gradient badge (bilinear filtered)
+	// 1. Gradient, bilinear
 	GRAD_SIZE :: 64
 	grad_pixels: [GRAD_SIZE * GRAD_SIZE * 4]u8
 	for y in 0 ..< GRAD_SIZE {
@@ -84,7 +82,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 		initial_rgba8 = grad_pixels[:],
 	})
 
-	// 2. Crisp 8x8 pixel-art checkerboard (nearest-neighbor filtered)
+	// 2. Pixel art, nearest
 	PIX_SIZE :: 8
 	pix_pixels: [PIX_SIZE * PIX_SIZE * 4]u8
 	for y in 0 ..< PIX_SIZE {
@@ -104,7 +102,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 		initial_rgba8 = pix_pixels[:],
 	})
 
-	// 3. White monochrome alpha-masked ring icon (tinted live to theme accent/danger/ok)
+	// 3. White icon, tinted when drawn
 	ICON_SIZE :: 32
 	icon_pixels: [ICON_SIZE * ICON_SIZE * 4]u8
 	for y in 0 ..< ICON_SIZE {
@@ -129,7 +127,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 		initial_rgba8 = icon_pixels[:],
 	})
 
-	// 4. Offscreen Render-to-Texture scope (Pattern A)
+	// 4. Render target
 	state.tex_rtt_scope, _ = fw.rhi_texture_create(rhi, {
 		width_px      = RTT_SCOPE_W_PX,
 		height_px     = RTT_SCOPE_H_PX,
@@ -137,7 +135,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 		render_target = true,
 	})
 
-	// 5. Real PNG & QOI files loaded from disk via pure-Odin core:image (works from repo root or build/)
+	// 5. PNG and QOI from disk (from the repo root or build/)
 	load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
 		if tex, ok := fw.image_load_from_file(rhi, rel_path); ok do return tex
 		if tex, ok := fw.image_load_from_file(rhi, fmt.tprintf("../%s", rel_path)); ok do return tex
@@ -158,7 +156,6 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	scope_prims: [SEGMENTS + 4]fw.Primitive_Instance
 	count := 0
 
-	// Subtle horizontal & vertical scope grid hairlines
 	scope_prims[count] = fw.Primitive_Instance{
 		pos_px     = {0, f32(RTT_SCOPE_H_PX) * 0.5},
 		size_px    = {f32(RTT_SCOPE_W_PX), 1},
@@ -174,7 +171,6 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	}
 	count += 1
 
-	// Live anti-aliased capsule waveform rendered directly into offscreen RTT
 	step_x := f32(RTT_SCOPE_W_PX - 16) / f32(SEGMENTS)
 	mid_y  := f32(RTT_SCOPE_H_PX) * 0.5
 	amp_y  := f32(RTT_SCOPE_H_PX) * 0.34
@@ -202,7 +198,7 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
-		demo_create_textures(&host.rhi, state) // The GPU was reset: every texture went with it
+		demo_create_textures(&host.rhi, state) // The GPU was reset
 	}
 
 	theme := fw.theme_make_dark() if state.dark_theme else fw.theme_make_light()
@@ -216,7 +212,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	demo_render_rtt_scope(host, state)
 
 	if fw.kit_scroll_col(kit, {id = "gallery", width = fw.size_grow(), height = fw.size_grow(), pad_px = {20, 16}, gap_px = 14}) {
-		// Header bar
 		if fw.kit_row(kit, {id = "hdr", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
 			fw.kit_heading(kit, "Core Widgets Gallery", 18.0)
 			fw.kit_spacer(kit)
@@ -229,7 +224,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 
-		// Row 1: Buttons + Typography/Overflow
 		if fw.kit_row(kit, {id = "row_top", width = fw.size_grow(), gap_px = 14}) {
 			if fw.kit_card(kit, {id = "buttons_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 				fw.kit_heading(kit, "Buttons (4 Variants x 3 Sizes)", 13.0)
@@ -285,7 +279,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 
-		// Row 2: Tier-1 Atomic Controls (Checkboxes, Segmented, Dropdown, Sliders, Badges, Progress)
 		if fw.kit_card(kit, {id = "tier1_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 			if fw.kit_row(kit, {id = "tier1_hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_heading(kit, "Tier-1 Atomic Controls", 13.0)
@@ -343,7 +336,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 
-		// Row 3: Inputs (inside Collapsible Sections) + Reflection Property Inspector
 		if fw.kit_row(kit, {id = "row_bot", width = fw.size_grow(), gap_px = 14}) {
 			if fw.kit_card(kit, {id = "inputs_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 8}) {
 				fw.kit_heading(kit, "Collapsible Sections & Inputs", 13.0)
@@ -367,7 +359,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 
-		// Row 4: P1.4 Images, Tinted Icons, Nil Sentinel, & Pattern A Offscreen Render-to-Texture
 		if fw.kit_card(kit, {id = "images_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
 			if fw.kit_row(kit, {id = "img_hdr", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_heading(kit, "Images, Tinted Icons & Offscreen Render-to-Texture (P1.4)", 13.0)
@@ -427,7 +418,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		}
 	}
 
-	// Modal Overlay Demo (blocks background hits cleanly via ui_overlay modal=true)
 	if state.show_modal {
 		scale := host.ui.dpi_scale
 		modal_w := 360.0 * scale
@@ -457,7 +447,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1060, height_px = 680, title = "Demo — Widgets Gallery", quit_on_escape = true}) {
+	if !fw.app_init(&host, {width_px = 1060, height_px = 680, title = "Demo — Widgets Gallery", quit_on_escape = true, devtools = .Always}) {
 		fmt.eprintln("demo_widgets: app_init failed")
 		return
 	}

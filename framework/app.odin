@@ -9,33 +9,45 @@ APP_DEFAULT_WIDTH_PX  :: f32(1280.0)
 APP_DEFAULT_HEIGHT_PX :: f32(720.0)
 
 APP_OCCLUDED_WAIT_MS        :: 100
+APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
+APP_STARTUP_STEP_COUNT      :: 15     // After these, or when first idle, start-up is over
 APP_DEVICE_RECOVER_TRY_MAX  :: 20
 APP_DEVICE_RECOVER_WAIT_MS  :: 250
+APP_DROP_WARNING_PRIMS      :: 160 // Room made for the warning itself
+
+// Builds in which DevTools and its key work.
+Devtools_Access :: enum u8 {
+    Debug_Builds,
+    Always,
+    Never,
+}
 
 App_Desc :: struct {
     width_px:          f32,
     height_px:         f32,
     title:             string,
     prim_capacity:     u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
-    ui:                UI_Desc,    // 0 fields -> default UI capacities
-    theme_kind:        Theme_Kind, // default .Dark (ignored if `theme.ground != 0`)
-    theme:             UI_Theme,   // Optional custom user-defined theme
-    show_debug_hud:    bool,       // Start with Telemetry HUD open (otherwise press F11)
-    disable_debug_hud: bool,       // Completely disable built-in F11 Telemetry HUD
+    no_driver_threads: bool,       // Less memory, slower first start
+    ui:                UI_Desc,    // 0 -> default
+    theme_kind:        Theme_Kind, // Ignored if `theme` is set
+    theme:             UI_Theme,
+    devtools:          Devtools_Access,
+    show_debug_hud:    bool,       // Open from the start, where allowed
     debug_hud_key:     Key_Code,   // .None -> .F11
-    quit_on_escape:    bool,       // Demos: an Escape that nothing in the UI used closes the window
-    custom_title_bar:  bool,       // Opt-in frameless Win32 title bar (use `kit_title_bar` in frame)
+    quit_on_escape:    bool,       // If nothing in the UI used it
+    custom_title_bar:  bool,       // Draw it with kit_title_bar
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
 
 App_Flag :: enum u8 {
     Window_Shown,
-    Was_Minimized,
+    Memory_Released,    // Already done since the last frame
+    Ram_Pages_Released, // The same
     In_Live_Resize,
-    Disable_Debug_Hud,
+    Devtools_Allowed,
     Quit_On_Escape,
-    In_Frame, // Between app_begin_frame and app_end_frame
+    In_Frame,
 }
 App_Flags :: bit_set[App_Flag; u8]
 
@@ -52,15 +64,17 @@ App :: struct {
     window:            OS_Window_Handle,
     debug_hud:         Debug_Hud_State,
     debug_hud_key:     Key_Code,
-    device_generation: u32, // Bumped when the GPU device was rebuilt: upload your textures again
+    devtools:          Devtools_State,
+    device_generation: u32, // Changed: upload your textures again
 
     ui_zoom:           f32,
     last_frame_tick:   time.Tick,
     frame_start_tick:  time.Tick,
     cpu_last_duration: time.Duration,
-    frame_alloc_count: int, // Optional: caller can write per-frame alloc counter here for HUD display
+    frame_alloc_count: int, // Optional, for the HUD
 
     flags:             App_Flags,
+    startup_steps:     u8, // Left until start-up counts as over
 
     live_resize_proc:  App_Frame_Proc,
     live_resize_data:  rawptr,
@@ -86,8 +100,7 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
     if app == nil || window != app.window || app.live_resize_proc == nil {
         return
     }
-    // Maximising or going fullscreen from a button resizes the window in the middle of a frame. The
-    // UI state is half built then, so the new size waits for the next normal frame.
+    // A button can resize the window in the middle of a frame, so the new size waits for the next one.
     if .In_Frame in app.flags {
         app.os.needs_redraw = true
         return
@@ -95,8 +108,7 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
     app.flags += { .In_Live_Resize }
     defer app.flags -= { .In_Live_Resize }
 
-    // Windows runs its own message loop until the edge is released, so app_step does not run: each
-    // of these frames gives back its own temporary memory and retires the events it has seen.
+    // Windows runs its own loop until the edge is released, so app_step does not run.
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     input_begin_frame(&app.input, &app.os.events)
     if app_begin_frame(app) {
@@ -106,7 +118,7 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
     input_end_frame(&app.os.events)
 }
 
-// The GPU can disappear at any time. Everything it held is built again; glyphs re-rasterize on use.
+// Everything the GPU held is built again; glyphs re-rasterize on use.
 @(private = "file", require_results)
 app_recover_device :: proc(app: ^App) -> bool {
     for _ in 0 ..< APP_DEVICE_RECOVER_TRY_MAX {
@@ -157,7 +169,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     prim_init(&app.prims, prim_cap, allocator)
     defer if !ok do prim_shutdown(&app.prims)
 
-    if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap) do return false
+    if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap, desc.no_driver_threads) do return false
     defer if !ok do rhi_shutdown(&app.rhi)
 
     os_window_get(&app.os, app.window).needs_resize = false
@@ -170,14 +182,14 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
 
     app.os.on_live_resize      = app_on_os_live_resize
     app.os.on_live_resize_data = app
-    app.os.needs_redraw        = true // render first frame before showing window
+    app.os.needs_redraw        = true // Draw once before the window shows
     app.last_frame_tick        = time.tick_now()
+    app.startup_steps          = APP_STARTUP_STEP_COUNT
     app.debug_hud_key          = desc.debug_hud_key if desc.debug_hud_key != .None else DEBUG_HUD_KEY_DEFAULT
     if desc.quit_on_escape do app.flags += { .Quit_On_Escape }
-    if desc.disable_debug_hud {
-        app.flags += { .Disable_Debug_Hud }
-    } else if desc.show_debug_hud {
-        app.debug_hud.open = true
+    if desc.devtools == .Always || (desc.devtools == .Debug_Builds && ODIN_DEBUG) {
+        app.flags += { .Devtools_Allowed }
+        app.debug_hud.open = desc.show_debug_hud
     }
     return true
 }
@@ -191,6 +203,28 @@ app_shutdown :: proc(app: ^App) {
     prim_shutdown(&app.prims)
     os_shutdown(&app.os)
     ui_shutdown(&app.ui)
+}
+
+// Debug builds say on screen that a frame did not fit. The warning replaces the last shapes.
+@(private = "file")
+app_draw_drop_warning :: proc(app: ^App) {
+    prims, ui := &app.prims, &app.ui
+    if prims.dropped_count == 0 && ui.dropped_box_count == 0 do return
+
+    text := fmt.tprintf("Too much for one frame: %d boxes missing (UI_Desc.box_capacity is %d)", ui.dropped_box_count, len(ui.boxes))
+    if prims.dropped_count > 0 {
+        text = fmt.tprintf("Too much for one frame: %d shapes missing (App_Desc.prim_capacity is %d)", prims.dropped_count, len(prims.items))
+    }
+    prims.count = min(prims.count, u32(max(len(prims.items) - APP_DROP_WARNING_PRIMS, 0)))
+
+    scale   := ui.dpi_scale
+    font_px := 13.0 * scale
+    pad_px  := 8.0 * scale
+    text_px := ui_measure_text(ui, font_px, text, .Sans_500)
+    at_px   := [2]f32{ pad_px, f32(os_window_get(&app.os, app.window).title_bar_height_px) + pad_px }
+    fill    := app.theme.over
+    prim_push(prims, { pos_px = at_px, size_px = text_px + pad_px * 2, radii_px = radii_all(4 * scale), fill_color = fill, kind = .Rect })
+    _ = ui_draw_text(ui, at_px + pad_px, font_px, color_more_readable(fill, rgba8(0, 0, 0, 255), rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
 }
 
 app_request_redraw :: proc(app: ^App) {
@@ -211,14 +245,40 @@ app_set_live_resize :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: ra
     app.live_resize_data = user_data
 }
 
-// Pull-loop pump: clears previous frame's events, sleeps when idle, pumps OS & input.
+@(private = "file")
+app_release_unused_memory :: proc(app: ^App) {
+    if .Memory_Released in app.flags do return
+    rhi_release_unused_memory(&app.rhi)
+    app.flags += { .Memory_Released }
+}
+
+@(private = "file")
+app_release_ram_pages :: proc(app: ^App) {
+    if .Ram_Pages_Released in app.flags do return
+    os_release_ram_pages()
+    app.flags += { .Ram_Pages_Released }
+}
+
+// Clears last frame's events, sleeps while idle, then reads new ones.
 @(require_results)
 app_step :: proc(app: ^App) -> bool {
     if os_should_quit(&app.os) do return false
 
     input_end_frame(&app.os.events)
+
+    // Most pages start-up touched are never used again.
+    if app.startup_steps > 0 && .Window_Shown in app.flags {
+        app.startup_steps = app.startup_steps - 1 if app.os.needs_redraw else 0
+        if app.startup_steps == 0 do app_release_ram_pages(app)
+    }
+
     if !app.os.needs_redraw {
-        os_wait_events(&app.os)
+        // An idle app wakes up once, to give memory back.
+        woken := .Memory_Released not_in app.flags && os_wait_events(&app.os, APP_IDLE_RELEASE_MS)
+        if !woken {
+            app_release_unused_memory(app)
+            _ = os_wait_events(&app.os)
+        }
     }
 
     free_all(context.temp_allocator)
@@ -228,25 +288,24 @@ app_step :: proc(app: ^App) -> bool {
     return !os_should_quit(&app.os)
 }
 
-// Returns true when a frame should actually be built (skips idle/minimized frames).
+// False = nothing to draw (idle or minimized).
 @(require_results)
 app_begin_frame :: proc(app: ^App) -> bool {
+    // Minimizing does not ask for a frame, so this comes before the test for one.
+    win := os_window_get(&app.os, app.window)
+    if win.is_minimized {
+        app.os.needs_redraw = false
+        app_release_unused_memory(app)
+        app_release_ram_pages(app)
+        return false
+    }
+
     if !app.os.needs_redraw && .In_Live_Resize not_in app.flags {
         return false
     }
 
     app.os.needs_redraw = false
-
-    win := os_window_get(&app.os, app.window)
-    if win.is_minimized {
-        if .Was_Minimized not_in app.flags {
-            rhi_trim(&app.rhi)
-            app.flags += { .Was_Minimized }
-        }
-        return false
-    }
-
-    app.flags -= { .Was_Minimized }
+    app.flags -= { .Memory_Released, .Ram_Pages_Released }
 
     if app.rhi.device_lost && !app_recover_device(app) {
         fmt.eprintln("app: the graphics device was lost and could not be rebuilt")
@@ -269,11 +328,16 @@ app_begin_frame :: proc(app: ^App) -> bool {
     app.ui.metrics          = app.theme.metrics
     app.ui.focus_ring_color = app.theme.focus
 
+    // The app's own buttons set `open` too.
+    if .Devtools_Allowed not_in app.flags do app.debug_hud.open = false
     effective_scale := win.dpi_scale * app.ui_zoom
+    devtools_px     := devtools_begin_frame(app, win.client_width_px, effective_scale)
     ui_begin_frame(
         &app.ui, app.window, &app.input, &app.os.events,
-        win.client_width_px, win.client_height_px, effective_scale, dt_s,
+        win.client_width_px - devtools_px, win.client_height_px, effective_scale, dt_s,
     )
+
+    app.ui.boxes[UI_BOX_ROOT].clip_px.z += f32(devtools_px)
 
     app.flags += { .In_Frame }
     return true
@@ -282,17 +346,19 @@ app_begin_frame :: proc(app: ^App) -> bool {
 app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     win := os_window_get(&app.os, app.window)
 
-    if .Disable_Debug_Hud not_in app.flags {
+    if .Devtools_Allowed in app.flags {
         if input_consume_key_press(&app.os.events, app.debug_hud_key) {
             app.debug_hud.open = !app.debug_hud.open
             app.os.needs_redraw = true
         }
-        if app.debug_hud.open {
+        if app.devtools.width_px > 0 {
+            kit_devtools(app)
+        } else if app.debug_hud.open {
             kit_debug_hud(app)
         }
     }
 
-    // Last in line: fields, popups, dialogs and drags had their chance at this Escape first.
+    // Last: fields, popups, dialogs and drags get this Escape first.
     if .Quit_On_Escape in app.flags && input_consume_key_press(&app.os.events, .Escape) {
         app.os.should_quit = true
     }
@@ -300,6 +366,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     if ui_end_frame(&app.ui) {
         app.os.needs_redraw = true
     }
+    when ODIN_DEBUG do app_draw_drop_warning(app)
     os_window_set_text_input(
         &app.os, app.window, app.ui.text_input_active, app.ui.text_input_pos_px, app.ui.text_input_height_px,
     )
@@ -328,8 +395,8 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     switch rhi_present(&app.rhi, sync_interval) {
     case .Ok:
     case .Occluded:
-        // No vsync to wait for: without this pause an animation behind a locked screen spins a core.
-        os_wait_events(&app.os, APP_OCCLUDED_WAIT_MS)
+        // No vsync to wait for: without this an animation behind a locked screen spins a core.
+        _ = os_wait_events(&app.os, APP_OCCLUDED_WAIT_MS)
     case .Device_Lost:
         app.os.needs_redraw = true // The next app_begin_frame rebuilds the device
     }
@@ -340,7 +407,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     }
 }
 
-// Optional Sokol-style convenience built directly on top of the pull loop (auto live-resize!).
+// The pull loop as a callback, with live resize.
 app_run_raw :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: rawptr = nil) {
     app_set_live_resize(app, frame_proc, user_data)
     defer app_set_live_resize(app, nil, nil)

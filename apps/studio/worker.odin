@@ -50,10 +50,10 @@ Analysis_Report :: struct {
 Analysis_Worker :: struct {
     thread_handle: ^thread.Thread,
     wake_sema:     sync.Sema,
-    stop_flag:     bool, // Atomic Release/Acquire
+    stop_flag:     bool, // Atomic
     wake_app:      ^fw.App,
 
-    // Single-in-flight snapshot buffer (allocated once at startup -> 0 allocs/job)
+    // One job at a time, one buffer
     snap_buf:      []Stream_Timing_Snap,
     in_flight:     bool,
     submitted_rev: u64,
@@ -71,7 +71,7 @@ worker_init :: proc(w: ^Analysis_Worker, wake_app: ^fw.App, capacity := MODEL_ST
     w.thread_handle = thread.create_and_start_with_poly_data(w, worker_thread_main, name = "tsn-analysis")
 }
 
-// MUST run BEFORE fw.app_shutdown (LIFO defer in main guarantees this) so os_wake never sees a destroyed HWND.
+// Before fw.app_shutdown, or os_wake wakes a destroyed window.
 worker_shutdown :: proc(w: ^Analysis_Worker) {
     if w.thread_handle != nil {
         sync.atomic_store_explicit(&w.stop_flag, true, .Release)
@@ -84,7 +84,7 @@ worker_shutdown :: proc(w: ^Analysis_Worker) {
     w^ = {}
 }
 
-// Call once per frame on UI thread: drains finished reports and kicks off a new pass if model changed.
+// Once per frame: takes finished reports, starts a new pass if the model changed.
 worker_pump :: proc(w: ^Analysis_Worker, m: ^Project_Model) -> (got_new_report: bool) {
     for {
         report, ok := fw.spsc_pop(&w.results)
@@ -150,13 +150,13 @@ worker_run_checks :: proc(snaps: []Stream_Timing_Snap, generation: u64) -> Analy
     rep.stream_count = u32(len(snaps))
 
     total_bps := f64(0)
-    LINK_BPS  :: f64(1_000_000_000.0) // 1 Gbps Ethernet
+    LINK_BPS  :: f64(1_000_000_000.0) // 1 Gbit/s
 
     for &s in snaps {
         if !s.enabled do continue
         rep.enabled_count += 1
 
-        // Ethernet wire overhead: 8B preamble + 18B L2/FCS + 12B IFG = 38B
+        // Preamble 8 + header and FCS 18 + gap 12 = 38 bytes
         wire_bits := f64(s.max_frame_bytes + 38) * 8.0
         period_s  := max(f64(s.period_us) * 1e-6, 1e-6)
         total_bps += wire_bits / period_s
@@ -201,7 +201,6 @@ test_worker_checks_and_roundtrip :: proc(t: ^testing.T) {
     worker_init(&w, wake_app = nil, capacity = 64)
     defer worker_shutdown(&w)
 
-    // Kick off analysis without a window and wait for worker thread to produce a report.
     _ = worker_pump(&w, &m)
     for _ in 0 ..< 200 {
         if worker_pump(&w, &m) do break
@@ -211,6 +210,6 @@ test_worker_checks_and_roundtrip :: proc(t: ^testing.T) {
     testing.expect(t, w.has_report)
     testing.expect_value(t, w.latest_report.generation, m.revision)
     testing.expect_value(t, w.latest_report.stream_count, u32(40))
-    testing.expect(t, w.latest_report.fail_count > 0) // Seeded i % 37 == 5 jitter violations
+    testing.expect(t, w.latest_report.fail_count > 0) // From the seeded jitter
     testing.expect(t, w.latest_report.utilization_pct > 0)
 }

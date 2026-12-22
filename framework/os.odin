@@ -1,7 +1,7 @@
 package framework
 
 // =================================================================================================
-// Platform-Independent OS & Window State (nbio-style `using impl` for platform fields)
+// OS & Window State
 // =================================================================================================
 
 OS_WINDOW_CAPACITY    :: 16
@@ -20,7 +20,7 @@ OS_Cursor :: enum u8 {
 
 OS_Window_Handle :: struct {
     index: u16,
-    gen:   u16, // 0 = invalid handle; bumped on every create/destroy to catch stale tickets
+    gen:   u16, // Bumped on create and destroy; 0 = invalid
 }
 
 OS_Native_Window :: struct {
@@ -31,9 +31,9 @@ OS_Window_Desc :: struct {
     width_px:         f32,
     height_px:        f32,
     title:            string,
-    min_width_px:     f32,  // 0 -> OS_WINDOW_WIDTH_MIN_PX
-    min_height_px:    f32,  // 0 -> OS_WINDOW_HEIGHT_MIN_PX
-    custom_title_bar: bool, // Opt-in frameless chrome (WM_NCCALCSIZE + WM_NCHITTEST + Win11 snap layouts)
+    min_width_px:     f32,  // 0 -> default
+    min_height_px:    f32,  // 0 -> default
+    custom_title_bar: bool, // Frameless, with Win11 snap layouts
 }
 
 OS_Window_Flag :: enum u32 {
@@ -41,7 +41,7 @@ OS_Window_Flag :: enum u32 {
     Custom_Title_Bar,
     Maximized,
     Dark_Frame,
-    Text_Input, // A text caret is active: the input method (IME) may open
+    Text_Input, // The input method (IME) may open
 }
 OS_Window_Flags :: bit_set[OS_Window_Flag]
 
@@ -51,19 +51,25 @@ OS_Window :: struct {
     client_width_px:             i32,
     client_height_px:            i32,
     dpi_scale:                   f32,
-    min_size_px:                 [2]f32, // Logical px
+    min_size_px:                 [2]f32,
     is_minimized:                bool,
     needs_resize:                bool,
     flags:                       OS_Window_Flags,
 
-    // Custom title bar hit-test metadata (updated automatically each frame by kit_title_bar & app_end_frame)
+    // Filled each frame by kit_title_bar and app_end_frame.
     title_bar_height_px:         i32,
-    title_bar_max_rect_px:       [4]i32, // { left, top, right, bottom } client px -> HTMAXBUTTON (Win11 Snap!)
+    title_bar_max_rect_px:       [4]i32, // left, top, right, bottom
     title_bar_max_hovered:       bool,
     title_bar_client_rects_px:   [OS_TITLE_BAR_RECT_CAP][4]i32,
     title_bar_client_rect_count: int,
 
     using impl:                  _OS_Window,
+}
+
+OS_Process_Info :: struct {
+    committed_bytes:   u64,
+    private_ram_bytes: u64, // 0 = not known
+    handle_count:      u32,
 }
 
 OS_Live_Resize_Proc :: #type proc(user_data: rawptr, window: OS_Window_Handle)

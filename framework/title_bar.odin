@@ -1,8 +1,7 @@
 package framework
 
 // =================================================================================================
-// Opt-In Frameless Custom Title Bar Kit Helper (`kit_title_bar` + `kit_title_bar_window_controls`)
-// Automatically registers solved interactive control rects for WM_NCHITTEST & Win11 HTMAXBUTTON.
+// Custom Title Bar
 // =================================================================================================
 
 TITLE_BAR_HEIGHT_DEFAULT_LP :: f32(34.0)
@@ -24,9 +23,10 @@ kit_title_bar_begin :: proc(app: ^App, height_lp: f32 = TITLE_BAR_HEIGHT_DEFAULT
 		border_color = app.theme.hair,
 		borders_px   = { 0, 0, 1, 0 },
 	}
+	// Across the whole window, also above DevTools: the window buttons stay in the corner.
 	return ui_push_container(&app.ui, .Row, {
 		id          = "__app_title_bar",
-		width       = size_grow(),
+		width       = size_px((app.ui.viewport_size_px.x + app.devtools.width_px) / scale),
 		height      = size_px(height_lp),
 		pad_px      = { 10, 0 },
 		gap_px      = 6,
@@ -42,7 +42,6 @@ kit_title_bar_end :: proc(app: ^App, _: f32, open: bool) {
 	}
 }
 
-// Right-aligned Minimize / Maximize-Restore (Win11 HTMAXBUTTON Snap Layouts!) / Close caption buttons.
 kit_title_bar_window_controls :: proc(app: ^App) {
 	assert(app != nil)
 	win   := os_window_get(&app.os, app.window)
@@ -55,8 +54,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			os_window_minimize(&app.os, app.window)
 		}
 
-		// Maximize/Restore button: WM_NCHITTEST returns HTMAXBUTTON over its solved rect so Win11
-		// displays native Snap Layouts on hover, while WM_NCLBUTTONUP toggles maximize!
+		// WM_NCHITTEST returns HTMAXBUTTON over it, so Win11 shows its snap layouts.
 		max_id    := ui_id_from_string(&app.ui, "__win_max")
 		max_sig   := ui_interact(&app.ui, max_id, { .Clickable })
 		max_hover := max_sig.hovered || win.title_bar_max_hovered
@@ -90,15 +88,14 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 	}
 }
 
-// Called automatically in `app_end_frame` after layout solves: records every interactive box overlapping
-// the title bar strip so WM_NCHITTEST returns HTCLIENT over buttons and HTCAPTION over blank drag space.
+// After layout: boxes on the bar get the mouse (HTCLIENT), the rest of it drags the window (HTCAPTION).
 @(private)
 app_sync_title_bar_hit_rects :: proc(app: ^App, win: ^OS_Window) {
 	win.title_bar_client_rect_count = 0
 	if win.title_bar_height_px <= 0 do return
 
-	// When a modal dropdown/menu is open, disable caption dragging so clicks dismiss the popup cleanly.
-	if app.ui.cur_modal_layer > 0 {
+	// An open popup closes on a press here, and DevTools picks boxes here: no window drag then.
+	if app.ui.cur_modal_layer > 0 || app.devtools.picking {
 		win.title_bar_max_rect_px = {}
 		win.title_bar_client_rects_px[0] = { 0, 0, win.client_width_px, win.title_bar_height_px }
 		win.title_bar_client_rect_count  = 1

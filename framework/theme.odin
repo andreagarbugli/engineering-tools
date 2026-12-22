@@ -3,7 +3,7 @@ package framework
 import "core:testing"
 
 // =================================================================================================
-// UI Theme Tokens (from odin-app-kit/spec/theme.json) + Scalar Surface Knobs
+// Theme (tokens from odin-app-kit/spec/theme.json)
 // =================================================================================================
 
 Theme_Kind :: enum u8 {
@@ -11,13 +11,13 @@ Theme_Kind :: enum u8 {
     Light,
 }
 
-// Optional per-theme interaction & chrome metrics (0 fields fall back to framework defaults).
+// 0 -> default.
 UI_Metrics :: struct {
-	wheel_scroll_step_px:   f32, // 0 -> UI_WHEEL_SCROLL_STEP_PX (36 px)
-	scrollbar_gutter_px:    f32, // 0 -> UI_SCROLLBAR_GUTTER_PX (10 px)
-	scrollbar_min_thumb_px: f32, // 0 -> UI_SCROLLBAR_MIN_THUMB_PX (20 px)
-	drag_threshold_px:      f32, // 0 -> UI_DRAG_THRESHOLD_PX (6 px)
-	table_x_scroll_pad_px:  f32, // 0 -> automatic (0 in .Gutter, gutter + 2 in .Overlay*)
+	wheel_scroll_step_px:   f32, // 36 px
+	scrollbar_gutter_px:    f32, // 10 px
+	scrollbar_min_thumb_px: f32, // 20 px
+	drag_threshold_px:      f32, // 6 px
+	table_x_scroll_pad_px:  f32, // 0 -> depends on the scrollbar
 }
 
 @(require_results)
@@ -47,15 +47,15 @@ ui_metric_table_x_scroll_pad_px :: proc(metrics: UI_Metrics, scrollbar_mode: UI_
 	return ui_metric_scrollbar_gutter_px(metrics) + 2.0
 }
 
-// What a control is for. Every button, tab and menu row takes its look from UI_Theme.controls.
+// Every button, tab and menu row takes its look from UI_Theme.controls.
 UI_Control_Role :: enum u8 {
-    Default,      // Raised neutral key
-    Primary,      // Accent action
-    Ghost,        // Transparent until hovered (toolbars, icon buttons)
-    Danger,       // Destructive action
-    Danger_Quiet, // Transparent until hovered, then destructive (window close)
-    Tab,          // One of a set, sitting in a well (workspace tabs, segmented control)
-    Item,         // Row of a popup list
+    Default,
+    Primary,      // Accent
+    Ghost,        // Nothing until hovered
+    Danger,
+    Danger_Quiet, // Nothing until hovered (window close)
+    Tab,          // One of a set, in a well
+    Item,         // In a popup list
 }
 
 UI_Control_State :: enum u8 {
@@ -66,30 +66,30 @@ UI_Control_State :: enum u8 {
     Disabled,
 }
 
-// Colors of one control in one state. A color with alpha 0 is a part that is not drawn.
+// Alpha 0 = not drawn.
 UI_Surface :: struct {
-    fill:     Color_Rgba8_Packed, // Top of the vertical gradient
+    fill:     Color_Rgba8_Packed, // Top
     fill_mid: Color_Rgba8_Packed, // At THEME_KEY_GRAD_STOP
     fill_end: Color_Rgba8_Packed, // Bottom
     border:   Color_Rgba8_Packed,
-    inset:    Color_Rgba8_Packed, // 1 px line under the top edge
+    inset:    Color_Rgba8_Packed, // Line under the top edge
     shadow:   Color_Rgba8_Packed,
     text:     Color_Rgba8_Packed,
 }
 
 THEME_KEY_GRAD_STOP :: f32(0.55)
-THEME_TEXT_CONTRAST_MIN :: f32(4.5) // WCAG AA for normal text
+THEME_TEXT_CONTRAST_MIN :: f32(4.5) // WCAG AA
 
 UI_Text_Role :: enum u8 {
-    Caption, // Badges, table meta, HUD
-    Small,   // Mono values, units, compact controls
-    Control, // Buttons, fields, rows
+    Caption,
+    Small,
+    Control,
     Body,
     Title,
 }
 
 UI_Theme :: struct {
-    // Ground & surfaces
+    // Surfaces
     ground:               Color_Rgba8_Packed,
     isle:                 Color_Rgba8_Packed,
     sheet:                Color_Rgba8_Packed,
@@ -98,18 +98,18 @@ UI_Theme :: struct {
     hair:                 Color_Rgba8_Packed,
     lit:                  Color_Rgba8_Packed,
 
-    // Typography
+    // Text
     ink:                  Color_Rgba8_Packed,
     ink2:                 Color_Rgba8_Packed,
     dim:                  Color_Rgba8_Packed,
     faint:                Color_Rgba8_Packed,
 
-    // Semantic accents & pools
+    // Accents
     lime:                 Color_Rgba8_Packed,
     lime_line:            Color_Rgba8_Packed,
-    lime_edge:            Color_Rgba8_Packed, // Border around a lime fill
+    lime_edge:            Color_Rgba8_Packed,
     on_lime:              Color_Rgba8_Packed,
-    focus:                Color_Rgba8_Packed, // Keyboard focus ring
+    focus:                Color_Rgba8_Packed,
     amber:                Color_Rgba8_Packed,
     ok:                   Color_Rgba8_Packed,
     agent:                Color_Rgba8_Packed,
@@ -121,13 +121,13 @@ UI_Theme :: struct {
     wire:                 Color_Rgba8_Packed,
     dots:                 Color_Rgba8_Packed,
 
-    // Sunken wells
+    // Wells
     well:                 Color_Rgba8_Packed,
     well2:                Color_Rgba8_Packed,
     well_edge:            Color_Rgba8_Packed,
     well_shadow:          Color_Rgba8_Packed,
 
-    // Raised surfaces & selection
+    // Raised & selected
     raised:               Color_Rgba8_Packed,
     raised_edge:          Color_Rgba8_Packed,
     raised_rule:          Color_Rgba8_Packed,
@@ -137,18 +137,18 @@ UI_Theme :: struct {
     sel1:                 Color_Rgba8_Packed,
     sel2:                 Color_Rgba8_Packed,
     hi:                   Color_Rgba8_Packed,
-    hover:                Color_Rgba8_Packed, // List, tree & table row under the mouse
+    hover:                Color_Rgba8_Packed, // Row under the mouse
     zebra:                Color_Rgba8_Packed, // Every other table row
-    track:                Color_Rgba8_Packed, // Scrollbar track
+    track:                Color_Rgba8_Packed, // Scrollbar
     bar:                  Color_Rgba8_Packed, // Scrollbar thumb
 
-    // Menus & popovers
+    // Menus
     menu:                 Color_Rgba8_Packed,
     menu_edge:            Color_Rgba8_Packed,
     menu_hover:           Color_Rgba8_Packed,
     pop_shadow:           Color_Rgba8_Packed,
 
-    // Code editor
+    // Code
     line_number:          Color_Rgba8_Packed,
     code_keyword:         Color_Rgba8_Packed,
     code_type:            Color_Rgba8_Packed,
@@ -158,7 +158,7 @@ UI_Theme :: struct {
 
     controls:             [UI_Control_Role][UI_Control_State]UI_Surface,
 
-    // Scales (logical px)
+    // Logical px
     text_px:              [UI_Text_Role]f32,
     control_h_px:         [Kit_Size]f32,
     gap_px:               f32,
@@ -166,9 +166,9 @@ UI_Theme :: struct {
     radius_popup_px:      f32,
     radius_key_px:        f32,
     radius_well_px:       f32,
-    radius_item_px:       f32, // Rows, menu items, small inner boxes
+    radius_item_px:       f32, // Rows and small inner boxes
 
-    // Depth knobs (0 everywhere = flat look, without touching shaders or widgets)
+    // 0 = flat
     key_shadow_blur_px:   f32,
     key_shadow_offset_y:  f32,
     key_inset_px:         f32,
@@ -177,9 +177,9 @@ UI_Theme :: struct {
     metrics:              UI_Metrics,
 }
 
-// Colors a whole theme can be derived from (see theme_from_palette).
+// See theme_from_palette.
 UI_Palette :: struct {
-    kind:      Theme_Kind, // Dark / light base for shadows, highlights and status colors
+    kind:      Theme_Kind, // Base for shadows, highlights and status colors
     ground:    Color_Rgba8_Packed,
     isle:      Color_Rgba8_Packed,
     sheet:     Color_Rgba8_Packed,
@@ -199,7 +199,7 @@ theme_key :: proc(top, mid, bottom, border, inset, shadow, text: Color_Rgba8_Pac
     return UI_Surface{ fill = top, fill_mid = mid, fill_end = bottom, border = border, inset = inset, shadow = shadow, text = text }
 }
 
-// Moves an accent toward the ink only as far as it takes to read on `fill`, so it keeps its hue.
+// Only as far as needed to read on `fill`, so it keeps its hue.
 @(private = "file", require_results)
 theme_readable_text :: proc(theme: ^UI_Theme, text, fill: Color_Rgba8_Packed) -> Color_Rgba8_Packed {
     STEP_COUNT :: 10
@@ -210,8 +210,8 @@ theme_readable_text :: proc(theme: ^UI_Theme, text, fill: Color_Rgba8_Packed) ->
     return theme.ink
 }
 
-// The roles that look the same in every theme once its tokens are known, plus every Disabled state.
-@(private = "file")
+// What follows from the tokens in every theme, and every .Disabled state.
+@(private)
 theme_derive_controls :: proc(theme: ^UI_Theme) {
     plain :: proc(fill, border, text: Color_Rgba8_Packed) -> UI_Surface {
         return UI_Surface{ fill = fill, fill_mid = fill, fill_end = fill, border = border, text = text }
@@ -231,7 +231,7 @@ theme_derive_controls :: proc(theme: ^UI_Theme) {
         .Disabled = plain(0, 0, theme.faint),
     }
 
-    // White is unreadable on the bright orange of the dark theme, so take whichever text contrasts more.
+    // White is unreadable on the dark theme's orange: take what contrasts more.
     on_over := color_more_readable(theme.over, hex_rgba(0xffffff), hex_rgba(0x140603))
     theme.controls[.Danger] = {
         .Rest     = theme_key(theme.over, theme.over, theme.over, theme.over, theme.hi, shadow, on_over),
@@ -264,7 +264,7 @@ theme_derive_controls :: proc(theme: ^UI_Theme) {
         .Disabled = plain(0, 0, theme.faint),
     }
 
-    // A disabled accent or danger button gives its color up: faded text on a bright fill is unreadable.
+    // Disabled loses its accent: faded text on a bright fill is unreadable.
     off := plain(theme.isle, theme.edge2, theme.faint)
     theme.controls[.Default][.Disabled] = off
     theme.controls[.Primary][.Disabled] = off
@@ -441,8 +441,7 @@ theme_make_light :: proc() -> UI_Theme {
     return theme
 }
 
-// Builds a complete theme from a dozen colors. What the palette does not say (shadows, status and
-// syntax colors, sizes) comes from the built-in theme of the same kind.
+// A dozen colors; the rest comes from the built-in theme of the same kind.
 @(require_results)
 theme_from_palette :: proc(palette: UI_Palette) -> UI_Theme {
     theme := theme_make_dark() if palette.kind == .Dark else theme_make_light()
@@ -513,7 +512,7 @@ theme_is_dark :: proc(theme: ^UI_Theme) -> bool {
     return color_more_readable(theme.ground, WHITE, BLACK) == WHITE
 }
 
-// Derives every corner from one number, so controls, wells, rows and panels stay in proportion.
+// One number for all corners keeps them in proportion.
 theme_set_radius :: proc(theme: ^UI_Theme, radius_px: f32) {
     theme.radius_key_px   = radius_px
     theme.radius_well_px  = radius_px
@@ -522,13 +521,13 @@ theme_set_radius :: proc(theme: ^UI_Theme, radius_px: f32) {
     theme.radius_panel_px = radius_px + 3.0 if radius_px > 0 else 0
 }
 
-// Radius of a fully round part (switch, badge, progress bar). Square themes have no round parts.
+// Fully round (switch, badge), unless the theme is square.
 @(require_results)
 theme_round_px :: proc(theme: ^UI_Theme, height_px: f32) -> f32 {
     return height_px * 0.5 if theme.radius_key_px > 0 else 0
 }
 
-// Turns any theme flat: one color per surface, no shadow, no inset line, tight corners.
+// No gradient, shadow or inset line, tight corners.
 theme_apply_flat :: proc(theme: ^UI_Theme) {
     for &states in theme.controls {
         for &surface in states {
@@ -545,7 +544,7 @@ theme_apply_flat :: proc(theme: ^UI_Theme) {
     theme_set_radius(theme, 2.0)
 }
 
-// Every enabled control of the built-in themes keeps readable text (WCAG AA: 4.5 to 1).
+// WCAG AA for every enabled control.
 @(test)
 test_theme_control_text_contrast :: proc(testing_ctx: ^testing.T) {
     themes := [2]UI_Theme{ theme_make_dark(), theme_make_light() }

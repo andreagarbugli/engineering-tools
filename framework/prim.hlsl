@@ -6,18 +6,20 @@
 #define PRIM_FLAG_HATCH   (1u << 8)
 #define PRIM_FLAG_NEAREST (1u << 9)
 #define PRIM_FLAG_GLASS   (1u << 10)
-#define PRIM_FLAG_PREMUL  (1u << 11) // Texture already holds premultiplied colour (render targets)
+#define PRIM_FLAG_PREMUL  (1u << 11) // As in every render target
 
-// Set by vs_main only: which rarely used fields the pixel shader has to go and fetch
+// Set by vs_main: rarely used fields the pixel shader has to fetch
 #define PRIM_FEATURE_GRAD   (1u << 13)
 #define PRIM_FEATURE_INSET  (1u << 14)
 #define PRIM_FEATURE_SHADOW (1u << 15)
 #define PRIM_FEATURE_MASK   (PRIM_FEATURE_GRAD | PRIM_FEATURE_INSET | PRIM_FEATURE_SHADOW)
 
+#define TEX_SLOT_SCENE 0xFFFFu // RHI_TEXTURE_SLOT_SCENE
+
 Texture2D<float>  glyph_atlas    : register(t1);
 Texture2D<float4> image_tex      : register(t2);
-SamplerState      glyph_sampler  : register(s0); // PointClamp (glyphs + PRIM_FLAG_NEAREST images)
-SamplerState      linear_sampler : register(s1); // LinearClamp (default filtered images)
+SamplerState      glyph_sampler  : register(s0); // Glyphs, PRIM_FLAG_NEAREST
+SamplerState      linear_sampler : register(s1); // Images
 
 cbuffer FrameConstants : register(b0) {
     float2 viewport_size_px;
@@ -47,17 +49,16 @@ struct Primitive_Instance {
 
 StructuredBuffer<Primitive_Instance> prims : register(t0);
 
-// What nearly every pixel needs travels from the vertex shader as flat values, instead of each pixel
-// reading its 128-byte instance back from the buffer (6 to 10 % of the frame at 100k rects on an Iris
-// Xe). Only gradients, insets, shadows and glass still read it, inside their own branch.
+// What nearly every pixel needs comes flat from vs_main. Only gradients, insets, shadows and glass read the
+// 128-byte instance (6 to 10 % of the frame at 100k rects on an Iris Xe).
 struct PS_Input {
     float4                 sv_pos  : SV_Position;
     float2                 px_pos  : TEXCOORD0;
     float2                 uv      : TEXCOORD1;
-    nointerpolation float4 box     : TEXCOORD2; // pos_px, size_px (capsule: end points a, b)
+    nointerpolation float4 box     : TEXCOORD2; // pos_px, size_px (capsule: end points)
     nointerpolation float4 radii   : TEXCOORD3;
     nointerpolation float4 borders : TEXCOORD4;
-    nointerpolation uint4  packed  : TEXCOORD5; // fill_color, border_color, kind_flags | features, prim_id
+    nointerpolation uint4  packed  : TEXCOORD5; // Fill, border, kind_flags | features, prim_id
 };
 
 float4 unpack_rgba8(uint c) {
@@ -88,7 +89,7 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
     uint prim_index = instance_id + instance_offset;
     Primitive_Instance primitive = prims[prim_index];
 
-    float2 corner = float2(vertex_id & 1, (vertex_id >> 1) & 1); // (0,0), (1,0), (0,1), (1,1)
+    float2 corner = float2(vertex_id & 1, (vertex_id >> 1) & 1);
     float2 px = 0;
     float2 uv = 0;
 
@@ -96,7 +97,7 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
     switch (kind)
     {
         case PRIM_KIND_CAPSULE: {
-            // Oriented bounding quad from a (pos_px) to b (size_px) with half-width r (radii_px.x)
+            // Oriented quad from a (pos_px) to b (size_px), half-width radii_px.x
             float2 a   = primitive.pos_px;
             float2 b   = primitive.size_px;
             float  r   = primitive.radii_px.x;
@@ -115,26 +116,25 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
             float2 box_min = primitive.pos_px;
             float2 box_max = primitive.pos_px + primitive.size_px;
 
-            // 1. Base quad (1 px AA margin only needed for rounded corners or drop shadows)
+            // 1 px margin for round corners and shadows
             float  aa_pad   = (any(primitive.radii_px > 0.0) || primitive.shadow_blur_px > 0.0) ? 1.0 : 0.0;
             float2 quad_min = box_min - aa_pad;
             float2 quad_max = box_max + aa_pad;
 
-            // 2. Expand only if this primitive casts a drop shadow
             if (primitive.shadow_blur_px > 0.0) {
                 float pad = primitive.shadow_blur_px + 1.0;
                 quad_min = min(quad_min, box_min + primitive.shadow_offset_px - pad);
                 quad_max = max(quad_max, box_max + primitive.shadow_offset_px + pad);
             }
 
-            // 3. Clamp quad to clip_px so off-clip pixels aren't even rasterized
+            // No pixels outside clip_px
             if (primitive.clip_px.z > primitive.clip_px.x && primitive.clip_px.w > primitive.clip_px.y)
             {
                 quad_min = max(quad_min, primitive.clip_px.xy);
                 quad_max = min(quad_max, primitive.clip_px.zw);
 
                 if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
-                    quad_max = quad_min; // Zero-area quad -> culled by GPU
+                    quad_max = quad_min; // Culled
                 }
             }
 
@@ -149,7 +149,7 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
                 quad_min = max(quad_min, primitive.clip_px.xy);
                 quad_max = min(quad_max, primitive.clip_px.zw);
                 if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
-                    quad_max = quad_min; // Zero-area quad -> culled by GPU
+                    quad_max = quad_min; // Culled
                 }
             }
 
@@ -175,13 +175,14 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
                 quad_min = max(quad_min, primitive.clip_px.xy);
                 quad_max = min(quad_max, primitive.clip_px.zw);
                 if (quad_min.x >= quad_max.x || quad_min.y >= quad_max.y) {
-                    quad_max = quad_min; // Zero-area quad -> culled by GPU
+                    quad_max = quad_min; // Culled
                 }
             }
 
             px = lerp(quad_min, quad_max, corner);
             float2 local_t = (px - box_min) / max(primitive.size_px, 1e-4);
             uv = lerp(primitive.uv_rect.xy, primitive.uv_rect.zw, local_t);
+            if ((primitive.kind_flags >> 16) == TEX_SLOT_SCENE) uv = px / viewport_size_px;
         } break;
 
         default: {
@@ -222,8 +223,7 @@ float4 ps_main(PS_Input input) : SV_Target {
             float2 box_max = box_min + size_px;
             float4 borders = input.borders;
 
-            // Fast path: sharp solid/bordered rects (tables, tree guides, hairlines, splitters) -> zero SDF / zero sqrt.
-            // (vs_main already clamps quad_min/quad_max tightly to box bounds and clip_px when radii == 0 && shadow == 0.)
+            // Fast path: sharp rects without a shadow. vs_main has already clamped the quad to them.
             [branch] if (all(input.radii == 0.0) && (kind_flags & (PRIM_FEATURE_MASK | PRIM_FLAG_HATCH)) == 0) {
                 float4 col = unpack_rgba8(input.packed.x);
                 [branch] if (any(borders > 0.0)) {
@@ -239,8 +239,7 @@ float4 ps_main(PS_Input input) : SV_Target {
                 break;
             }
 
-            // Stage 2: Deep inside a box without gradient, hatch, inset or shadow, only the fill shows.
-            // Panels are mostly such pixels: a third of the GPU time of a studio frame on an Iris Xe.
+            // Fast path: deep inside a plain box, only the fill shows. Was a third of the GPU time of a studio frame.
             [branch] if ((kind_flags & (PRIM_FEATURE_MASK | PRIM_FLAG_HATCH)) == 0) {
                 float4 widest  = max(input.radii, borders);
                 float  edge_px = max(max(widest.x, widest.y), max(widest.z, widest.w)) + 1.0;
@@ -252,14 +251,14 @@ float4 ps_main(PS_Input input) : SV_Target {
                 }
             }
 
-            // Stage 3: Outer rounded-box SDF
+            // Outer edge
             float2 half_size = size_px * 0.5;
             float2 center    = box_min + half_size;
 
             float d_outer   = sd_rounded_box_4(input.px_pos - center, half_size, input.radii);
             float outer_cov = smoothstep(0.5, -0.5, d_outer);
 
-            // Stage 4: Fill, hatch, inset, & border (skipped entirely on outer drop-shadow halo pixels)
+            // Fill, hatch, inset and border, not in the shadow outside
             float4 surf_pm = 0;
             [branch] if (outer_cov > 0.0) {
                 float4 fill_col = unpack_rgba8(input.packed.x);
@@ -282,7 +281,7 @@ float4 ps_main(PS_Input input) : SV_Target {
                 float4 fill_pm = float4(fill_col.rgb * fill_col.a, fill_col.a);
 
                 [branch] if ((kind_flags & PRIM_FLAG_HATCH) != 0) {
-                    // 45-degree diagonal stripes every 8 px (3 px stripe width, 1 px AA)
+                    // 45 degree stripes, 3 px wide, every 8 px
                     float diag      = input.px_pos.x + input.px_pos.y;
                     float cell      = frac(diag / 8.0) * 8.0;
                     float stripe    = smoothstep(2.5, 3.5, cell) * (1.0 - smoothstep(5.5, 6.5, cell));
@@ -306,10 +305,10 @@ float4 ps_main(PS_Input input) : SV_Target {
                 [branch] if (any(borders > 0.0)) {
                     float d_inner;
                     [branch] if (borders.x == borders.y && borders.x == borders.z && borders.x == borders.w) {
-                        // Fast path: uniform border is concentric with the outer SDF
+                        // Same width on all sides: concentric with the outer edge
                         d_inner = d_outer + borders.x;
                     } else {
-                        // Asymmetric borders: shift & shrink inner box (push 0-width sides out by -2 px)
+                        // Different widths: a smaller inner box. Sides of 0 move out by 2 px
                         float4 inset = float4(
                             borders.x > 0.0 ? borders.x : -2.0,
                             borders.y > 0.0 ? borders.y : -2.0,
@@ -339,7 +338,7 @@ float4 ps_main(PS_Input input) : SV_Target {
                 surf_pm *= outer_cov;
             }
 
-            // Stage 5: Optional drop shadow behind surface (skipped on opaque interior where surf_pm.a == 1)
+            // Shadow, not behind opaque pixels
             [branch] if ((kind_flags & PRIM_FEATURE_SHADOW) != 0 && surf_pm.a < 0.999) {
                 Primitive_Instance p = prims[input.packed.w];
                 float  d_sh       = sd_rounded_box_4(input.px_pos - (center + p.shadow_offset_px), half_size, input.radii);
@@ -355,8 +354,7 @@ float4 ps_main(PS_Input input) : SV_Target {
         } break;
 
         case PRIM_KIND_CAPSULE: {
-            // Oriented capsule quads cannot be axis-aligned clipped in vs_main -> clip in PS.
-            // vs_main passes the clip rect in `borders`, which capsules do not use.
+            // vs_main cannot clip an oriented quad, so it passes the clip rect in `borders`.
             float4 clip_px = input.borders;
             [branch] if (clip_px.z > clip_px.x && clip_px.w > clip_px.y) {
                 if (input.px_pos.x < clip_px.x || input.px_pos.y < clip_px.y ||
@@ -388,11 +386,11 @@ float4 ps_main(PS_Input input) : SV_Target {
         case PRIM_KIND_IMAGE: {
             uint tex_slot = kind_flags >> 16;
 
-            // Frosted Acrylic & Liquid Glass path (PRIM_FLAG_GLASS):
-            //   inset_px       -> frost blur radius in px (0 = clear liquid lens, 6..20 = frosted acrylic)
-            //   grad_stop      -> liquid curved-rim refraction & chromatic dispersion strength (0..2)
-            //   fill_color     -> glass tint wash (RGB + wash alpha)
-            //   fill_color_mid -> studio specular rim highlight (RGB + strength)
+            // Glass (PRIM_FLAG_GLASS)
+            // inset_px       -> blur radius in px, 0 = clear
+            // grad_stop      -> refraction and colour fringe at the rim, 0..2
+            // fill_color     -> tint
+            // fill_color_mid -> highlight at the rim
             [branch] if ((kind_flags & PRIM_FLAG_GLASS) != 0u && tex_slot != 0u) {
                 Primitive_Instance p = prims[input.packed.w];
                 float2 box_min   = p.pos_px;
@@ -404,12 +402,13 @@ float4 ps_main(PS_Input input) : SV_Target {
 
                 float4 surf_pm = 0;
                 [branch] if (outer_cov > 0.0) {
-                    // 2D SDF outward normal for curved liquid rim refraction & studio specular highlight
+                    // Outward normal, for refraction and highlight
                     float  dx        = sd_rounded_box_4(rel + float2(1.0, 0.0), half_size, p.radii_px) - d_outer;
                     float  dy        = sd_rounded_box_4(rel + float2(0.0, 1.0), half_size, p.radii_px) - d_outer;
                     float2 normal_2d = normalize(float2(dx, dy) + 1e-5);
 
                     float2 uv_per_px = (p.uv_rect.zw - p.uv_rect.xy) / max(p.size_px, 1e-4);
+                    if (tex_slot == TEX_SLOT_SCENE) uv_per_px = 1.0 / viewport_size_px;
                     float  rim_px    = clamp(min(half_size.x, half_size.y) * 0.45, 8.0, 28.0);
                     float  edge_t    = saturate(1.0 + d_outer / rim_px);
                     float  bend      = edge_t * edge_t * edge_t * p.grad_stop;
@@ -419,7 +418,7 @@ float4 ps_main(PS_Input input) : SV_Target {
 
                     float3 bg_rgb;
                     [branch] if (p.inset_px > 0.25) {
-                        // 13-tap dual-ring Vogel disc frosted blur (smooth isotropic bokeh, zero grid banding)
+                        // Frosted: 13 taps on two rings
                         static const float2 RING[12] = {
                             float2( 1.0000,  0.0000), float2( 0.5000,  0.8660), float2(-0.5000,  0.8660),
                             float2(-1.0000,  0.0000), float2(-0.5000, -0.8660), float2( 0.5000, -0.8660),
@@ -439,20 +438,20 @@ float4 ps_main(PS_Input input) : SV_Target {
                         }
                         bg_rgb = acc / wsum;
                         if (p.grad_stop > 0.01) {
-                            // Blend subtle chromatic edge prism onto blurred glass
+                            // Colour fringe at the edge
                             float r_c = image_tex.SampleLevel(linear_sampler, sample_uv + chrom_uv, 0).r;
                             float b_c = image_tex.SampleLevel(linear_sampler, sample_uv - chrom_uv, 0).b;
                             bg_rgb.r  = lerp(bg_rgb.r, r_c, saturate(edge_t * 0.55));
                             bg_rgb.b  = lerp(bg_rgb.b, b_c, saturate(edge_t * 0.55));
                         }
                     } else {
-                        // Crystal-clear Liquid Glass lens: sharp refractive RGB prism sampling
+                        // Clear: sharp, with a colour fringe
                         bg_rgb.r = image_tex.SampleLevel(linear_sampler, sample_uv + chrom_uv, 0).r;
                         bg_rgb.g = image_tex.SampleLevel(linear_sampler, sample_uv, 0).g;
                         bg_rgb.b = image_tex.SampleLevel(linear_sampler, sample_uv - chrom_uv, 0).b;
                     }
 
-                    // Translucent tint wash + top-down subtle liquid sheen + curved Fresnel specular rim
+                    // Tint, sheen from the top, highlight at the rim
                     float4 tint      = unpack_rgba8(p.fill_color);
                     float3 glass_rgb = lerp(bg_rgb, tint.rgb, tint.a);
 
@@ -491,7 +490,7 @@ float4 ps_main(PS_Input input) : SV_Target {
 
             float4 tex_col;
             [branch] if (tex_slot == 0u) {
-                // Nil / destroyed texture sentinel -> diagnostic magenta checkerboard
+                // No texture: magenta checkerboard
                 uint2 cell = uint2(floor(input.px_pos / 8.0));
                 bool  odd  = ((cell.x ^ cell.y) & 1u) != 0u;
                 tex_col = float4(odd ? float3(1.0, 0.0, 1.0) : float3(0.08, 0.0, 0.08), 1.0);
@@ -507,7 +506,7 @@ float4 ps_main(PS_Input input) : SV_Target {
             float  rgb_a   = ((kind_flags & PRIM_FLAG_PREMUL) != 0u) ? tint.a : tinted.a;
             float4 surf_pm = float4(tinted.rgb * rgb_a, tinted.a);
 
-            // Fast path when sharp & unbordered -> zero SDF math
+            // Fast path: sharp, no border
             [branch] if (any(input.radii > 0.0) || any(input.borders > 0.0) || (kind_flags & PRIM_FEATURE_SHADOW) != 0) {
                 float2 box_min   = input.box.xy;
                 float2 half_size = input.box.zw * 0.5;

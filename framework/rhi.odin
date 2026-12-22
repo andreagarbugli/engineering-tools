@@ -1,10 +1,15 @@
 package framework
 
 // =================================================================================================
-// Backend-Independent RHI State & Shared Helpers (nbio-style `using impl` for backend resources)
+// RHI State & Backend-Independent Helpers
 // =================================================================================================
 
-GLYPH_ATLAS_SIZE_PX :: 2048
+// One byte per pixel. Doubles when the text on screen does not fit.
+GLYPH_ATLAS_SIZE_START_PX :: u16(1024)
+GLYPH_ATLAS_SIZE_MAX_PX   :: u16(2048)
+
+// Doubles up to primitives_capacity.
+RHI_PRIMS_ROOM_START :: u32(8_192)
 
 RHI_State :: struct {
     clear_color:          [4]f32,
@@ -14,13 +19,29 @@ RHI_State :: struct {
     frame_instance_count: u32,
     frame_scene_copies:   u32,
     gpu_last_ms:          f32,
-    device_lost:          bool, // Driver update, GPU reset, unplugged GPU: nothing draws until rhi_recreate
+    device_lost:          bool, // Nothing draws until rhi_recreate
+    is_software:          bool, // The CPU draws
+    no_driver_threads:    bool,
     using impl:           _RHI_State,
+}
+
+// For DevTools. Bytes are one copy of each thing; the driver keeps more, so gpu_used_bytes is larger.
+RHI_Info :: struct {
+    backend:        string,
+    adapter:        string,
+    driver:         string,
+    gpu_used_bytes: u64, // 0 = not known
+    window_bytes:   u64,
+    prims_bytes:    u64,
+    prims_room:     u32,
+    atlas_bytes:    u64,
+    glass_bytes:    u64, // Scene copy
+    images_bytes:   u64,
 }
 
 RHI_Present_Result :: enum u8 {
     Ok,
-    Occluded, // Nothing of the window is visible: Present returns at once instead of waiting for vsync
+    Occluded, // Nothing visible: Present returns at once
     Device_Lost,
 }
 
@@ -46,26 +67,34 @@ rhi_gpu_last_ms :: proc(rhi: ^RHI_State) -> f32 {
     return rhi.gpu_last_ms
 }
 
+// Doubling keeps a growing scene from making a new buffer on every frame.
+@(require_results)
+rhi_prims_room :: proc(count, capacity: u32) -> u32 {
+    assert(count <= capacity)
+    room := RHI_PRIMS_ROOM_START
+    for room < count do room *= 2
+    return min(room, capacity)
+}
+
 // Scene copy: what glass looks through
 
-// A GPU cannot read the target it is drawing to, so glass reads a copy of it. An Image primitive with
-// this tex_slot and the Glass flag sees all that was drawn before it, other glass included.
+// A GPU cannot read its own target, so glass reads a copy: an Image with this tex_slot and the Glass flag.
+// It samples by screen position and ignores uv_rect.
 RHI_TEXTURE_SLOT_SCENE :: u16(0xFFFF)
 #assert(RHI_TEXTURE_CAPACITY < int(RHI_TEXTURE_SLOT_SCENE))
 
-// Past this many copies in one frame, glass keeps looking through the last one.
+// After that, glass keeps looking through the last copy.
 RHI_SCENE_COPY_COUNT_MAX :: 8
 
 Scene_Copy_Plan :: struct {
     copied_count: u32,    // prims[:copied_count] are in the copy
-    seen_count:   u32,    // prims[copied_count:seen_count] are inside pending_px
+    seen_count:   u32,    // prims[copied_count:seen_count] are in pending_px
     copy_count:   u32,
-    pending_px:   [4]f32, // Everything drawn since the copy
-    wanted_px:    [4]f32, // Everything the glass of this frame can read
+    pending_px:   [4]f32, // Drawn since the copy
+    wanted_px:    [4]f32, // Readable by this frame's glass
 }
 
-// Called for each glass primitive in draw order. `needed` = the draw has to stop here and bring
-// `region_px` of the copy up to date, because something this glass can see was drawn since the last time.
+// Per glass primitive, in draw order. `needed` = stop the draw and refresh `region_px` of the copy.
 @(require_results)
 scene_copy_before_glass :: proc(
     plan:      ^Scene_Copy_Plan,
@@ -80,7 +109,7 @@ scene_copy_before_glass :: proc(
     if !bounds_overlap(prim_write_bounds(glass), target)       do return {}, false
 
     if plan.copy_count == 0 {
-        // Only now, so a frame without glass never pays for this second walk.
+        // Only here, so a frame without glass skips this second walk.
         plan.pending_px = target
         plan.wanted_px  = BOUNDS_EMPTY
         for &prim in prims[glass_idx:] {
@@ -113,7 +142,7 @@ scene_copy_before_glass :: proc(
 
 // Textures
 
-RHI_TEXTURE_CAPACITY :: 256 // Slot 0 reserved as nil sentinel; 1..255 live textures
+RHI_TEXTURE_CAPACITY :: 256 // Slot 0 = nil
 
 RHI_Texture_Handle :: distinct u32
 RHI_TEXTURE_NIL    :: RHI_Texture_Handle(0)
@@ -126,9 +155,9 @@ RHI_Texture_Filter :: enum u8 {
 RHI_Texture_Desc :: struct {
     width_px:      u32,
     height_px:     u32,
-    filter:        RHI_Texture_Filter, // Default .Linear
-    render_target: bool,               // True -> also creates RTV for rhi_submit_to_texture
-    initial_rgba8: []u8,               // Optional startup upload (len == width_px * height_px * 4)
+    filter:        RHI_Texture_Filter, // 0 -> .Linear
+    render_target: bool,
+    initial_rgba8: []u8,               // width_px * height_px * 4 bytes
 }
 
 @(require_results)

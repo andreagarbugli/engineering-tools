@@ -5,8 +5,7 @@ import "core:unicode/utf8"
 import stbtt "vendor:stb/truetype"
 
 // =================================================================================================
-// Embedded Public-Domain Vector Icons (System UIcons — The Unlicense, 0 Copyright / 0 Attribution)
-// Rasterized lazily via Font_Id.Icons into the existing glyph atlas (0 extra textures or draw calls).
+// Icons: System UIcons (The Unlicense), drawn from the glyph atlas
 // =================================================================================================
 
 UI_Icon :: enum rune {
@@ -25,14 +24,14 @@ UI_Icon :: enum rune {
 	Reset            = 0xe946,
 
 	// Window & Chrome Controls
-	Close            = 0xe87b, // crisp cross
+	Close            = 0xe87b,
 	Close_Small      = 0xe868,
 	Plus             = 0xe92d,
 	Minus            = 0xe90a,
 	Check            = 0xe84c,
 	Check_Circle     = 0xe84d,
-	Maximise         = 0xe83b, // Plain square, as in Windows: the font's own "maximise" looks like a layout symbol
-	Restore          = 0xe940, // Two overlapping squares, the pair of Maximise
+	Maximise         = 0xe83b, // The font's own "maximise" looks like a layout symbol
+	Restore          = 0xe940,
 	Minimise         = 0xe908,
 	Expand           = 0xe89c,
 	Contract         = 0xe876,
@@ -100,7 +99,7 @@ UI_Icon :: enum rune {
 	Moon             = 0xe90b,
 }
 
-// Encodes any UI_Icon (or raw System UIcons rune) into a temporary UTF-8 string (0 heap allocs).
+// UTF-8, in temporary memory.
 @(require_results)
 ui_icon_str :: proc(icon: UI_Icon) -> string {
 	return ui_icon_rune_str(rune(icon))
@@ -114,7 +113,6 @@ ui_icon_rune_str :: proc(codepoint: rune) -> string {
 	return string(dst)
 }
 
-// Crisp DPI-scaled vector icon rendered through the shared glyph atlas (single batch, any RGBA tint).
 kit_icon :: proc(
 	kit:          UI_Kit,
 	icon:         UI_Icon,
@@ -145,7 +143,6 @@ kit_icon_color :: proc(
 	})
 }
 
-// Tactile square/compact icon button (great for toolbars, dock tabs, canvas HUD, and title bars).
 kit_icon_button :: proc(
 	kit:          UI_Kit,
 	id_str:       string,

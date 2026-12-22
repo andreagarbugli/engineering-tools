@@ -22,7 +22,7 @@ Atlas_Packer :: struct {
 atlas_packer_alloc :: proc(packer: ^Atlas_Packer, width_px, height_px: u16) -> (x_px, y_px: u16, ok: bool) {
     assert(width_px > 0 && height_px > 0)
 
-    // 1. Find the tightest existing shelf that fits without wasting > 4 px vertically.
+    // The tightest shelf that wastes at most 4 px.
     best_shelf_index := -1
     best_waste_px    := max(u16)
     for shelf_index in 0 ..< packer.shelf_count {
@@ -45,7 +45,7 @@ atlas_packer_alloc :: proc(packer: ^Atlas_Packer, width_px, height_px: u16) -> (
         return x_px, y_px, true
     }
 
-    // 2. Open a new shelf, rounded up to a 4 px multiple so similar glyph heights share one bucket.
+    // Else a new shelf, rounded up to 4 px so similar heights share it.
     shelf_height_px := u16(mem.align_forward_uint(uint(height_px), 4))
     is_full :=
         packer.next_y_px + shelf_height_px > packer.height_px ||

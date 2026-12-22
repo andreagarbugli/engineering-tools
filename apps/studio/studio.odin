@@ -7,7 +7,7 @@ import "core:slice"
 import fw "../../framework"
 
 // =================================================================================================
-// Engineering Studio Scene (Workspace Assets, Domain Demo Structs, View Dispatch, & Perf HUD)
+// Studio: assets, demo data, views
 // =================================================================================================
 
 STUDIO_VIEWS_JSON :: #load("assets/views.json")
@@ -25,6 +25,9 @@ STUDIO_WORKSPACE_ORDER := [?]string {
 	"Automation",
 	"Runs",
 }
+
+@(rodata)
+STUDIO_EDITOR_VIEWS := [?]string{"script", "log"}
 
 studio_sync_theme :: proc(app: ^App_State) {
 	t := fw.theme_make_dark() if app.theme_kind == .Dark else fw.theme_make_light()
@@ -44,20 +47,20 @@ studio_apply_commands :: proc(app: ^App_State) {
 	fw.app_request_redraw(&app.host)
 }
 
-// Dynamic field rule callback for the Inspector view (hybrid reflection + live constraints).
+// Limits that depend on other fields.
 @(private = "file")
 studio_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> fw.Kit_Field_Rule {
 	stream := cast(^TSN_Stream)user_data
 	rule: fw.Kit_Field_Rule
 
-	// Live dynamic constraint: max jitter cannot exceed half the current cycle period.
+	// At most half the period.
 	if field_name == "jitter_ms" {
 		rule.min_f64 = 0.001
 		rule.max_f64 = max(f64(stream.period_us) * 0.0005, 0.001)
 		rule.has_range = true
 	}
 
-	// Dynamic read-only state: disabling schedule locks all timing parameters except name & enabled.
+	// No schedule: timing is read-only.
 	if !stream.enabled && field_name != "name" && field_name != "enabled" {
 		rule.read_only = true
 	}
@@ -124,9 +127,8 @@ studio_draw_dock_view :: proc(
 				tone = .Dim,
 			)
 
-			// Copy to local stack struct -> zero-refactor pure command funnel!
-			// The ids carry the stream: a field still being edited belongs to the old stream and must
-			// not move over to the one just selected.
+			// Edits a copy and sends a command. The ids carry the stream, so a field still being edited does not
+			// move over to the stream just selected.
 			edited    := cur^
 			id_prefix := fmt.tprintf("stream_%d_%d", app.model.selected_stream.index, app.model.selected_stream.gen)
 			if fw.kit_inspect_struct(k, &edited, id_prefix, studio_stream_field_rule, &edited) {
@@ -172,7 +174,7 @@ studio_draw_dock_view :: proc(
 		} else {
 			for i in u32(0) ..< rep.diag_count {
 				d := &rep.diags[i]
-				// The badge carries the severity: red is for the few words that matter, not for whole rows.
+				// Red is for the few words that matter, not for whole rows.
 				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = fw.size_grow(), gap_px = 4, cross_align = .Center}) {
 					if d.severity == .Error do fw.kit_badge(k, "ERR", .Danger)
 					else                    do fw.kit_badge(k, "WARN", .Warn)
@@ -266,7 +268,6 @@ studio_draw_dock_view :: proc(
 			)
 			changed = true
 		}
-		// Keyboard navigation (Up/Down/PageUp/PageDown/Home/End + auto-scroll)
 		selected_row := -1
 		for scan_idx in 0 ..< active_count {
 			if app.sorted_ids[scan_idx] == app.model.selected_stream {
@@ -297,7 +298,7 @@ studio_draw_dock_view :: proc(
 				cmd_push(&app.cmds, Cmd_Select_Stream{id = stream_id})
 				changed = true
 			} else {
-				// Clicking a folder label toggles it too for quick navigation.
+				// The label toggles too.
 				toggle_id = tree_result.clicked_id
 			}
 		}
@@ -315,26 +316,12 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "script":
-		if fw.kit_row(k, {id = "script_bar", width = fw.size_grow(), gap_px = 8, cross_align = .Center}) {
-			caret_line := fw.text_buffer_line_from_byte(&app.script_editor.buf, app.script_editor.cursor_byte)
-			line_start, _ := fw.text_buffer_line_range(&app.script_editor.buf, caret_line)
-			fw.kit_mono_f(
-				k,
-				"Ln %d, Col %d  ·  %d lines  ·  %.1fpx  ·  undo %d",
-				caret_line + 1,
-				app.script_editor.cursor_byte - line_start + 1,
-				fw.text_buffer_line_count(&app.script_editor.buf),
-				app.script_editor.font_size_px,
-				app.script_editor.undo.count - 1,
-				tone = .Dim,
-			)
-		}
 		if fw.kit_code_editor(
 			k,
 			"studio_script_ed",
 			&app.script_editor,
 			{
-				flags         = {.Show_Line_Numbers, .Highlight_Current_Line},
+				flags         = {.Frameless},
 				font_id       = .Mono_400,
 				tokenize_line = studio_tokenize_lua_line,
 				line_comment  = "--",
@@ -342,6 +329,7 @@ studio_draw_dock_view :: proc(
 		) {
 			changed = true
 		}
+		studio_draw_editor_status(k, &app.script_editor)
 		return true, changed
 
 	case "log":
@@ -350,17 +338,68 @@ studio_draw_dock_view :: proc(
 			"studio_notes_ed",
 			&app.notes_editor,
 			{
-				flags   = {.Highlight_Current_Line},
+				flags   = {.Frameless},
 				font_id = .Sans_400,
 			},
 		) {
 			changed = true
 		}
+		studio_draw_editor_status(k, &app.notes_editor)
 		return true, changed
 
 	}
 
 	return false, false
+}
+
+studio_draw_editor_status :: proc(k: fw.UI_Kit, editor: ^fw.Kit_Code_Editor_State) {
+	style := fw.UI_Box_Style{border_color = k.theme.hair, borders_px = {1, 0, 0, 0}}
+	if fw.kit_row(
+		k,
+		{
+			id = "ed_status",
+			width = fw.size_grow(),
+			height = fw.size_px(24),
+			pad_px = {12, 0},
+			gap_px = 16,
+			cross_align = .Center,
+			style = style,
+		},
+	) {
+		caret_line := fw.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
+		line_start, _ := fw.text_buffer_line_range(&editor.buf, caret_line)
+		text_px := k.theme.text_px[.Caption]
+		fw.kit_mono_f(k, "Line %d, Column %d", caret_line + 1, editor.cursor_byte - line_start + 1, size_px = text_px)
+		fw.kit_spacer(k)
+		fw.kit_mono_f(k, "%d lines", fw.text_buffer_line_count(&editor.buf), size_px = text_px)
+	}
+}
+
+// The struct is the panel: a new option needs a field, not a new widget.
+studio_draw_dock_settings :: proc(
+	user_data: rawptr,
+	k: fw.UI_Kit,
+	view_id: string,
+	group_idx: i32,
+) -> (handled: bool, changed: bool) {
+	app := cast(^App_State)user_data
+	switch view_id {
+	case "script":
+		return true, fw.kit_inspect_struct(k, &app.script_editor.options, "script_opt", layout = .Rows)
+	case "log":
+		return true, fw.kit_inspect_struct(k, &app.notes_editor.options, "notes_opt", layout = .Rows)
+	}
+	return false, false
+}
+
+studio_dock_init :: proc(dock: ^fw.Dock_State) {
+	fw.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+	for view_id in STUDIO_EDITOR_VIEWS {
+		view := fw.dock_find_view(dock, view_id)
+		assert(view != nil, "an editor view is missing from views.json")
+		view.has_settings = true
+		view.edge_to_edge = true
+	}
 }
 
 studio_build_scene :: proc(app: ^App_State) {
@@ -374,7 +413,7 @@ studio_build_scene :: proc(app: ^App_State) {
 	TOPBAR_H_PX :: f32(36)
 	STATUSBAR_H_PX :: f32(24)
 
-	// 1. Integrated frameless title / workspace bar (native drag, Aero Snap, Win11 HTMAXBUTTON!)
+	// 1. Title bar with the workspaces
 	if fw.kit_title_bar(&app.host, TOPBAR_H_PX) {
 		fw.kit_mono(k, "haze", .Accent, 13.0)
 
@@ -417,7 +456,7 @@ studio_build_scene :: proc(app: ^App_State) {
 		fw.kit_title_bar_window_controls(&app.host)
 	}
 
-	// 2. Solve headless Dock_Tree into exact viewport bounds and render every docked group
+	// 2. Dock
 	gap_phys_px := t.gap_px * scale
 	dock_top_px := TOPBAR_H_PX * scale
 	dock_bot_px := STATUSBAR_H_PX * scale
@@ -432,9 +471,9 @@ studio_build_scene :: proc(app: ^App_State) {
 	if checks := fw.dock_find_view(&app.dock, "checks"); checks != nil {
 		checks.badge_count = int(app.worker.latest_report.fail_count)
 	}
-	fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app, app.dock_desc)
+	fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app, app.dock_desc, studio_draw_dock_settings)
 
-	// 3. Bottom status bar
+	// 3. Status bar
 	if fw.kit_row(
 		k,
 		{
@@ -524,11 +563,12 @@ studio_views_init :: proc(app: ^App_State) {
 	capacity := len(app.model.streams)
 	app.sorted_ids = make([]Stream_Id, capacity)
 	app.tree_rows = make([]fw.Kit_Tree_Row, capacity + 16)
-	app.tree_expanded[0] = true // Expand Project root by default
-	app.tree_expanded[2] = true // Expand TAS_802_1Qbv by default so you see streams immediately
+	app.tree_expanded[0] = true // Project root
+	app.tree_expanded[2] = true // TAS_802_1Qbv
 	app.tree_dirty = true
 
 	fw.kit_code_editor_init(&app.script_editor, STUDIO_SAMPLE_SCRIPT)
+	app.script_editor.options.line_numbers = true
 	fw.kit_code_editor_init(&app.notes_editor, STUDIO_SAMPLE_NOTES)
 }
 
@@ -594,14 +634,14 @@ studio_tokenize_lua_line :: proc(
 	for byte_idx < line_len && span_count < len(out_spans) {
 		ch := line_text[byte_idx]
 
-		// Line comment: `-- ...`
+		// `-- ...`
 		if ch == '-' && byte_idx + 1 < line_len && line_text[byte_idx + 1] == '-' {
 			out_spans[span_count] = {u32(byte_idx), u32(line_len), .Comment}
 			span_count += 1
 			break
 		}
 
-		// Quoted string: `"..."` or `'...'`
+		// `"..."` or `'...'`
 		if ch == '"' || ch == '\'' {
 			quote     := ch
 			str_start := byte_idx
@@ -622,7 +662,6 @@ studio_tokenize_lua_line :: proc(
 			continue
 		}
 
-		// Number literal
 		if ch >= '0' && ch <= '9' {
 			num_start := byte_idx
 			for byte_idx < line_len &&
@@ -636,7 +675,6 @@ studio_tokenize_lua_line :: proc(
 			continue
 		}
 
-		// Identifier / keyword
 		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
 			ident_start := byte_idx
 			for byte_idx < line_len && studio_is_ident_char(line_text[byte_idx]) {
@@ -669,7 +707,7 @@ Studio_Sort_Context :: struct {
 	ascending: bool,
 }
 
-// Re-sorts active Stream_Ids ONLY when model.revision or table sort column/direction changes (0 work on scroll/idle).
+// Only when the data or the sort order changed.
 @(private = "file")
 studio_sync_sorted_streams :: proc(app: ^App_State, force_resort: bool) {
 	if !force_resort && app.sorted_rev == app.model.revision do return
@@ -722,7 +760,7 @@ studio_sync_sorted_streams :: proc(app: ^App_State, force_resort: bool) {
 	app.sorted_rev = app.model.revision
 }
 
-// Rebuilds the flat visible Project tree non-recursively when model.revision or folder expand state changes.
+// Only when the data or a folder changed.
 @(private = "file")
 studio_sync_project_tree :: proc(app: ^App_State) {
 	if !app.tree_dirty && app.tree_rev == app.model.revision do return

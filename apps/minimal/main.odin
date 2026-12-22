@@ -3,8 +3,7 @@ package main
 import fw "../../framework"
 
 // =================================================================================================
-// Minimal Standalone App — Proves `framework/` Works With Zero Docking & Zero JSON Assets
-// Build & run: `build.bat debug minimal && build\minimal.exe`
+// The smallest app: no docking, no JSON
 // =================================================================================================
 
 Minimal_State :: struct {

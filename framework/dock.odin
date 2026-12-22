@@ -7,11 +7,11 @@ import "core:mem"
 import "core:strings"
 
 // =================================================================================================
-// Headless Docking Split Tree (Fixed Tables, Zero Recursion, Zero UI/RHI/App Coupling)
+// Dock Tree: splits and tab groups, without any UI
 // =================================================================================================
 
-DOCK_NODE_NIL           :: i32(0) // Reserved nil sentinel at nodes[0] (zero-init = valid nil)
-DOCK_NODE_CAPACITY      :: 64     // Slot 0 reserved nil + 63 live splits/groups combined
+DOCK_NODE_NIL           :: i32(0) // nodes[0] is never used
+DOCK_NODE_CAPACITY      :: 64
 DOCK_CHILDREN_MAX       :: 16
 DOCK_TABS_PER_GROUP_MAX :: 32
 DOCK_DEPTH_MAX          :: 8
@@ -28,41 +28,41 @@ Dock_Node_Kind :: enum u8 {
 }
 
 Dock_Axis :: enum u8 {
-    Row = 0, // Left-to-right ("r")
-    Col = 1, // Top-to-bottom ("c")
+    Row = 0,
+    Col = 1,
 }
 
 Dock_Node :: struct {
     kind:        Dock_Node_Kind,
-    parent:      i32, // DOCK_NODE_NIL (0) for root
-    weight:      f32, // Share relative to siblings
+    parent:      i32,
+    weight:      f32, // Relative to siblings
 
-    // Split fields (kind == .Split)
+    // .Split
     axis:        Dock_Axis,
     children:    [DOCK_CHILDREN_MAX]i32,
     child_count: int,
 
-    // Group fields (kind == .Group)
+    // .Group
     tabs:        [DOCK_TABS_PER_GROUP_MAX]string,
     tab_count:   int,
     active_tab:  int,
 
-    // Solved physical-pixel bounds (written by dock_solve_rects)
+    // Physical px, from dock_solve_rects
     rect:        UI_Rect,
 }
 
 Dock_Splitter :: struct {
     split_node:     i32,
-    left_child_pos: int, // Separates children[pos] and children[pos + 1]
+    left_child_pos: int, // Between children[pos] and children[pos + 1]
     axis:           Dock_Axis,
     rect:           UI_Rect,
 }
 
 Dock_Tree :: struct {
     nodes:           [DOCK_NODE_CAPACITY]Dock_Node,
-    root:            i32, // DOCK_NODE_NIL (0) = empty
-    focused_group:   i32, // DOCK_NODE_NIL (0) = none
-    maximized_group: i32, // DOCK_NODE_NIL (0) = none
+    root:            i32,
+    focused_group:   i32,
+    maximized_group: i32,
     splitters:       [DOCK_SPLITTER_MAX]Dock_Splitter,
     splitter_count:  int,
 }
@@ -73,15 +73,17 @@ Dock_View_Info :: struct {
     group:  string,
     is_doc: bool,
 
-    // Set by the app at any time, shown on the tab
-    badge_count: int,  // 0 = none
-    modified:    bool, // Unsaved changes: a dot takes the place of the close button
+    // Set by the app
+    badge_count:  int,
+    modified:     bool, // A dot replaces the close button
+    has_settings: bool, // The active tab gets a gear, the app draws in `on_draw_settings`
+    edge_to_edge: bool, // No padding: editor, canvas, viewport
 }
 
 Dock_Workspace :: struct {
     name: string,
-    tree: Dock_Tree, // As loaded, never edited: `dock_reset_workspace` goes back to it
-    live: Dock_Tree, // The user's layout while another workspace is shown (see `Dock_State.active_tree`)
+    tree: Dock_Tree, // As loaded, for dock_reset_workspace
+    live: Dock_Tree, // The user's, while another workspace is shown
 }
 
 Dock_Drop_Zone :: enum u8 {
@@ -100,9 +102,9 @@ Dock_Drop_Zone :: enum u8 {
 
 Dock_Drop_Target :: struct {
     zone:         Dock_Drop_Zone,
-    target_group: i32,     // DOCK_NODE_NIL (0) for .None or .Outer_*
-    insert_index: int,     // Slot index for .Tab_Insert
-    preview_rect: UI_Rect, // Physical px overlay rect (or 3 px bar for .Tab_Insert)
+    target_group: i32,     // 0 for .None and .Outer_*
+    insert_index: int,     // For .Tab_Insert
+    preview_rect: UI_Rect, // Physical px
 }
 
 Dock_Drag_State :: struct {
@@ -111,16 +113,16 @@ Dock_Drag_State :: struct {
     src_tab:         int,
     view_id:         string,
 
-    // Smooth idle-safe animation state for the drop preview rect & fade
+    // Animated preview
     preview_rect:    UI_Rect,
     preview_alpha:   f32,
     preview_inited:  bool,
     last_zone:       Dock_Drop_Zone,
 
-    // Slot held open in a tab strip while the tab would land there (DOCK_NODE_NIL = no slot)
+    // Slot held open in the tab strip under the mouse
     slot_group:      i32,
     slot_index:      int,
-    slot_width_px:   f32, // Animated
+    slot_width_px:   f32,
 }
 
 Dock_State :: struct {
@@ -131,23 +133,24 @@ Dock_State :: struct {
     template_count:      int,
 
     active_workspace:    int,
-    active_tree:         Dock_Tree, // Layout on screen; written back to its workspace's `live` on a switch
-    active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Stored once (not in templates!)
+    active_tree:         Dock_Tree, // On screen; goes back to its workspace's `live` on a switch
+    active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect,
     drag:                     Dock_Drag_State,
-    splitter_grab_px:         f32, // Cursor offset inside the splitter when it was grabbed (no jump on press)
-    add_popup_group:          i32, // DOCK_NODE_NIL (0) = closed
+    splitter_grab_px:         f32, // Offset of the cursor when grabbed, so nothing jumps
+    add_popup_group:          i32, // DOCK_NODE_NIL = closed, also below
     add_popup_anchor_px:      [2]f32,
-    overflow_popup_group:     i32, // DOCK_NODE_NIL (0) = closed
+    overflow_popup_group:     i32,
     overflow_popup_anchor_px: [2]f32,
-    pending_reveal_group:     i32, // DOCK_NODE_NIL (0) = none; auto-scrolls active tab into view on next frame
+    settings_popup_group:     i32,
+    pending_reveal_group:     i32, // Scroll its active tab into view
 
-    // Startup arena for strings cloned out of parsed JSON (freed once on shutdown)
+    // Strings from the JSON
     string_mem:          []byte,
     string_arena:        mem.Arena,
 }
 
 // =================================================================================================
-// Lifecycle & Non-Recursive JSON Loading
+// Lifecycle & JSON Loading
 // =================================================================================================
 
 dock_init :: proc(
@@ -178,7 +181,7 @@ dock_shutdown :: proc(dock: ^Dock_State) {
     dock.string_mem = nil
 }
 
-// Shows another workspace the way the user left it. Selecting the current one again changes nothing.
+// As the user left it.
 dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     assert(workspace_index >= 0 && workspace_index < dock.template_count)
     if workspace_index == dock.active_workspace do return
@@ -187,7 +190,7 @@ dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     dock_show_tree(dock, dock.templates[workspace_index].live)
 }
 
-// Puts the current workspace back to the layout it was loaded with.
+// Back to the layout it was loaded with.
 dock_reset_workspace :: proc(dock: ^Dock_State) {
     dock_show_tree(dock, dock.templates[dock.active_workspace].tree)
 }
@@ -199,6 +202,7 @@ dock_show_tree :: proc(dock: ^Dock_State, tree: Dock_Tree) {
     dock.drag                 = {}
     dock.add_popup_group      = DOCK_NODE_NIL
     dock.overflow_popup_group = DOCK_NODE_NIL
+    dock.settings_popup_group = DOCK_NODE_NIL
     dock.pending_reveal_group = DOCK_NODE_NIL
 }
 
@@ -264,9 +268,8 @@ dock_load_views_json :: proc(dock: ^Dock_State, raw_json: []byte, str_alloc: mem
     }
 }
 
-// Reads one workspace tree. `ok` is false for anything that is not a usable tree: a saved layout is a
-// file on the user's disk, so it can be old, cut short or edited by hand. `skip_unknown_views` drops
-// tabs of views this version no longer has; without it such an id is an error (a typo in our own JSON).
+// `ok` = false for anything unusable: a saved layout can be old, cut short or edited by hand.
+// `skip_unknown_views` drops tabs of views that no longer exist; else they are an error.
 @(private = "file", require_results)
 dock_parse_tree_non_recursive :: proc(dock: ^Dock_State, root_obj: json.Object, skip_unknown_views: bool) -> (tree: Dock_Tree, ok: bool) {
     Parse_Frame :: struct {
@@ -286,7 +289,7 @@ dock_parse_tree_non_recursive :: proc(dock: ^Dock_State, root_obj: json.Object, 
 
         kind_str := frame.obj["t"].(json.String) or_return
         weight   := dock_json_number(frame.obj["w"], 1.0)
-        if !(weight >= 0.01 && weight <= 1e6) do weight = 1.0 // Also catches NaN
+        if !(weight >= 0.01 && weight <= 1e6) do weight = 1.0 // NaN too
 
         node := Dock_Node{ parent = frame.parent_idx, weight = weight }
         switch kind_str {
@@ -319,7 +322,7 @@ dock_parse_tree_non_recursive :: proc(dock: ^Dock_State, root_obj: json.Object, 
 
         node_idx := dock_alloc_node(&tree, node)
         if node.kind == .Split {
-            // Push children onto LIFO stack in reverse order so they attach left-to-right / top-to-bottom.
+            // Reverse order, so they come off the stack left to right.
             kids := frame.obj["k"].(json.Array) or_return
             if len(kids) > DOCK_CHILDREN_MAX || stack_count + len(kids) > len(stack) do return {}, false
             #reverse for kid in kids {
@@ -370,7 +373,7 @@ dock_load_workspaces_json :: proc(
     root_obj := parsed.(json.Object)
     ws_map   := root_obj["workspaces"].(json.Object)
 
-    // Load any explicitly ordered workspaces first, then any remaining entries in the JSON map.
+    // Ordered workspaces first, then the rest.
     for name in workspace_order {
         if ws_val, ok := ws_map[name]; ok do dock_add_template(dock, name, ws_val, str_alloc)
     }
@@ -388,10 +391,10 @@ dock_load_workspaces_json :: proc(
 }
 
 // =================================================================================================
-// Saved Layouts (the user's version of every workspace, in the same node format as workspaces.json)
+// Saved Layouts (same node format as workspaces.json)
 // =================================================================================================
 
-// Writes every workspace as the user left it. Goes to `allocator`; the caller stores it.
+// The caller stores the text.
 @(require_results)
 dock_layout_to_json :: proc(dock: ^Dock_State, allocator := context.temp_allocator) -> string {
     assert(dock != nil && dock.template_count > 0)
@@ -403,7 +406,7 @@ dock_layout_to_json :: proc(dock: ^Dock_State, allocator := context.temp_allocat
         if ws_idx > 0 do strings.write_byte(&out, ',')
         fmt.sbprintf(&out, "\n  %q: ", workspace.name)
 
-        // Depth-first with an explicit stack: `next_child` is how far each open split has got.
+        // Depth first: `next_child` is how far each open split has got.
         Write_Frame :: struct { node: i32, next_child: int }
         stack: [DOCK_DEPTH_MAX + 2]Write_Frame
         stack_count := 1
@@ -441,8 +444,7 @@ dock_layout_to_json :: proc(dock: ^Dock_State, allocator := context.temp_allocat
     return strings.to_string(out)
 }
 
-// Restores what dock_layout_to_json wrote. A workspace that is missing or damaged in the file keeps its
-// built-in layout; `ok` is false when the file as a whole is not a layout, and then nothing changes.
+// A damaged workspace keeps its built-in layout. `ok` = false: not a layout at all, nothing changes.
 dock_layout_from_json :: proc(dock: ^Dock_State, raw_json: []byte) -> (ok: bool) {
     assert(dock != nil && dock.template_count > 0)
     parsed, err := json.parse(raw_json, allocator = context.temp_allocator)
@@ -467,7 +469,7 @@ dock_layout_from_json :: proc(dock: ^Dock_State, raw_json: []byte) -> (ok: bool)
 }
 
 // =================================================================================================
-// Non-Recursive Rect Solver (Explicit Bounded Stack)
+// Rect Solver
 // =================================================================================================
 
 dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
@@ -475,7 +477,7 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
     tree.splitter_count = 0
     if tree.root == DOCK_NODE_NIL do return
 
-    // Clear all rects so inactive/hidden groups don't keep stale geometry.
+    // Hidden groups must not keep old rects.
     for &n in tree.nodes {
         n.rect = {}
     }
@@ -510,7 +512,7 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
             child_idx := node.children[ci]
             child     := &tree.nodes[child_idx]
 
-            // Last child snaps to the exact trailing edge to prevent 1 px rounding gaps.
+            // The last child takes the rounding error.
             span_px: f32
             if ci == node.child_count - 1 {
                 end_px  := (node.rect.x_px + node.rect.width_px) if node.axis == .Row else (node.rect.y_px + node.rect.height_px)
@@ -535,7 +537,6 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
                 }
             }
 
-            // Record splitter rect in the gap between child[ci] and child[ci + 1].
             if ci < node.child_count - 1 && tree.splitter_count < DOCK_SPLITTER_MAX {
                 sp_rect: UI_Rect
                 if node.axis == .Row {
@@ -564,7 +565,7 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
 }
 
 // =================================================================================================
-// Tree Queries, Mutations (Resize / Close / Maximize), Non-Recursive Prune+Tidy, & Invariants
+// Queries & Changes
 // =================================================================================================
 
 @(require_results)
@@ -617,8 +618,7 @@ dock_remove_child_from_parent :: proc(tree: ^Dock_Tree, parent_idx: i32, child_i
     parent.children[parent.child_count] = 0
 }
 
-// Moves splitter `splitter_idx` directly to `cursor_axis_px` (X for .Row, Y for .Col), preserving
-// the sum of the two adjacent siblings' weights so other siblings stay stationary.
+// Only the two panes beside the splitter change size. `cursor_axis_px` is X for .Row, Y for .Col.
 @(require_results)
 dock_resize_splitter_to_cursor :: proc(
     tree:           ^Dock_Tree,
@@ -662,7 +662,6 @@ dock_resize_splitter_to_cursor :: proc(
     return true
 }
 
-// Gives the two panes beside a splitter the same size.
 dock_equalize_splitter :: proc(tree: ^Dock_Tree, splitter_idx: int) {
     assert(tree != nil && splitter_idx >= 0 && splitter_idx < tree.splitter_count)
     sp    := tree.splitters[splitter_idx]
@@ -685,7 +684,7 @@ dock_toggle_maximize :: proc(tree: ^Dock_Tree, group_idx: i32) {
     }
 }
 
-// Closes one tab and prunes/tidies the tree. Refuses to close the last remaining tab in the tree.
+// The last tab stays.
 @(require_results)
 dock_close_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> bool {
     assert(tree != nil)
@@ -714,10 +713,7 @@ dock_close_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> bool {
     return true
 }
 
-// Non-recursive fixed-point prune & tidy:
-// 1. Drops empty groups and empty splits.
-// 2. Lifts 1-child splits (preserving weight).
-// 3. Flattens same-axis nested splits (rescaling child weights to preserve exact pixel shares).
+// Until nothing changes: drops empty nodes, lifts single children, merges splits of the same axis.
 dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
     assert(tree != nil)
 
@@ -729,7 +725,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
             n   := &tree.nodes[node_idx]
             if n.kind == .None do continue
 
-            // 1. Empty group or empty split -> remove from parent and free slot.
+            // Empty: remove.
             if (n.kind == .Group && n.tab_count == 0) || (n.kind == .Split && n.child_count == 0) {
                 parent_idx := n.parent
                 dock_remove_child_from_parent(tree, parent_idx, idx)
@@ -739,7 +735,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
                 continue
             }
 
-            // 2. 1-child split -> replace split with its sole child, keeping split's weight.
+            // One child: it takes the split's place and weight.
             if n.kind == .Split && n.child_count == 1 {
                 only_idx   := n.children[0]
                 parent_idx := n.parent
@@ -762,7 +758,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
                 continue
             }
 
-            // 3. Same-axis nested split -> splice children directly into parent split.
+            // Same axis as the parent: move the children up.
             if n.kind == .Split && n.parent != DOCK_NODE_NIL {
                 parent_idx := n.parent
                 parent     := &tree.nodes[parent_idx]
@@ -776,7 +772,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
                         }
                     }
                     if pos >= 0 {
-                        // Rescale spliced children so their combined share equals `n.weight`.
+                        // Together they keep the split's share.
                         sub_weight_sum: f32 = 0
                         for ci in 0 ..< n.child_count {
                             sub_weight_sum += max(tree.nodes[n.children[ci]].weight, 0.01)
@@ -805,7 +801,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
         if !changed do break
     }
 
-    // Repair focused / maximized pointers if their target group was pruned.
+    // Focused or maximized group gone: repair.
     if tree.maximized_group != DOCK_NODE_NIL {
         if !dock_valid_node(tree.maximized_group) || tree.nodes[tree.maximized_group].kind != .Group {
             tree.maximized_group = DOCK_NODE_NIL
@@ -816,7 +812,7 @@ dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
     }
 }
 
-// Non-recursive structural invariant checker (reused by M3.4 200-random-moves verification).
+// Checks the whole structure.
 @(require_results)
 dock_validate :: proc(tree: ^Dock_Tree) -> bool {
     assert(tree != nil)
@@ -844,7 +840,7 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
         v := stack[stack_count]
         if v.depth > DOCK_DEPTH_MAX do return false
         if !dock_valid_node(v.idx) do return false
-        if visited[v.idx] do return false // Cycle!
+        if visited[v.idx] do return false // Cycle
         visited[v.idx] = true
         reached_count += 1
 
@@ -866,7 +862,7 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
                 if child.parent != v.idx do return false
                 if child.kind == .Split && child.axis == n.axis &&
                    n.child_count - 1 + child.child_count <= DOCK_CHILDREN_MAX {
-                    return false // Unflattened same-axis split
+                    return false // Same axis as the parent
                 }
                 assert(stack_count < DOCK_NODE_CAPACITY)
                 stack[stack_count] = Visit{ idx = c_idx, depth = v.depth + 1 }
@@ -875,14 +871,14 @@ dock_validate :: proc(tree: ^Dock_Tree) -> bool {
         }
     }
 
-    if reached_count != live_count do return false // Orphan nodes left behind
+    if reached_count != live_count do return false // Orphans
     if !dock_valid_node(tree.focused_group) || tree.nodes[tree.focused_group].kind != .Group do return false
     if tree.maximized_group != DOCK_NODE_NIL && (!dock_valid_node(tree.maximized_group) || tree.nodes[tree.maximized_group].kind != .Group) do return false
     return true
 }
 
 // =================================================================================================
-// Tab Drag-and-Drop: Hit-Testing (`dock_hit_test_drop`) & Placement (`dock_place`)
+// Tab Drag & Drop
 // =================================================================================================
 
 @(private = "file")
@@ -956,16 +952,15 @@ dock_detach_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> strin
     return view_id
 }
 
-DOCK_STRIP_H_PX     :: f32(30.0)  // Tab strip on top of every pane
+DOCK_STRIP_H_PX     :: f32(30.0)
 DOCK_GUIDE_CELL_PX  :: f32(32.0)
 DOCK_GUIDE_GAP_PX   :: f32(4.0)
-DOCK_GUIDE_REACH_PX :: f32(120.0) // An outer cell shows once the mouse is this close to its window edge
+DOCK_GUIDE_REACH_PX :: f32(120.0) // An outer cell shows when the mouse is this close to its edge
 
 DOCK_PANE_ZONES  :: [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
 DOCK_OUTER_ZONES :: [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
 
-// Cell of the drop guide: a cross in the middle of a pane, or one cell at each edge of the workspace.
-// Used for drawing and for hit testing. An empty rect means the cell is not offered.
+// For drawing and hit testing. Empty = not offered.
 @(require_results)
 dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
     cell_px  := DOCK_GUIDE_CELL_PX * scale
@@ -984,7 +979,7 @@ dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) ->
     case .Bottom:       center.y += step_px
     case .Outer_Left:   center.x  = area.x_px + inset_px + cell_px * 0.5
     case .Outer_Right:  center.x  = area.x_px + area.width_px - inset_px - cell_px * 0.5
-    case .Outer_Top:    center.y  = area.y_px + strip_px + inset_px + cell_px * 0.5 // Below the tabs, never over them
+    case .Outer_Top:    center.y  = area.y_px + strip_px + inset_px + cell_px * 0.5 // Never over the tabs
     case .Outer_Bottom: center.y  = area.y_px + area.height_px - inset_px - cell_px * 0.5
     }
     if zone <= .Bottom {
@@ -1022,8 +1017,7 @@ dock_zone_preview_rect :: proc(bounds: UI_Rect, r: UI_Rect, zone: Dock_Drop_Zone
     return {}
 }
 
-// Finds the group under `cursor_px`, snapping cleanly across `gap_tol_px` splitter gaps so the
-// drop preview never flickers when crossing between adjacent panes.
+// Reaches over the splitter gap, so the preview does not flicker between two panes.
 @(require_results)
 dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32) -> i32 {
     for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
@@ -1058,8 +1052,7 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
     return best_idx
 }
 
-// Determines which drop zone `cursor_px` is over (centered outer-edge pills, tab-strip reorder,
-// or clamped pane-body split/center bands) and returns its physical-pixel preview rect.
+// The zone under `cursor_px` and its preview rect.
 @(require_results)
 dock_hit_test_drop :: proc(
     dock:          ^Dock_State,
@@ -1075,7 +1068,7 @@ dock_hit_test_drop :: proc(
     tree := &dock.active_tree
     if !ui_rect_contains(bounds, cursor_px) do return {}
 
-    // 1. Guide cells at the edges of the workspace.
+    // 1. Guide cells at the workspace edges
     can_outer := tree.maximized_group == DOCK_NODE_NIL && (dock_group_count(tree) > 1 || src_tab_count > 1)
     if can_outer && bounds.width_px > 0 && bounds.height_px > 0 {
         for oz in DOCK_OUTER_ZONES {
@@ -1094,7 +1087,7 @@ dock_hit_test_drop :: proc(
     g := &tree.nodes[hovered_group]
     r := g.rect
 
-    // 2. Tab strip hit-test (same-pane reorder AND cross-pane exact-slot insert).
+    // 2. Tab strips
     strip_h := DOCK_STRIP_H_PX * scale
     if cursor_px.y < r.y_px + strip_h {
         tab_rects  := &dock.active_tab_rects[hovered_group]
@@ -1109,7 +1102,7 @@ dock_hit_test_drop :: proc(
             }
         }
 
-        // Dropping a tab right back into its own current slot is a no-op.
+        // Its own slot: nothing would change.
         if hovered_group == src_group && (insert_idx == src_tab || insert_idx == src_tab + 1) {
             return {}
         }
@@ -1131,12 +1124,12 @@ dock_hit_test_drop :: proc(
         }
     }
 
-    // Cannot split or join a single-tab group onto itself.
+    // A single tab cannot split its own group.
     if hovered_group == src_group && src_tab_count <= 1 {
         return {}
     }
 
-    // 3. Guide cells in the middle of the pane.
+    // 3. Guide cells in the middle of the pane
     for zone in DOCK_PANE_ZONES {
         if zone == .Center && hovered_group == src_group do continue
         if ui_rect_contains(dock_guide_cell_rect(r, zone, scale), cursor_px) {
@@ -1144,8 +1137,7 @@ dock_hit_test_drop :: proc(
         }
     }
 
-    // 4. Pane body drop zones: strictly below tab strip with clamped pixel bands so wide/short
-    // or tall/narrow panes never distort the 4 edge strips.
+    // 4. Edge bands of the pane, limited in px so wide or tall panes keep a usable centre
     body_y := r.y_px + strip_h
     body_h := max(r.height_px - strip_h, 1.0)
     body_w := max(r.width_px, 1.0)
@@ -1183,8 +1175,7 @@ dock_hit_test_drop :: proc(
     }
 }
 
-// Moves tab `(src_group, src_tab)` into `dst_group` (including exact-slot `.Tab_Insert` reorder)
-// or splits/wraps according to `zone`, then prunes/tidies and asserts all tree invariants.
+// Moves a tab into `dst_group`, or splits next to it, then tidies the tree.
 @(require_results)
 dock_place :: proc(
     tree:         ^Dock_Tree,
@@ -1210,7 +1201,7 @@ dock_place :: proc(
         if dst.kind != .Group do return false
 
         if src_group == dst_group {
-            // Same-pane tab reorder
+            // Same pane
             target_idx := insert_index if insert_index >= 0 else src.tab_count
             if target_idx > src_tab do target_idx -= 1
             target_idx = clamp(target_idx, 0, src.tab_count - 1)
@@ -1228,7 +1219,7 @@ dock_place :: proc(
             return true
         }
 
-        // Cross-pane exact-slot insert
+        // Other pane, exact slot
         if dst.tab_count >= DOCK_TABS_PER_GROUP_MAX do return false
         target_idx := clamp(insert_index if insert_index >= 0 else dst.tab_count, 0, dst.tab_count)
         view_id    := dock_detach_tab(tree, src_group, src_tab)
@@ -1269,7 +1260,7 @@ dock_place :: proc(
         before     := zone == .Left || zone == .Top
         dst_parent := dst.parent
 
-        // Fast path: if dst's parent already splits along `axis`, splice sibling directly (no depth increase).
+        // The parent already splits along `axis`: add a sibling.
         can_splice_parent := dst_parent != DOCK_NODE_NIL &&
             tree.nodes[dst_parent].kind == .Split &&
             tree.nodes[dst_parent].axis == axis &&
@@ -1312,7 +1303,7 @@ dock_place :: proc(
             return true
         }
 
-        // General path: wrap `dst_group` in a new `.Split` node.
+        // Else wrap `dst_group` in a new split.
         if dock_free_slot_count(tree) < 2 do return false
         if dock_node_depth(tree, dst_group) >= DOCK_DEPTH_MAX do return false
 
@@ -1366,7 +1357,7 @@ dock_place :: proc(
         axis   := Dock_Axis.Row if (zone == .Outer_Left || zone == .Outer_Right) else Dock_Axis.Col
         before := zone == .Outer_Left || zone == .Outer_Top
 
-        // Wrapping root with a different axis increases depth by 1; verify against DOCK_DEPTH_MAX.
+        // Wrapping the root makes the tree one level deeper.
         root_same_axis := tree.root != DOCK_NODE_NIL && tree.nodes[tree.root].kind == .Split &&
             tree.nodes[tree.root].axis == axis &&
             tree.nodes[tree.root].child_count < DOCK_CHILDREN_MAX
@@ -1411,7 +1402,7 @@ dock_place :: proc(
     return false
 }
 
-// Appends `view_id` to `group_idx` (or activates it if already present in that group).
+// Activates it if it is already there.
 @(require_results)
 dock_add_tab :: proc(tree: ^Dock_Tree, group_idx: i32, view_id: string) -> bool {
     assert(tree != nil)

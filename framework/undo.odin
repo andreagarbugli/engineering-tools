@@ -3,8 +3,7 @@ package framework
 import "core:testing"
 
 // =================================================================================================
-// Generic VCS-Style Flat-Pool Commit DAG (`Undo_Tree($T)`)
-// Branching history (Undo -> Edit never destroys old branches), O(1) undo/redo, 0 per-edit allocs.
+// Undo Tree: an edit after an undo starts a new branch and keeps the old one
 // =================================================================================================
 
 UNDO_TREE_CAPACITY_DEFAULT :: u32(2048)
@@ -50,7 +49,7 @@ undo_tree_can_redo :: proc(tree: ^Undo_Tree($T)) -> bool {
     return ok
 }
 
-// Returns the active node ONLY if it is a non-root leaf (safe to coalesce in place without rewriting branch points).
+// Nil unless it is a leaf: a commit with children must not change.
 @(require_results)
 undo_tree_peek_leaf :: proc(tree: ^Undo_Tree($T)) -> (^Undo_Node(T), bool) {
     if tree.head == UNDO_NODE_SENTINEL do return nil, false
@@ -157,11 +156,10 @@ test_generic_undo_tree_branch_and_compact :: proc(testing_ctx: ^testing.T) {
 	undone, undo_ok := undo_tree_step_undo(&tree)
 	testing.expect(testing_ctx, undo_ok && undone.payload == 20)
 
-	// Branch without losing commit 20
 	branch_idx := undo_tree_push(&tree, 30, 3.0)
 	testing.expect_value(testing_ctx, tree.nodes[branch_idx].sibling_next, u32(2))
 
-	// Push past capacity=6 to verify active-branch compaction keeps latest commits intact
+	// Past the capacity the latest commits stay.
 	for val in 40 ..= 80 {
 		_ = undo_tree_push(&tree, val, f64(val))
 	}

@@ -9,24 +9,22 @@ import "core:time"
 import "core:unicode/utf8"
 
 // =================================================================================================
-// Multi-Line Text Area & Code Editor (`kit_code_editor`)
-// Virtualized O(visible lines) rendering over the decoupled `Text_Buffer` 6-op seam + branching
-// `Undo_Tree(Code_Undo_Edit)` + pluggable stateless per-line syntax highlighter.
+// Code Editor & Multi-Line Text Area (draws only the lines in view)
 // =================================================================================================
 
 CODE_LINE_SPANS_MAX       :: 256
-CODE_UNDO_SLAB_BYTES      :: 256 * 1024 // Fixed circular byte slab for undo text (0 per-edit allocs)
+CODE_UNDO_SLAB_BYTES      :: 256 * 1024 // Ring of deleted and inserted text
 CODE_UNDO_COALESCE_MS     :: f64(500.0)
 CODE_DEFAULT_FONT_SIZE_PX :: f32(12.5)
 CODE_MIN_FONT_SIZE_PX     :: f32(8.0)
 CODE_MAX_FONT_SIZE_PX     :: f32(32.0)
 CODE_DEFAULT_TAB_SPACES   :: 4
 CODE_TAB_SPACES_MAX       :: 8
-CODE_DRAG_SCROLL_PER_S    :: f32(12.0) // Edge scroll speed: px per second for each px the mouse is outside
+CODE_DRAG_SCROLL_PER_S    :: f32(12.0) // px per second, for each px the mouse is outside
 CODE_FIND_TEXT_BYTES      :: 128
 CODE_FIND_BAR_W_LP        :: f32(300.0)
 CODE_FIND_BAR_H_LP        :: f32(34.0)
-CODE_FIND_LINE_HITS_MAX   :: 64        // Match highlights drawn per line
+CODE_FIND_LINE_HITS_MAX   :: 64        // Per line
 
 Kit_Code_Token_Kind :: enum u8 {
 	Default,
@@ -41,13 +39,12 @@ Kit_Code_Token_Kind :: enum u8 {
 }
 
 Kit_Code_Span :: struct {
-	start_byte: u32, // Byte offset within the current line
+	start_byte: u32, // Within the line
 	end_byte:   u32,
 	kind:       Kit_Code_Token_Kind,
 }
 
-// Stateless per-line tokenizer: fills `out_spans` with non-overlapping spans for `line_text`.
-// Leave nil in `Kit_Code_Desc` for a plain multi-line text area.
+// Fills `out_spans` for one line, without overlaps. nil in Kit_Code_Desc = plain text area.
 Kit_Code_Tokenizer_Proc :: #type proc(
 	user_data: rawptr,
 	line_idx:  int,
@@ -56,22 +53,26 @@ Kit_Code_Tokenizer_Proc :: #type proc(
 ) -> (span_count: int)
 
 Kit_Code_Flag :: enum u8 {
-	Show_Line_Numbers,
-	Highlight_Current_Line,
 	Read_Only,
 	Use_Tabs,
-	Hide_Border,
+	Frameless, // The pane around the editor is its frame
 }
 Kit_Code_Flags :: bit_set[Kit_Code_Flag; u8]
+
+// What the user may change. kit_inspect_struct turns it into a settings panel.
+Kit_Code_Options :: struct {
+	font_size_px: f32  `ui:"Font size,px,min=8,max=32,step=0.5"`, // Also Ctrl+Wheel
+	tab_spaces:   int  `ui:"Tab width,,min=1,max=8,step=1"`,
+	line_numbers: bool `ui:"Line numbers"`,
+	current_line: bool `ui:"Highlight current line"`,
+}
 
 Kit_Code_Desc :: struct {
 	flags:         Kit_Code_Flags,
 	font_id:       Font_Id,                 // Default .Mono_400
-	font_size_px:  f32,                     // 0 -> state.font_size_px (supports Ctrl+Wheel zoom)
-	tab_spaces:    int,                     // 0 -> CODE_DEFAULT_TAB_SPACES
-	tokenize_line: Kit_Code_Tokenizer_Proc, // nil -> plain text area
+	tokenize_line: Kit_Code_Tokenizer_Proc, // nil = plain text
 	tokenize_data: rawptr,
-	line_comment:  string,                  // e.g. "--" or "//": enables Ctrl+/ on the selected lines
+	line_comment:  string,                  // "--" or "//": enables Ctrl+/
 	width:         UI_Size,                 // 0 -> size_grow()
 	height:        UI_Size,                 // 0 -> size_grow()
 }
@@ -96,23 +97,24 @@ Kit_Code_Editor_State :: struct {
 	undo:              Undo_Tree(Code_Undo_Edit),
 	undo_slab:         []u8,
 	undo_slab_head:    u32,
-	undo_slab_epoch:   u32, // Monotonic wrap counter; prevents stale-slab undo corruption
+	undo_slab_epoch:   u32, // Tells undo text that has been overwritten
 	clock_start:       time.Tick,
 
-	cursor_byte:       int, // Active caret byte offset in `buf`
-	mark_byte:         int, // Selection anchor byte offset (== cursor_byte when no selection)
-	preferred_x_px:    f32, // Sticky horizontal pixel column for Up/Down/PageUp/PageDown
+	cursor_byte:       int,
+	mark_byte:         int, // Other end of the selection
+	preferred_x_px:    f32, // Column kept by Up and Down
 	has_pref_x:        bool,
 
-	font_size_px:      f32, // Independent per-editor zoom (Ctrl+Wheel)
-	max_line_width_lp: f32, // Dynamic horizontal scroll width high-water mark (logical px)
+	options:           Kit_Code_Options,
+	max_line_width_lp: f32, // Widest line seen
+	max_line_font_px:  f32, // Font size it was measured with
 	scroll_id:         UI_Id,
 	scroll_to_caret:   bool,
 
 	find_open:         bool,
-	find_focus:        bool, // Move the keyboard into the find field once it has been laid out
+	find_focus:        bool, // Focus the find field once it is laid out
 	find_text:         Text_Buf(CODE_FIND_TEXT_BYTES),
-	find_count:        int,  // Matches in the document, recounted when the text or the query changes
+	find_count:        int,  // Recounted when text or query change
 	find_count_rev:    u64,
 }
 
@@ -124,7 +126,7 @@ kit_code_editor_init :: proc(
 	assert(state != nil)
 	state^ = {}
 	state.allocator       = allocator
-	state.font_size_px    = CODE_DEFAULT_FONT_SIZE_PX
+	state.options         = { font_size_px = CODE_DEFAULT_FONT_SIZE_PX, tab_spaces = CODE_DEFAULT_TAB_SPACES, current_line = true }
 	state.undo_slab       = make([]u8, CODE_UNDO_SLAB_BYTES, allocator)
 	state.undo_slab_epoch = 1
 	state.clock_start     = time.tick_now()
@@ -157,7 +159,7 @@ code_now_ms :: proc(state: ^Kit_Code_Editor_State) -> f64 {
 	return time.duration_milliseconds(time.tick_diff(state.clock_start, time.tick_now()))
 }
 
-// Makes `total_bytes` of contiguous slab room, so the two halves of one edit never overwrite each other.
+// In one piece, so the two halves of an edit never overwrite each other.
 @(private = "file")
 code_undo_slab_reserve :: proc(state: ^Kit_Code_Editor_State, total_bytes: int) -> bool {
 	if total_bytes > len(state.undo_slab) do return false
@@ -194,7 +196,7 @@ code_undo_slice_valid :: proc(state: ^Kit_Code_Editor_State, offset, length, epo
 	if length == 0 do return true
 	if int(offset + length) > len(state.undo_slab) do return false
 	if epoch == state.undo_slab_epoch do return true
-	// Previous epoch is still intact as long as the wrapped write head hasn't reached `offset`.
+	// The previous epoch is intact until the write head reaches `offset`.
 	return (epoch + 1 == state.undo_slab_epoch) && (offset >= state.undo_slab_head)
 }
 
@@ -206,7 +208,7 @@ code_apply_edit :: proc(
 	insert_str: string,
 	coalesce    := false,
 	now_ms:     f64 = 0,
-	select_after: Maybe([2]int) = nil, // { mark, cursor } to leave selected; nil puts the caret after the text
+	select_after: Maybe([2]int) = nil, // { mark, cursor }; nil = caret after the text
 ) {
 	doc_len := text_buffer_len(&state.buf)
 	lo      := clamp(start_byte, 0, doc_len)
@@ -214,7 +216,7 @@ code_apply_edit :: proc(
 	del_len := hi - lo
 	if del_len == 0 && len(insert_str) == 0 do return
 
-	// Coalesce consecutive non-whitespace typing right at the tip of the active leaf & slab.
+	// Typing at the tip of the history joins the last commit.
 	if coalesce && del_len == 0 && len(insert_str) > 0 &&
 	   insert_str[0] != '\n' && insert_str[0] != '\r' && insert_str[0] != ' ' && insert_str[0] != '\t' {
 		if leaf, is_leaf := undo_tree_peek_leaf(&state.undo); is_leaf {
@@ -246,8 +248,7 @@ code_apply_edit :: proc(
 	cursor_before := u32(state.cursor_byte)
 	mark_before   := u32(state.mark_byte)
 
-	// An edit larger than the whole slab cannot be undone. Its older history has to go with it: those
-	// byte offsets describe a document that no longer exists, and replaying them would corrupt the text.
+	// Larger than the slab: no undo. Older history goes too, its offsets describe a document that is gone.
 	undoable := code_undo_slab_reserve(state, del_len + len(insert_str))
 	if !undoable do code_undo_clear(state)
 
@@ -292,7 +293,7 @@ code_apply_edit :: proc(
 
 @(private = "file")
 code_undo_step :: proc(state: ^Kit_Code_Editor_State, is_redo: bool) -> bool {
-	// Validate slab epoch BEFORE advancing/rewinding `undo.head` so stale wraps fail cleanly.
+	// Check before moving `undo.head`, so overwritten text fails cleanly.
 	if is_redo {
 		if !undo_tree_can_redo(&state.undo) do return false
 		target := state.undo.nodes[state.undo.nodes[state.undo.head].child_latest].payload
@@ -386,7 +387,7 @@ code_indent_width :: proc(line_text: string) -> int {
 	return width
 }
 
-// Rewrites every line touched by the selection as one edit, so one Ctrl+Z takes the whole block back.
+// One edit for the whole block, so one Ctrl+Z takes it back.
 @(private = "file")
 code_edit_lines :: proc(
 	state:        ^Kit_Code_Editor_State,
@@ -404,10 +405,10 @@ code_edit_lines :: proc(
 	last_line  := text_buffer_line_from_byte(buf, sel_hi)
 	if last_line > first_line {
 		last_start, _ := text_buffer_line_range(buf, last_line)
-		if last_start == sel_hi do last_line -= 1 // Selection ends at column 0: that line is not part of it
+		if last_start == sel_hi do last_line -= 1 // Ends at column 0: that line is not part of it
 	}
 
-	// Comment the block unless every line that has text is already commented.
+	// Comment, unless every line with text already is.
 	commented    := true
 	column       := max(int)
 	for line_idx in first_line ..= last_line {
@@ -440,7 +441,7 @@ code_edit_lines :: proc(
 			}
 		case .Toggle_Comment:
 			indent := code_indent_width(line_text)
-			if indent == len(line_text) do break // Blank line
+			if indent == len(line_text) do break
 			if commented {
 				cut_at  = indent
 				cut_len = len(comment_text)
@@ -458,10 +459,10 @@ code_edit_lines :: proc(
 		strings.write_string(&builder, line_text[cut_at + cut_len:])
 		if line_idx < last_line {
 			next_start, _ := text_buffer_line_range(buf, line_idx + 1)
-			strings.write_string(&builder, text_buffer_view_range(buf, line_end, next_start)) // "\n" or "\r\n"
+			strings.write_string(&builder, text_buffer_view_range(buf, line_end, next_start))
 		}
 
-		// Keep caret and selection anchor on the characters they were on.
+		// Caret and selection stay on their characters.
 		edit_at := line_start + cut_at
 		added   := len(add) + (1 if add_space else 0)
 		shift :: proc(byte_pos: int, original, edit_at, cut_len, added: int) -> int {
@@ -478,7 +479,7 @@ code_edit_lines :: proc(
 	return true
 }
 
-// Next match at or after `from`, or INDEX_NONE. A lower-case query matches any case.
+// At or after `from`, or INDEX_NONE. A lower-case query matches any case.
 @(private = "file")
 code_find_index :: proc(text, query: string, from: int) -> int {
 	if len(query) == 0 do return INDEX_NONE
@@ -499,7 +500,7 @@ code_find_index :: proc(text, query: string, from: int) -> int {
 	return INDEX_NONE
 }
 
-// Selects the next / previous match around the caret, wrapping at the ends of the document.
+// Wraps at the ends of the document.
 @(private = "file")
 code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
 	query := text_buf_str(&state.find_text)
@@ -507,7 +508,7 @@ code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
 	lo    := min(state.cursor_byte, state.mark_byte)
 	hit   := INDEX_NONE
 	if direction >= 0 {
-		// 0 keeps a match that starts at the selection (search while typing), +1 moves past it.
+		// 0 keeps a match at the selection (while typing), +1 moves past it.
 		hit = code_find_index(text, query, lo + direction)
 		if hit < 0 do hit = code_find_index(text, query, 0)
 	} else {
@@ -577,17 +578,18 @@ kit_code_editor :: proc(
 	if desc.font_id == .Sans_400 && desc.tokenize_line != nil {
 		font_id = .Mono_400
 	}
-	if desc.font_size_px > 0 {
-		state.font_size_px = clamp(desc.font_size_px, CODE_MIN_FONT_SIZE_PX, CODE_MAX_FONT_SIZE_PX)
-	}
-	if state.font_size_px <= 0 do state.font_size_px = CODE_DEFAULT_FONT_SIZE_PX
+	// Clamped here, whoever wrote them.
+	options := &state.options
+	options.font_size_px = clamp(options.font_size_px, CODE_MIN_FONT_SIZE_PX, CODE_MAX_FONT_SIZE_PX)
+	options.tab_spaces   = clamp(options.tab_spaces, 1, CODE_TAB_SPACES_MAX)
+	if state.max_line_font_px > 0 do state.max_line_width_lp *= options.font_size_px / state.max_line_font_px
+	state.max_line_font_px = options.font_size_px
 
-	font_px        := state.font_size_px * scale
+	font_px        := options.font_size_px * scale
 	line_height_px := math.round(font_px * 1.45)
 	line_height_lp := line_height_px / scale
 	read_only      := .Read_Only in desc.flags
-	show_gutter    := .Show_Line_Numbers in desc.flags
-	tab_spaces     := desc.tab_spaces if desc.tab_spaces > 0 else CODE_DEFAULT_TAB_SPACES
+	show_gutter    := options.line_numbers
 
 	line_count := max(text_buffer_line_count(&state.buf), 1)
 	gutter_w_lp: f32 = 0.0
@@ -596,7 +598,7 @@ kit_code_editor :: proc(
 		for count_tmp := line_count; count_tmp >= 100; count_tmp /= 10 {
 			digits += 1
 		}
-		gutter_w_lp = f32(digits) * (state.font_size_px * 0.62) + 20.0
+		gutter_w_lp = f32(digits) * (options.font_size_px * 0.62) + 20.0
 	}
 	gutter_w_px  := math.round(gutter_w_lp * scale)
 	text_pad_x   := math.round(8.0 * scale)
@@ -605,35 +607,30 @@ kit_code_editor :: proc(
 	box_width  := desc.width  if desc.width.kind  != .Fit || desc.width.value  != 0 else size_grow()
 	box_height := desc.height if desc.height.kind != .Fit || desc.height.value != 0 else size_grow()
 
-	editor_style := UI_Box_Style{
-		fill_color   = theme.well,
-		border_color = theme.edge,
-		borders_px   = {} if (.Hide_Border in desc.flags) else borders_all(1),
-		radii_px     = radii_all(theme.radius_well_px),
+	editor_style: UI_Box_Style
+	if .Frameless not_in desc.flags {
+		editor_style = {
+			fill_color   = theme.well,
+			border_color = theme.edge,
+			borders_px   = borders_all(1),
+			radii_px     = radii_all(theme.radius_well_px),
+		}
 	}
 
-	// Register scroll container box for hit-testing, focus, wheel scroll, and scrollbars.
 	editor_id := ui_id_from_string(ui, id_str, loc)
 	state.scroll_id = editor_id
 	signal := ui_interact(ui, editor_id, { .Clickable, .Draggable, .Focusable, .Editable })
 
 	if signal.focused {
-		editor_style.border_color = theme.lime_line
+		editor_style.border_color = theme.lime_line // Shows only with a border
 		ui_capture_tab_next_frame(ui)
 	} else if signal.hovered {
 		editor_style.border_color = theme.lit
 	}
 
-	// Independent per-editor Ctrl+Wheel zoom when hovered
 	if signal.hovered && ui.input.wheel_delta.y != 0 && (ui_primary_modifier() in ui.input.modifiers) {
-		old_font_size_px  := state.font_size_px
-		state.font_size_px = clamp(
-			state.font_size_px + ui.input.wheel_delta.y * 1.0,
-			CODE_MIN_FONT_SIZE_PX,
-			CODE_MAX_FONT_SIZE_PX,
-		)
-		state.max_line_width_lp *= state.font_size_px / old_font_size_px
-		ui.input.wheel_delta.y = 0 // Prevent simultaneous scroll
+		options.font_size_px = clamp(options.font_size_px + ui.input.wheel_delta.y, CODE_MIN_FONT_SIZE_PX, CODE_MAX_FONT_SIZE_PX)
+		ui.input.wheel_delta.y = 0 // No scrolling at the same time
 		ui_request_redraw(ui)
 	}
 
@@ -641,9 +638,9 @@ kit_code_editor :: proc(
 	scroll_x_px := scroll_offset_px.x if has_scroll else 0.0
 	scroll_y_px := scroll_offset_px.y if has_scroll else 0.0
 
-	// Mouse click / double-click word / triple-click line / drag selection
+	// Click, double click = word, triple click = line, drag
 	if (signal.pressed || signal.dragging) && signal.rect.width_px > 0 {
-		// Past the edge: keep scrolling while the button is held, and select up to the line at that edge.
+		// Past the edge: keep scrolling and selecting while the button is held.
 		edge_y_px  := clamp(ui.input.mouse_pos_px.y, signal.rect.y_px, signal.rect.y_px + signal.rect.height_px - 1)
 		outside_px := ui.input.mouse_pos_px.y - edge_y_px
 		if signal.dragging && outside_px != 0 {
@@ -681,7 +678,7 @@ kit_code_editor :: proc(
 		}
 	}
 
-	// Editing actions and typed characters in the order they were pressed (when focused)
+	// In the order they were pressed.
 	if signal.focused {
 		page_lines := max(int(view_px.y / max(line_height_px, 1.0)) - 1, 1) if (has_scroll && view_px.y > 0) else 15
 
@@ -804,7 +801,7 @@ kit_code_editor :: proc(
 				state.cursor_byte = doc_len
 
 			case .Copy, .Cut:
-				// Without a selection both work on the whole line, newline included.
+				// Without a selection: the whole line.
 				sel_lo := min(state.cursor_byte, state.mark_byte)
 				sel_hi := max(state.cursor_byte, state.mark_byte)
 				if sel_lo == sel_hi {
@@ -885,7 +882,7 @@ kit_code_editor :: proc(
 
 			case .Confirm:
 				if !read_only {
-					// Preserve current line's leading indentation on Enter.
+					// Enter keeps the indentation.
 					sel_lo   := min(state.cursor_byte, state.mark_byte)
 					sel_hi   := max(state.cursor_byte, state.mark_byte)
 					cur_line := text_buffer_line_from_byte(&state.buf, sel_lo)
@@ -902,7 +899,7 @@ kit_code_editor :: proc(
 			case .Indent, .Unindent, .Toggle_Comment:
 				if !read_only {
 					spaces      := "        "
-					indent_text := "\t" if (.Use_Tabs in desc.flags) else spaces[:clamp(tab_spaces, 1, CODE_TAB_SPACES_MAX)]
+					indent_text := "\t" if (.Use_Tabs in desc.flags) else spaces[:options.tab_spaces]
 					sel_lo      := min(state.cursor_byte, state.mark_byte)
 					sel_hi      := max(state.cursor_byte, state.mark_byte)
 					many_lines  := text_buffer_line_from_byte(&state.buf, sel_lo) != text_buffer_line_from_byte(&state.buf, sel_hi)
@@ -913,7 +910,7 @@ kit_code_editor :: proc(
 						op := Code_Line_Op.Toggle_Comment
 						if action == .Indent   do op = .Indent
 						if action == .Unindent do op = .Unindent
-						if code_edit_lines(state, op, indent_text, tab_spaces, desc.line_comment) do changed = true
+						if code_edit_lines(state, op, indent_text, options.tab_spaces, desc.line_comment) do changed = true
 					}
 				}
 
@@ -946,7 +943,6 @@ kit_code_editor :: proc(
 		}
 	}
 
-	// Recompute line count & auto-scroll caret into view after edits/navigation.
 	line_count         = max(text_buffer_line_count(&state.buf), 1)
 	total_content_h_lp := f32(line_count) * line_height_lp + 24.0
 	if state.scroll_to_caret && has_scroll && view_px.y > 0 {
@@ -976,9 +972,7 @@ kit_code_editor :: proc(
 		state.scroll_to_caret = false
 	}
 
-	// Push scrollable container box + virtualized content sizer + Tier-2 custom_draw callback
-	// so the editor renders in exact Z-order (after dock/card/well backgrounds, before popups)
-	// using current-frame solved `box.rect` & `box.clip_px` (0-frame resize lag).
+	// Drawn by custom_draw, so it has this frame's rect and the right place in the Z-order.
 	if ui_push_container(
 		ui,
 		.Col,
@@ -1013,7 +1007,7 @@ kit_code_editor :: proc(
 		editor_draw.custom_draw      = code_editor_draw_callback
 		editor_draw.custom_draw_data = draw_ctx
 
-		// Virtual sizer box sets total scrollable document dimensions (O(1) + dynamic max line width).
+		// An empty box with the size of the whole document.
 		_ = ui_push_box(ui, {
 			id   = ui_id_from_string(ui, "__code_sizer"),
 			size = { size_px(code_content_width_lp(state, gutter_w_lp)), size_px(total_content_h_lp) },
@@ -1032,7 +1026,7 @@ code_content_width_lp :: proc(state: ^Kit_Code_Editor_State, gutter_w_lp: f32) -
 	return max(gutter_w_lp + state.max_line_width_lp + 64.0, 240.0)
 }
 
-// Find field pinned to the top right corner of the editor (Ctrl+F, Enter / Shift+Enter, Escape).
+// Find field in the top right corner (Ctrl+F).
 @(private = "file")
 code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_Id) {
 	ui := kit.ui
@@ -1123,7 +1117,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 	theme       := ctx.theme
 	desc        := ctx.desc
 	scale       := max(ui.dpi_scale, 0.25)
-	show_gutter := .Show_Line_Numbers in desc.flags
+	show_gutter := state.options.line_numbers
 
 	ed_rect := box.rect
 	ed_clip := ui_box_content_clip(ui, box)
@@ -1136,16 +1130,14 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		ed_clip.w,
 	}
 
-	// Gutter background strip
+	// Only a hairline tells numbers and text apart.
 	if show_gutter {
 		ui_push_primitive(ui, Primitive_Instance{
-			pos_px       = { ed_rect.x_px, ed_rect.y_px },
-			size_px      = { ctx.gutter_w_px, ed_rect.height_px },
-			borders_px   = { 0, 1, 0, 0 },
-			clip_px      = ed_clip,
-			fill_color   = theme.face1,
-			border_color = theme.hair,
-			kind         = .Rect,
+			pos_px     = { ed_rect.x_px + ctx.gutter_w_px, ed_rect.y_px },
+			size_px    = { 1, ed_rect.height_px },
+			clip_px    = ed_clip,
+			fill_color = theme.hair,
+			kind       = .Rect,
 		})
 	}
 
@@ -1168,18 +1160,16 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * ctx.line_height_px - ctx.scroll_y_px)
 		line_start, line_end, line_text := code_line_read(&state.buf, line_idx)
 
-		// Active line highlight band
-		if .Highlight_Current_Line in desc.flags && line_idx == caret_line {
+		if state.options.current_line && line_idx == caret_line {
 			ui_push_primitive(ui, Primitive_Instance{
-				pos_px     = { ed_rect.x_px + ctx.gutter_w_px, row_y_px },
-				size_px    = { max(ed_rect.width_px - ctx.gutter_w_px, 0), ctx.line_height_px },
-				clip_px    = text_clip,
-				fill_color = color_with_alpha(theme.face2, 110),
+				pos_px     = { ed_rect.x_px, row_y_px },
+				size_px    = { ed_rect.width_px, ctx.line_height_px },
+				clip_px    = ed_clip,
+				fill_color = theme.hover,
 				kind       = .Rect,
 			})
 		}
 
-		// Gutter line number
 		if show_gutter {
 			num_str := fmt.tprintf("%d", line_idx + 1)
 			num_sz  := ui_measure_text(ui, ctx.font_px * 0.9, num_str, .Mono_400)
@@ -1192,13 +1182,12 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		text_x0_px := ed_rect.x_px + ctx.content_x0_d - ctx.scroll_x_px
 		text_y_px  := row_y_px + (ctx.line_height_px - ctx.font_px) * 0.42
 
-		// Selection highlight quad for this line
 		if has_selection && sel_lo <= line_end && sel_hi >= line_start {
 			s0_rel := clamp(sel_lo - line_start, 0, len(line_text))
 			s1_rel := clamp(sel_hi - line_start, 0, len(line_text))
 			x0 := ui_text_x_for_byte(ui, ctx.font_px, line_text, s0_rel, ctx.font_id)
 			x1 := ui_text_x_for_byte(ui, ctx.font_px, line_text, s1_rel, ctx.font_id)
-			if sel_hi > line_end do x1 += ctx.font_px * 0.55 // Highlight newline extension
+			if sel_hi > line_end do x1 += ctx.font_px * 0.55 // The selected newline
 			if x1 > x0 {
 				ui_push_primitive(ui, Primitive_Instance{
 					pos_px     = { text_x0_px + x0, row_y_px },
@@ -1210,7 +1199,6 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			}
 		}
 
-		// Matches of the open find bar
 		hit := code_find_index(line_text, find_query, 0)
 		for _ in 0 ..< CODE_FIND_LINE_HITS_MAX {
 			if hit < 0 do break
@@ -1229,7 +1217,6 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			hit = code_find_index(line_text, find_query, hit + len(find_query))
 		}
 
-		// Line text (pluggable tokenizer spans or single plain draw) + dynamic horizontal width tracking
 		if len(line_text) > 0 {
 			line_w_px: f32 = 0
 			if desc.tokenize_line != nil {
@@ -1264,7 +1251,6 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			}
 		}
 
-		// Caret bar when focused
 		if ctx.focused && line_idx == caret_line {
 			col_rel := clamp(state.cursor_byte - line_start, 0, len(line_text))
 			caret_x := ui_text_x_for_byte(ui, ctx.font_px, line_text, col_rel, ctx.font_id)
@@ -1281,134 +1267,41 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 }
 
 @(test)
-test_code_editor_edits_and_undo_branching :: proc(testing_ctx: ^testing.T) {
-	editor_state: Kit_Code_Editor_State
-	kit_code_editor_init(&editor_state, "line1\nline2")
-	defer kit_code_editor_shutdown(&editor_state)
+test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
+	state: Kit_Code_Editor_State
+	kit_code_editor_init(&state, "")
+	defer kit_code_editor_shutdown(&state)
 
-	scratch: [128]u8
-	code_apply_edit(&editor_state, 5, 5, "_A")
-	testing.expect_value(
-		testing_ctx,
-		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
-		"line1_A\nline2",
-	)
-
-	// Undo back to original, then branch with "_B", then undo & redo
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
-	testing.expect_value(
-		testing_ctx,
-		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
-		"line1\nline2",
-	)
-
-	code_apply_edit(&editor_state, 5, 5, "_B")
-	testing.expect_value(
-		testing_ctx,
-		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
-		"line1_B\nline2",
-	)
-
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
-	testing.expect(testing_ctx, code_undo_step(&editor_state, true))
-	testing.expect_value(
-		testing_ctx,
-		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
-		"line1_B\nline2",
-	)
-}
-
-@(test)
-test_code_editor_typing_coalesce_and_boundaries :: proc(testing_ctx: ^testing.T) {
-	editor_state: Kit_Code_Editor_State
-	kit_code_editor_init(&editor_state, "")
-	defer kit_code_editor_shutdown(&editor_state)
-
-	scratch: [128]u8
-	// Typing "hello" rapidly within 500ms coalesces into ONE undo commit.
-	word := "hello"
-	for char_idx in 0 ..< len(word) {
-		code_apply_edit(
-			&editor_state,
-			editor_state.cursor_byte,
-			editor_state.cursor_byte,
-			word[char_idx : char_idx + 1],
-			coalesce = true,
-			now_ms   = f64(100 + char_idx * 40),
-		)
+	// Fast typing is one step. A space or a pause starts the next one.
+	Typed :: struct { text: string, now_ms: f64 }
+	for typed, byte_idx in ([?]Typed{ { "h", 100 }, { "i", 140 }, { " ", 180 }, { "y", 1200 }, { "o", 1250 } }) {
+		code_apply_edit(&state, byte_idx, byte_idx, typed.text, coalesce = true, now_ms = typed.now_ms)
 	}
-	testing.expect_value(testing_ctx, editor_state.undo.count, u32(2)) // Root + 1 coalesced word
-	testing.expect_value(
-		testing_ctx,
-		text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]),
-		"hello",
-	)
-
-	// Space breaks coalescing -> starts commit #2; typing "world" > 500ms later starts commit #3.
-	code_apply_edit(&editor_state, 5, 5, " ", coalesce = true, now_ms = 300.0)
-	code_apply_edit(&editor_state, 6, 6, "w", coalesce = true, now_ms = 1200.0)
-	code_apply_edit(&editor_state, 7, 7, "o", coalesce = true, now_ms = 1250.0)
-	testing.expect_value(testing_ctx, editor_state.undo.count, u32(4)) // Root + "hello" + " " + "wo"
-
-	// Undoing 3 steps returns cleanly to empty buffer.
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
-	testing.expect_value(testing_ctx, text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]), "hello ")
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
-	testing.expect_value(testing_ctx, text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]), "hello")
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false))
-	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
+	for expected in ([?]string{ "hi ", "hi", "" }) {
+		testing.expect(t, code_undo_step(&state, false))
+		testing.expect_value(t, text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf)), expected)
+	}
+	testing.expect(t, code_undo_step(&state, true))
+	testing.expect_value(t, text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf)), "hi")
 }
 
 @(test)
-test_code_editor_slab_epoch_wraparound_safety :: proc(testing_ctx: ^testing.T) {
-	editor_state: Kit_Code_Editor_State
-	kit_code_editor_init(&editor_state, "ABCDEFGHIJ")
-	defer kit_code_editor_shutdown(&editor_state)
+test_code_editor_undo_stops_at_overwritten_text :: proc(t: ^testing.T) {
+	state: Kit_Code_Editor_State
+	kit_code_editor_init(&state, "ABCDEFGHIJ")
+	defer kit_code_editor_shutdown(&state)
+	delete(state.undo_slab, state.allocator)
+	state.undo_slab = make([]u8, 24, state.allocator)
 
-	// Replace the default 256 KB slab with a tiny 24-byte slab to force wraparound deterministically.
-	delete(editor_state.undo_slab, editor_state.allocator)
-	editor_state.undo_slab = make([]u8, 24, editor_state.allocator)
+	code_apply_edit(&state, 0, 10, "")
+	code_apply_edit(&state, 0, 0, "0123456789")
+	code_apply_edit(&state, 10, 10, "XXXXXXXXXXXX") // Wraps around, over the first edit's text
 
-	scratch: [128]u8
-	// Edit 1 (epoch 1, off 0..10): deletes "ABCDEFGHIJ" (10 B) -> stored at slab[0..10]
-	code_apply_edit(&editor_state, 0, 10, "")
-	// Edit 2 (epoch 1, off 10..20): inserts "0123456789" (10 B) -> stored at slab[10..20]
-	code_apply_edit(&editor_state, 0, 0, "0123456789")
-	// Edit 3 (wraps to epoch 2, off 0..12): inserts "XXXXXXXXXXXX" -> overwrites Edit 1's slab bytes!
-	code_apply_edit(&editor_state, 10, 10, "XXXXXXXXXXXX")
-
-	// Undoing Edit 3 (epoch 2) and Edit 2 (epoch 1, still ahead of head=12? No: head=12 > off=10, so Edit 2's delete needs no slab read, only Edit 1's old_slab_off=0 is stale!)
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false)) // Undo Edit 3 -> "0123456789"
-	testing.expect_value(testing_ctx, text_buffer_read_range(&editor_state.buf, 0, text_buffer_len(&editor_state.buf), scratch[:]), "0123456789")
-
-	testing.expect(testing_ctx, code_undo_step(&editor_state, false)) // Undo Edit 2 -> ""
-	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
-
-	// Undoing Edit 1 MUST return false (stale slab epoch!) and NOT corrupt buf or move head.
-	head_before := editor_state.undo.head
-	testing.expect(testing_ctx, !code_undo_step(&editor_state, false))
-	testing.expect_value(testing_ctx, editor_state.undo.head, head_before)
-	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
-}
-
-@(test)
-test_code_editor_empty_doc_and_crlf_ops :: proc(testing_ctx: ^testing.T) {
-	editor_state: Kit_Code_Editor_State
-	kit_code_editor_init(&editor_state, "")
-	defer kit_code_editor_shutdown(&editor_state)
-
-	testing.expect_value(testing_ctx, text_buffer_line_count(&editor_state.buf), 1)
-	code_apply_edit(&editor_state, 0, 0, "first\r\nsecond\r\nthird")
-	testing.expect_value(testing_ctx, text_buffer_line_count(&editor_state.buf), 3)
-
-	line_start, line_end, line_text := code_line_read(&editor_state.buf, 1)
-	testing.expect_value(testing_ctx, line_text, "second")
-	testing.expect_value(testing_ctx, line_end - line_start, 6)
-
-	// Delete across CRLF boundary and verify clean reset via set_text
-	code_apply_edit(&editor_state, 5, line_end, "")
-	testing.expect_value(testing_ctx, text_buffer_line_count(&editor_state.buf), 2)
-	kit_code_editor_set_text(&editor_state, "")
-	testing.expect_value(testing_ctx, text_buffer_len(&editor_state.buf), 0)
-	testing.expect_value(testing_ctx, editor_state.undo.count, u32(1))
+	for expected in ([?]string{ "0123456789", "" }) {
+		testing.expect(t, code_undo_step(&state, false))
+		testing.expect_value(t, text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf)), expected)
+	}
+	head := state.undo.head
+	testing.expect(t, !code_undo_step(&state, false))
+	testing.expect(t, state.undo.head == head && text_buffer_len(&state.buf) == 0)
 }

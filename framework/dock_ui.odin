@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:math"
 
 // =================================================================================================
-// Dock Workspace UI Chrome (Groups, Tabs, Splitters, Animated Drag-Drop, & Add-View Popover)
+// Dock Workspace UI: groups, tabs, splitters, drag & drop
 // =================================================================================================
 
 DOCK_DRAG_THRESHOLD_PX          :: f32(6.0)
@@ -14,41 +14,42 @@ DOCK_PREVIEW_FILL_ALPHA         :: u8(38)
 DOCK_TAB_HOVER_ALPHA            :: u8(110) // Quieter than the active tab
 DOCK_ADD_POPUP_COL_WIDTH_PX     :: f32(156.0)
 DOCK_OVERFLOW_POPUP_MAX_H_PX    :: f32(320.0)
+DOCK_SETTINGS_POPUP_WIDTH_PX    :: f32(320.0)
+DOCK_SETTINGS_HEAD_H_PX         :: f32(30.0)
 
-// Generic callback invoked by `kit_dock_group` to render any docked view's contents.
-// Returns `handled = true` if the view drew itself (`false` falls back to metadata placeholder).
+// Draws one view. `handled` = false shows a placeholder.
 Dock_View_Draw_Proc :: #type proc(user_data: rawptr, kit: UI_Kit, view_id: string, group_idx: i32) -> (handled: bool, changed: bool)
 
 Dock_Tab_Overflow :: enum u8 {
-    Scroll_And_Menu, // Default: wheel scroll + pinned tab-list dropdown when overflowing
-    Scroll_Buttons,  // Wheel scroll + pinned '<' / '>' step buttons when overflowing
-    Scroll_Only,     // Wheel scroll only (minimal chrome)
+    Scroll_And_Menu, // Default: tab list when the tabs do not fit
+    Scroll_Buttons,  // '<' and '>' buttons
+    Scroll_Only,
 }
 
 Dock_Tab_Close_Mode :: enum u8 {
-    Always,          // Default: always show '×' on every tab
-    Active_Or_Hover, // Cleaner (VS Code / Chrome style): show '×' on active or hovered tab
-    Never,           // Hide '×' buttons (fixed-layout workspaces / dashboards)
+    Always,          // Default
+    Active_Or_Hover,
+    Never,
 }
 
 Dock_Tab_Style :: enum u8 {
-    Underline, // Default: 2 px line under the active tab
-    Pill,      // Rounded key behind the active tab
-    Folder,    // Active tab is one surface with the pane, in front of a recessed strip
+    Underline, // Default: line under the active tab
+    Pill,      // Rounded key behind it
+    Folder,    // One surface with the pane
 }
 
 Dock_Splitter_Style :: enum u8 {
-    Pill_Centered, // Default: short 32x3 px rounded grip pill centered in gap (48 px + lime on drag)
-    Pill_Cursor,   // Short 36x3 px pill anchored to cursor along the splitter axis
-    Dots,          // 3-dot centered tactile grip (• • •)
-    Line_Inset,    // Subtle 2 px line trimmed back from rounded island corners
+    Pill_Centered, // Default: short pill in the middle
+    Pill_Cursor,   // Pill at the cursor
+    Dots,
+    Line_Inset,
 }
 
 Dock_UI_Flag :: enum u8 {
     Hide_Add_Button,
     Hide_Max_Button,
-    Hide_Focus_Border,    // Default off -> focused pane gets calm `t.lit` border
-    Highlight_Hover_Pane, // Default off -> opt-in subtle border lift on hovered pane
+    Hide_Focus_Border,
+    Highlight_Hover_Pane,
 }
 Dock_UI_Flags :: bit_set[Dock_UI_Flag; u8]
 
@@ -60,7 +61,7 @@ Dock_UI_Desc :: struct {
     flags:          Dock_UI_Flags,
 }
 
-// Small icon button of the tab strip (close, tab list, scroll, add view, maximize).
+// Small icon button of the tab strip.
 @(private = "file")
 dock_strip_button :: proc(
     kit:      UI_Kit,
@@ -89,7 +90,7 @@ dock_strip_button :: proc(
     return sig
 }
 
-// Row of the two dock popups.
+// Row of the dock popups.
 @(private = "file")
 dock_popup_item :: proc(kit: UI_Kit, id: UI_Id, text: string, strong := false, selected := false) -> UI_Signal {
     flags := UI_Box_Flags{ .Clickable, .Focusable, .Draw_Text, .Clip_Children }
@@ -111,7 +112,7 @@ dock_popup_item :: proc(kit: UI_Kit, id: UI_Id, text: string, strong := false, s
     return sig
 }
 
-// Renders one docked tab group (surface + 30 px tab strip + close × + '+' + maximize + scrollable body).
+// One tab group: surface, tab strip, body.
 kit_dock_group :: proc(
     kit:          UI_Kit,
     dock:         ^Dock_State,
@@ -133,7 +134,7 @@ kit_dock_group :: proc(
     is_maximized   := tree.maximized_group == group_idx
     can_close      := dock_total_tab_count(tree) > 1 && desc.tab_close_mode != .Never
 
-    // Clicking anywhere inside an unfocused pane focuses it without stealing clicks from children.
+    // A press inside focuses the pane, without taking the click from its content.
     if !is_focused && !dock.drag.active && ui_pointer_allowed(ui) {
         min_px := [2]f32{ group.rect.x_px, group.rect.y_px }
         max_px := [2]f32{ group.rect.x_px + group.rect.width_px, group.rect.y_px + group.rect.height_px }
@@ -158,14 +159,13 @@ kit_dock_group :: proc(
     group_id      := ui_id_from_int(ui, "dock_grp", int(group_idx))
 
     if ui_floating_col(ui, { id_override = group_id, floating_rect = group.rect, style = pane_style, flags = { .Clip_Children } }) {
-        // Tab strip with a bottom hairline
         strip_style := UI_Box_Style{
             borders_px   = { 0, 0, 1, 0 },
             border_color = theme.hair,
         }
         if desc.tab_style == .Folder {
             strip_style.fill_color   = color_mix(pane_style.fill_color, theme.ground, 0.6) // Recessed
-            strip_style.borders_px   = borders_all(1) // The fill lies over the edge of the pane: draw that edge again
+            strip_style.borders_px   = borders_all(1) // The fill covers the pane's edge: draw it again
             strip_style.border_color = pane_style.border_color
             strip_style.radii_px     = { pane_style.radii_px.x, pane_style.radii_px.y, 0, 0 }
         }
@@ -181,7 +181,7 @@ kit_dock_group :: proc(
             can_scroll_left  := is_overflowing && scroll_off > 1.0
             can_scroll_right := is_overflowing && (scroll_off + view_w) < (content_w - 1.0)
 
-            // Left: clipped horizontally-scrollable tab strip (takes all remaining width; never crowds actions).
+            // Left: the tabs, scrolled
             if ui_scroll_row(ui, { id = "tabs_scroll", width = size_grow(), height = size_px(DOCK_STRIP_H_PX), gap_px = 2, cross_align = .Center }) {
                 for tab_idx in 0 ..< group.tab_count {
                     view_id   := group.tabs[tab_idx]
@@ -189,13 +189,12 @@ kit_dock_group :: proc(
                     title     := info.title if info != nil else view_id
                     is_active := tab_idx == group.active_tab
 
-                    // Cache last-frame clipped hit rect for safe .Tab_Insert hit-testing (computed by ui_layout_solve).
+                    // Clipped rects of last frame, for .Tab_Insert.
                     tab_row_id := ui_id_from_int(ui, view_id, (int(group_idx) << 16) | tab_idx)
                     tab_row_rect, has_tab_row := ui_last_rect(ui, tab_row_id)
                     tab_hit_rect, has_tab_hit := ui_last_hit_rect(ui, tab_row_id)
                     dock.active_tab_rects[group_idx][tab_idx] = tab_hit_rect if has_tab_hit else {}
 
-                    // Auto-scroll active tab into view when requested (e.g., '+' add or tab-list jump).
                     if is_active && dock.pending_reveal_group == group_idx && has_clip && has_scroll {
                         if has_tab_row && tab_row_rect.width_px > 0 {
                             pad_reveal := 4.0 * scale
@@ -207,7 +206,7 @@ kit_dock_group :: proc(
                             }
                             dock.pending_reveal_group = DOCK_NODE_NIL
                         } else {
-                            // Newly added tab has no cached rect yet; wait 1 layout frame so we scroll accurately.
+                            // A new tab has no rect yet: next frame.
                             ui_request_redraw(ui)
                         }
                     }
@@ -218,18 +217,16 @@ kit_dock_group :: proc(
 
                     if dock.drag.slot_group == group_idx && dock.drag.slot_index == tab_idx do dock_tab_slot(kit, dock)
 
-                    // Outer tab frame holds sibling label + close button so click rects never overlap.
+                    // Label and close button side by side, so their clicks never overlap.
                     if ui_row(ui, {
-                        id_override = tab_row_id,
-                        height      = size_px(DOCK_STRIP_H_PX),
-                        pad_px      = { 2, 0 },
-                        gap_px      = 0,
-                        cross_align = .Center,
+                        id_override      = tab_row_id,
+                        height           = size_px(DOCK_STRIP_H_PX),
+                        pad_px           = { 2, 0 },
+                        gap_px           = 0,
+                        cross_align      = .Center,
+                        custom_draw      = dock_tab_paint_draw,
+                        custom_draw_data = dock_tab_paint_make(theme, desc.tab_style, pane_style.fill_color, is_active, is_focused, tab_row_hovered && !dock.drag.active),
                     }) {
-                        tab_draw := &ui.box_draws[ui.parent_stack[ui.parent_depth - 1]]
-                        tab_draw.custom_draw      = dock_tab_paint_draw
-                        tab_draw.custom_draw_data = dock_tab_paint_make(theme, desc.tab_style, pane_style.fill_color, is_active, is_focused, tab_row_hovered && !dock.drag.active)
-
                         tab_flags := UI_Box_Flags{ .Clickable, .Draggable, .Draw_Text }
                         tab_id    := ui_id_from_string(ui, "__tab_lbl")
                         tab_sig   := ui_interact(ui, tab_id, tab_flags)
@@ -270,7 +267,7 @@ kit_dock_group :: proc(
                             size   = { size_fit(), size_px(28) },
                             pad_px = { 6, 0 },
                             style  = UI_Box_Style{
-                                font_id       = .Sans_400, // One weight for all: a tab must not change width when picked
+                                font_id       = .Sans_400, // Same weight for all: picking a tab must not change its width
                                 font_size_px  = theme.text_px[.Body],
                                 text_centered = true,
                                 text_color    = tab_text_color,
@@ -287,6 +284,20 @@ kit_dock_group :: proc(
                                 text  = fmt.tprintf("%d", info.badge_count),
                             })
                         }
+                        if info != nil && info.has_settings {
+                            gear_id := ui_id_from_string(ui, "__tab_gear")
+                            if is_active {
+                                if dock_strip_button(kit, gear_id, .Settings, { 18, 18 }, dock.settings_popup_group == group_idx, icon_px = 12.0).clicked {
+                                    dock.add_popup_group      = DOCK_NODE_NIL
+                                    dock.overflow_popup_group = DOCK_NODE_NIL
+                                    dock.settings_popup_group = group_idx
+                                    changed                   = true
+                                }
+                            } else {
+                                // Always takes its room: picking a tab must not move the others.
+                                _ = ui_push_box(ui, { id = gear_id, size = { size_px(18), size_px(18) } })
+                            }
+                        }
                         if info != nil && info.modified && !(can_close && tab_row_hovered) {
                             if ui_row(ui, { id = "__tab_dot", width = size_px(18), height = size_px(18), pad_px = { 6, 0 }, cross_align = .Center }) {
                                 _ = ui_push_box(ui, {
@@ -302,7 +313,7 @@ kit_dock_group :: proc(
                                     close_tab_idx = tab_idx
                                 }
                             } else {
-                                // Reserve the slot while hidden (Active_Or_Hover) so tabs never jitter.
+                                // Takes its room while hidden, or the tabs jump.
                                 _ = ui_push_box(ui, { id = close_id, size = { size_px(18), size_px(18) } })
                             }
                         }
@@ -311,7 +322,7 @@ kit_dock_group :: proc(
                 if dock.drag.slot_group == group_idx && dock.drag.slot_index >= group.tab_count do dock_tab_slot(kit, dock)
             }
 
-            // Subtle 1 px edge ticks when hidden tabs lie off the left or right of `tabs_scroll`.
+            // Ticks where tabs are hidden to the left or right.
             if has_clip && (can_scroll_left || can_scroll_right) {
                 tick_y := tabs_clip_rect.y_px + 6.0 * scale
                 tick_h := max(tabs_clip_rect.height_px - 12.0 * scale, 4.0)
@@ -333,7 +344,7 @@ kit_dock_group :: proc(
                 }
             }
 
-            // Right: conditional overflow control (tab-list menu or step buttons).
+            // Right: tab list or step buttons, when the tabs do not fit
             if is_overflowing {
                 switch desc.tab_overflow {
                 case .Scroll_And_Menu:
@@ -361,7 +372,7 @@ kit_dock_group :: proc(
                 }
             }
 
-            // Right: always-pinned actions ('+' and Maximize stay reachable regardless of tab overflow).
+            // Right: '+' and maximize, always in reach
             if .Hide_Add_Button not_in desc.flags {
                 add_open := dock.add_popup_group == group_idx
                 add_sig  := dock_strip_button(kit, ui_id_from_int(ui, "dock_add", int(group_idx)), .Plus, { 22, 20 }, add_open, icon_px = 13.5)
@@ -380,9 +391,13 @@ kit_dock_group :: proc(
             }
         }
 
-        // Scrollable pane body (dispatches to app's `on_draw_view`, falling back to metadata header).
-        // The id carries the view: each tab keeps its own scroll position and widget state.
-        if kit_scroll_col(kit, { id = fmt.tprintf("body_%s", active_view_id), width = size_grow(), height = size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
+        // The id carries the view, so each tab keeps its scroll position and widget state.
+        body_desc := UI_Box_Desc{ id = fmt.tprintf("body_%s", active_view_id), width = size_grow(), height = size_grow() }
+        if active_info == nil || !active_info.edge_to_edge {
+            body_desc.pad_px = { 12, 10 }
+            body_desc.gap_px = 8
+        }
+        if kit_scroll_col(kit, body_desc) {
             handled := false
             if on_draw_view != nil && len(active_view_id) > 0 {
                 view_changed: bool
@@ -408,7 +423,7 @@ kit_dock_group :: proc(
         }
     }
 
-    // Apply structural tree mutations after UI emission so iteration stays clean.
+    // Changes to the tree wait until the group is drawn.
     if close_tab_idx >= 0 {
         if dock_close_tab(tree, group_idx, close_tab_idx) {
             changed = true
@@ -424,14 +439,13 @@ kit_dock_group :: proc(
     return changed
 }
 
-// What lies behind the text of a tab. The tab box itself is as high as the strip, so all of it can be clicked,
-// and drawing after the layout keeps the line on its tab while panes are resized or the strip scrolls.
+// Drawn after layout, so the line stays on its tab while panes are resized or tabs scroll.
 @(private = "file")
 Dock_Tab_Paint :: struct {
     frame:         UI_Box_Style,
-    frame_inset_y: f32, // Logical px
+    frame_inset_y: f32,
     line_color:    Color_Rgba8_Packed, // 0 = no line
-    line_inset_x:  f32, // Logical px
+    line_inset_x:  f32,
     line_on_top:   bool,
 }
 
@@ -453,7 +467,7 @@ dock_tab_paint_make :: proc(theme: ^UI_Theme, tab_style: Dock_Tab_Style, pane_co
         paint.frame.radii_px = radii_all(theme.radius_key_px)
         if is_focused do paint.frame.border_color = theme.lime_line
     case .Folder:
-        // Covers the hairline of the strip: the tab and the pane below are one surface
+        // Covers the hairline: tab and pane are one surface
         paint.frame_inset_y      = 0
         paint.frame.fill_color   = pane_color
         paint.frame.borders_px   = { 1, 1, 0, 1 }
@@ -489,7 +503,7 @@ dock_tab_paint_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
     }
 }
 
-// The dragged tab, already in the place it would land in.
+// The dragged tab, already where it would land.
 @(private = "file")
 dock_tab_slot :: proc(kit: UI_Kit, dock: ^Dock_State) {
     theme := kit.theme
@@ -513,7 +527,7 @@ dock_tab_slot :: proc(kit: UI_Kit, dock: ^Dock_State) {
     })
 }
 
-// One cell of the drop guide: a small window with the part filled that the tab would take.
+// A small window with the part filled that the tab would take.
 @(private = "file")
 dock_guide_cell :: proc(ui: ^UI_State, theme: ^UI_Theme, rect: UI_Rect, zone: Dock_Drop_Zone, active: bool, scale: f32) {
     glyph_color := theme.on_lime if active else theme.dim
@@ -555,8 +569,7 @@ dock_guide_cell :: proc(ui: ^UI_State, theme: ^UI_Theme, rect: UI_Rect, zone: Do
     })
 }
 
-// Solves the headless Dock_Tree into `bounds`, handles 0-lag splitter dragging, renders all visible
-// groups, handles animated tab drag-and-drop, and renders the "+" Add-View popover.
+// The whole workspace in `bounds`, with splitters, tab dragging and popups.
 kit_dock_workspace :: proc(
     kit:          UI_Kit,
     dock:         ^Dock_State,
@@ -565,6 +578,7 @@ kit_dock_workspace :: proc(
     on_draw_view: Dock_View_Draw_Proc = nil,
     user_data:    rawptr              = nil,
     desc:         Dock_UI_Desc        = {},
+    on_draw_settings: Dock_View_Draw_Proc = nil, // Behind a tab's gear (Dock_View_Info.has_settings)
 ) -> (changed: bool) {
     theme := kit.theme
     ui    := kit.ui
@@ -573,7 +587,7 @@ kit_dock_workspace :: proc(
 
     dock_solve_rects(tree, bounds, gap_phys_px)
 
-    // Tab keys of the focused pane: Ctrl+Tab / Ctrl+Shift+Tab cycle, Ctrl+W closes.
+    // Ctrl+Tab and Ctrl+Shift+Tab cycle, Ctrl+W closes.
     if ui_keyboard_allowed(ui) && !dock.drag.active && dock_valid_node(tree.focused_group) {
         group := &tree.nodes[tree.focused_group]
         step  := 0
@@ -592,7 +606,7 @@ kit_dock_workspace :: proc(
         }
     }
 
-    // 1. Splitter interaction BEFORE rendering groups so dragged panes track cursor with 0-frame lag.
+    // 1. Splitters first, so the panes follow the cursor in this frame
     splitter_sigs: [DOCK_SPLITTER_MAX]UI_Signal
     splitter_moved := false
     min_pane_px    := DOCK_MIN_PANE_PX * scale
@@ -631,7 +645,7 @@ kit_dock_workspace :: proc(
         dock_solve_rects(tree, bounds, gap_phys_px)
     }
 
-    // 2. Render every live visible dock group.
+    // 2. Groups
     for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
         if tree.nodes[node_idx].kind == .Group {
             if kit_dock_group(kit, dock, node_idx, on_draw_view, user_data, desc) {
@@ -640,7 +654,7 @@ kit_dock_workspace :: proc(
         }
     }
 
-    // 3. Emit floating splitter hitboxes (with a generous 8 logical px grab strip) + styled grip handle.
+    // 3. Splitter grips, wider to grab than to see
     hit_min_px := max(gap_phys_px, 8.0 * scale)
     for split_idx in 0 ..< tree.splitter_count {
         sp    := tree.splitters[split_idx]
@@ -671,7 +685,7 @@ kit_dock_workspace :: proc(
 
         if !dock.drag.active && (sig.hovered || sig.dragging) {
             grip_color := theme.lime_line if sig.dragging else theme.lit
-            is_vert    := sp.axis == .Row // Row split separates left/right panes with a vertical bar
+            is_vert    := sp.axis == .Row
 
             switch desc.splitter_style {
             case .Pill_Centered, .Pill_Cursor:
@@ -770,7 +784,7 @@ kit_dock_workspace :: proc(
         }
     }
 
-    // 4. Active tab drag-and-drop: animated preview + outer edge pills + ghost + release commit.
+    // 4. Tab dragging
     if dock.drag.active {
         src_valid := dock_valid_node(dock.drag.src_group) &&
             tree.nodes[dock.drag.src_group].kind == .Group &&
@@ -786,7 +800,7 @@ kit_dock_workspace :: proc(
                 gap_phys_px, scale,
             )
 
-            // Alt+Tab in the middle of a drag also releases the button: that is a cancel, not a drop.
+            // Alt+Tab releases the button too: a cancel, not a drop.
             if input_consume_key_press(ui.events, .Escape) || ui.input.focus_lost {
                 dock.drag = {}
                 changed   = true
@@ -800,7 +814,6 @@ kit_dock_workspace :: proc(
                 dock.drag = {}
                 changed   = true
             } else {
-                // Smoothly animate area drop preview rect & opacity (idle-safe via ui_anim_*).
                 is_area_zone := target.zone != .None && target.zone != .Tab_Insert
                 if is_area_zone {
                     if !dock.drag.preview_inited {
@@ -818,7 +831,7 @@ kit_dock_workspace :: proc(
                 }
                 dock.drag.last_zone = target.zone
 
-                // A. Translucent animated area preview rect
+                // A. Preview
                 if dock.drag.preview_alpha > 0.02 && dock.drag.preview_rect.width_px > 0 && dock.drag.preview_rect.height_px > 0 {
                     alpha_norm := clamp(dock.drag.preview_alpha, 0.0, 1.0)
                     _ = ui_push_box(ui, {
@@ -834,7 +847,7 @@ kit_dock_workspace :: proc(
                     })
                 }
 
-                // B. The strip that would take the tab opens a slot for it (drawn by kit_dock_group next frame)
+                // B. The strip under the mouse opens a slot (drawn next frame by kit_dock_group)
                 info          := dock_find_view(dock, dock.drag.view_id)
                 ghost_title   := info.title if info != nil else dock.drag.view_id
                 ghost_font_px := theme.text_px[.Body]
@@ -851,7 +864,7 @@ kit_dock_workspace :: proc(
                     ui_request_redraw(ui)
                 }
 
-                // C. Drop guide: a cross in the pane under the mouse, and a cell at each workspace edge close to it
+                // C. Drop guide
                 over_guide := false
                 hovered    := dock_find_group_at(tree, ui.input.mouse_pos_px, gap_phys_px * 0.75)
                 if hovered != DOCK_NODE_NIL && (hovered != dock.drag.src_group || src_tab_count > 1) {
@@ -873,8 +886,7 @@ kit_dock_workspace :: proc(
                     }
                 }
 
-                // D. Floating raised tab ghost pill tracking the cursor
-                // Hidden where it would cover what the user aims at.
+                // D. The tab at the cursor, hidden where it covers the target
                 ghost_w_px    := text_sz_px.x + 24.0 * scale
                 ghost_h_px    := 28.0 * scale
                 ghost_rect    := UI_Rect{
@@ -907,7 +919,7 @@ kit_dock_workspace :: proc(
         }
     }
 
-    // 5. Raised "+" Add-View catalogue popover (3-column compact grid, clamped to viewport).
+    // 5. Add-view popup
     if dock.add_popup_group != DOCK_NODE_NIL {
         grp_valid := dock_valid_node(dock.add_popup_group) && tree.nodes[dock.add_popup_group].kind == .Group
         if !grp_valid || dock.drag.active {
@@ -958,14 +970,14 @@ kit_dock_workspace :: proc(
                 }
             }
 
-            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect) {
+            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect, ui_layer(ui) + 1) {
                 dock.add_popup_group = DOCK_NODE_NIL
                 changed              = true
             }
         }
     }
 
-    // 6. Raised overflow tab-list popover (jump directly to any hidden tab & auto-reveal).
+    // 6. Tab list popup
     if dock.overflow_popup_group != DOCK_NODE_NIL {
         overflow_group := dock.overflow_popup_group
         grp_valid      := dock_valid_node(overflow_group) && tree.nodes[overflow_group].kind == .Group && tree.nodes[overflow_group].tab_count > 0
@@ -1012,8 +1024,59 @@ kit_dock_workspace :: proc(
                 }
             }
 
-            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect) {
+            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect, ui_layer(ui) + 1) {
                 dock.overflow_popup_group = DOCK_NODE_NIL
+                changed                   = true
+            }
+        }
+    }
+
+    // 7. Settings popup: the app draws the content, the popup takes its height
+    if dock.settings_popup_group != DOCK_NODE_NIL {
+        settings_group := dock.settings_popup_group
+        info:     ^Dock_View_Info
+        tab_rect: UI_Rect
+        if dock_valid_node(settings_group) && tree.nodes[settings_group].kind == .Group && tree.nodes[settings_group].tab_count > 0 {
+            active_tab := tree.nodes[settings_group].active_tab
+            info        = dock_find_view(dock, tree.nodes[settings_group].tabs[active_tab])
+            tab_rect    = dock.active_tab_rects[settings_group][active_tab]
+        }
+        if info == nil || !info.has_settings || on_draw_settings == nil || dock.drag.active {
+            dock.settings_popup_group = DOCK_NODE_NIL
+        } else {
+            body_id := ui_id_from_string(ui, fmt.tprintf("dock_settings_%s", info.id))
+            _, body_px, _, is_measured := ui_scroll_info(ui, body_id)
+
+            margin_px := 8.0 * scale
+            pop_w_px  := min(DOCK_SETTINGS_POPUP_WIDTH_PX * scale, ui.viewport_size_px.x - margin_px * 2)
+            pop_h_px  := min(math.ceil(DOCK_SETTINGS_HEAD_H_PX * scale) + math.ceil(body_px.y), ui.viewport_size_px.y - margin_px * 2)
+            pop_x     := clamp(tab_rect.x_px, margin_px, max(ui.viewport_size_px.x - pop_w_px - margin_px, margin_px))
+            pop_y     := clamp(tab_rect.y_px + tab_rect.height_px + 2.0 * scale, margin_px, max(ui.viewport_size_px.y - pop_h_px - margin_px, margin_px))
+            if !is_measured {
+                pop_y = ui.viewport_size_px.y // Out of sight for the frame that measures it
+                ui_request_redraw(ui)
+            }
+            pop_rect := UI_Rect{ pop_x, pop_y, pop_w_px, pop_h_px }
+
+            closes := false
+            if ui_overlay(ui, { id = "dock_settings_popup", floating_rect = pop_rect, style = style_popover(theme), flags = { .Clip_Children } }, modal = true) {
+                head_style := UI_Box_Style{ border_color = theme.menu_edge, borders_px = { 0, 0, 1, 0 } }
+                if ui_row(ui, { id = "head", width = size_grow(), height = size_px(DOCK_SETTINGS_HEAD_H_PX), pad_px = { 10, 0 }, cross_align = .Center, style = head_style }) {
+                    kit_heading(kit, info.title, theme.text_px[.Control])
+                    kit_spacer(kit)
+                    closes = kit_icon_button(kit, "close", .Close, { variant = .Ghost, size = .Sm }).clicked
+                }
+                if kit_scroll_col(kit, { id_override = body_id, width = size_grow(), height = size_grow() }) {
+                    _, settings_changed := on_draw_settings(user_data, kit, info.id, settings_group)
+                    if settings_changed do changed = true
+                }
+            }
+
+            // Last: a dropdown or field in there takes Escape first.
+            if input_consume_key_press(ui.events, .Escape)                                              do closes = true
+            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect, ui_layer(ui) + 1) do closes = true
+            if closes {
+                dock.settings_popup_group = DOCK_NODE_NIL
                 changed                   = true
             }
         }

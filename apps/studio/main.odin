@@ -25,6 +25,8 @@
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
       ui.odin                    Theme-agnostic immediate-mode core: flat box tree, RAD flags,
                                  2-pass non-recursive Flexbox, scroll/rect caches, anims, text edit.
+      canvas.odin                Pan and zoom over a world of any size (f64), for every canvas view.
+      devtools.odin              Panel docked at the right edge: timing, box tree, picker, box details.
       ui_names.odin              Opt-in label + source line per box, tree walk, and text dump (tools).
       widgets.odin               Swappable 1-arg UI_Kit core controls: buttons, switches, inputs,
                                  draggable scrollbar overlay.
@@ -37,6 +39,7 @@
 
     apps/studio/                 Engineering studio stress-test app (`package main`)
       main.odin                  Bootstrap, Alloc_Counter (0/frame), shortcuts, event loop.
+      bench.odin                 `--bench canvas`: whole frames with the load of a timeline and a node graph.
       studio.odin                Domain demo structs, theme sync, view dispatch, perf HUD.
       dock_test.odin             On-demand `@(test)` 200-random-moves fuzzer (`odin test apps/studio`).
       assets/                    Studio-specific `views.json` and `workspaces.json`.
@@ -56,7 +59,8 @@
   - Rendering & Idle:
       * Render in gamma space to a non-sRGB R8G8B8A8_UNORM target (matches browser blends/text).
       * Redraw only on input, active animation (`ui_anim_*`), or new data (~0% idle CPU).
-      * Call `rhi_trim()` (`IDXGIDevice3::Trim`) when minimized.
+      * GPU memory grows with what is drawn, and `rhi_release_unused_memory()` gives it back after
+        30 s without a frame or when minimized.
   - Design System Rules:
       * Docking is the base; workspaces are layout templates over it, not separate modes.
       * One workspace selection marked in lime (never a stripe); red-orange + hatch = past limit;
@@ -75,7 +79,7 @@
     Ctrl + F         Find in the text editor; Ctrl + G / Shift: next / previous match
     Ctrl + /         Comment or uncomment lines in the text editor
     Tab / Shift+Tab  Next / previous control; arrows change a slider, list or table selection
-    F3               Toggle telemetry HUD
+    F3               Toggle DevTools (timing, box tree, box picker)
     F11              Toggle borderless fullscreen
     Esc              Cancel drag / popup / text edit (never quits)
 
@@ -111,7 +115,7 @@
   - [x] Layer 4 (RHI, Shaders & Bench): `RHI_State` (`rhi.odin` + `using impl: _RHI_State` in
         `rhi_d3d11.odin`, zero RHI globals), explicit `prims: []Primitive_Instance` submission,
         3-slot D3D11 GPU timestamp ring (live `gpu ms` in HUD/title), offscreen RGBA8 PNG capture
-        (`--shot <out.png> [dark|light]`), and `--bench [count]` GPU/CPU percentile harness.
+        (`--shot <out.png> [dark|light]`), and `--bench [count | canvas]` GPU/CPU percentile harness.
 
   [DEFERRED / ON-DEMAND PLATFORM & LAYOUT POLISH]
   - [x] Decoupled `UI_Platform_IO` (zero `^OS_State` in `UI_State`), chronological FIFO
@@ -161,6 +165,8 @@
         * Mid-UI Custom GPU Pass (`RHI_Pipeline` batch-flush callback for direct swapchain shaders).
 
   [P2 — HEAVY CANVAS VIEWS (M4)]
+  - [x] Shared base: middle/right buttons and wheel per box, `canvas.odin` (cursor-anchored zoom, pan, fit
+        in f64), first used by `demo_image`; 131k primitives for the studio; `--bench canvas` scenes.
   - [ ] Timeline View: 1M spans across 64 lanes, built-once min/max per-column pyramid,
         cursor-anchored zoom, pan, ruler ticks, overview strip (< 8 ms p99, 0 frame allocs).
   - [ ] Node Editor: 500 nodes, 1,500 typed capsule wires (hue + shape, hollow = unconnected),
@@ -233,7 +239,7 @@ import "core:time"
 import fw "../../framework"
 
 // =================================================================================================
-// Types & App State
+// App State
 // =================================================================================================
 
 Alloc_Counter :: struct {
@@ -243,7 +249,7 @@ Alloc_Counter :: struct {
 	in_frame:          bool,
 }
 
-// Start value. The tab style can be changed in the title bar while the app runs.
+// Can be changed in the title bar.
 STUDIO_DOCK_DESC :: fw.Dock_UI_Desc {
 	tab_style      = .Underline,
 	tab_close_mode = .Active_Or_Hover,
@@ -252,6 +258,10 @@ STUDIO_DOCK_DESC :: fw.Dock_UI_Desc {
 @(rodata)
 STUDIO_TAB_STYLE_NAMES := [?]string{"Underline", "Pill", "Folder"}
 #assert(len(STUDIO_TAB_STYLE_NAMES) == len(fw.Dock_Tab_Style))
+
+// More than twice the peak in `--bench canvas` (48k in the node graph). One bar per column in 64 lanes (164k)
+// misses the 8 ms budget anyway.
+STUDIO_PRIM_COUNT_MAX :: u32(131_072)
 
 App_State :: struct {
 	host:           fw.App,
@@ -264,7 +274,7 @@ App_State :: struct {
 	notes_editor:   fw.Kit_Code_Editor_State,
 	sorted_ids:     []Stream_Id,
 	sorted_rev:     u64,
-	tree_expanded:      [5]bool, // [0] = Project root, [1..4] = each TSN_Shaper_Kind group
+	tree_expanded:      [5]bool, // Project root and one per TSN_Shaper_Kind
 	tree_rows:          []fw.Kit_Tree_Row,
 	tree_row_count:     int,
 	tree_rev:           u64,
@@ -273,14 +283,14 @@ App_State :: struct {
 	tree_shaper_badges: [TSN_Shaper_Kind]fw.Text_Buf(16),
 	theme_kind:     fw.Theme_Kind,
 	flat_style:     bool,
-	dock_desc:      fw.Dock_UI_Desc, // Look of tabs and splitters
-	title_workspace: int, // Workspace named in the window title (-1 = not set yet)
+	dock_desc:      fw.Dock_UI_Desc,
+	title_workspace: int, // -1 = not set yet
 }
 
 alloc_counter: Alloc_Counter
 
 // =================================================================================================
-// Allocation Counter (Verifies 0 Steady-State Heap Allocations Per Frame)
+// Allocation Counter (0 per frame once warmed up)
 // =================================================================================================
 
 counting_allocation_proc :: proc(
@@ -317,7 +327,7 @@ counting_allocation_proc :: proc(
 }
 
 // =================================================================================================
-// CLI Modes (`--shot <out.png> [dark|light]`, `--bench [count]`) & Entry Point
+// Command Line & Entry Point
 // =================================================================================================
 
 studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
@@ -337,19 +347,25 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 
 	if !fw.app_init(
 		&app.host,
-		{width_px = f32(SHOT_W), height_px = f32(SHOT_H), title = "Shot", theme_kind = theme_kind},
+		{
+			width_px      = f32(SHOT_W),
+			height_px     = f32(SHOT_H),
+			title         = "Shot",
+			theme_kind    = theme_kind,
+			prim_capacity = STUDIO_PRIM_COUNT_MAX,
+		},
 	) {
 		fmt.eprintln("shot: app_init failed")
 		return
 	}
 	defer fw.app_shutdown(&app.host)
 
-	fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+	studio_dock_init(&app.dock)
 	defer fw.dock_shutdown(&app.dock)
 
 	fw.ui_names_enable(&app.host.ui, true)
 
-	// Run 2 settled frames so rect_cache and layout converge before capturing PNG.
+	// 2 frames: rects and layout settle.
 	for _ in 0 ..< 2 {
 		free_all(context.temp_allocator)
 		fw.text_begin_frame(&app.host.text)
@@ -372,7 +388,6 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
 	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
 
-	// The box tree of the same frame, next to the picture
 	tree := strings.builder_make(context.temp_allocator)
 	fw.ui_write_tree(&app.host.ui, &tree)
 	tree_path := fmt.tprintf("%s.txt", out_path)
@@ -473,24 +488,18 @@ studio_run_bench :: proc(instance_count: int) {
 	slice.sort(cpu_samples[:])
 	slice.sort(gpu_samples[:gpu_count])
 
-	pct :: proc(sorted: []f64, p: f64) -> f64 {
-		if len(sorted) == 0 do return 0
-		idx := clamp(int(f64(len(sorted) - 1) * p), 0, len(sorted) - 1)
-		return sorted[idx]
-	}
-
 	fmt.printfln(
 		"bench inst=%d res=%dx%d frames=%d | cpu p50=%.3fms p95=%.3fms p99=%.3fms | gpu p50=%.3fms p95=%.3fms p99=%.3fms (%d samples) | frame_allocs=%d",
 		count,
 		BENCH_W,
 		BENCH_H,
 		TIMED_FRAMES,
-		pct(cpu_samples[:], 0.50),
-		pct(cpu_samples[:], 0.95),
-		pct(cpu_samples[:], 0.99),
-		pct(gpu_samples[:gpu_count], 0.50),
-		pct(gpu_samples[:gpu_count], 0.95),
-		pct(gpu_samples[:gpu_count], 0.99),
+		bench_percentile(cpu_samples[:], 0.50),
+		bench_percentile(cpu_samples[:], 0.95),
+		bench_percentile(cpu_samples[:], 0.99),
+		bench_percentile(gpu_samples[:gpu_count], 0.50),
+		bench_percentile(gpu_samples[:gpu_count], 0.95),
+		bench_percentile(gpu_samples[:gpu_count], 0.99),
 		gpu_count,
 		total_allocs,
 	)
@@ -503,7 +512,7 @@ main :: proc() {
 		data      = &alloc_counter,
 	}
 
-	// Optional headless CLI modes: `--shot <out.png> [dark|light]` (plus the box tree in <out.png>.txt) or `--bench [count]`
+	// `--shot <out.png> [dark|light]` (also writes the box tree to <out.png>.txt), `--bench [count | canvas]`
 	if len(os.args) >= 2 {
 		if os.args[1] == "--shot" {
 			out_path := os.args[2] if len(os.args) >= 3 else "build/shot.png"
@@ -514,6 +523,10 @@ main :: proc() {
 			studio_run_shot(out_path, theme_kind)
 			return
 		} else if os.args[1] == "--bench" {
+			if len(os.args) >= 3 && os.args[2] == "canvas" {
+				studio_run_bench_canvas()
+				return
+			}
 			count := 100_000
 			if len(os.args) >= 3 {
 				if parsed, ok := strconv.parse_int(os.args[2]); ok && parsed > 0 {
@@ -546,8 +559,10 @@ main :: proc() {
 			height_px        = 720,
 			title            = "Engineering Tools",
 			theme_kind       = app.theme_kind,
+			devtools         = .Always,
 			debug_hud_key    = .F3, // F11 is fullscreen here
 			custom_title_bar = true,
+			prim_capacity    = STUDIO_PRIM_COUNT_MAX,
 		},
 	) {
 		defer fw.app_shutdown(&app.host)
@@ -555,12 +570,7 @@ main :: proc() {
 		worker_init(&app.worker, &app.host)
 		defer worker_shutdown(&app.worker)
 
-		fw.dock_init(
-			&app.dock,
-			STUDIO_VIEWS_JSON,
-			STUDIO_WORKSPACES_JSON,
-			STUDIO_WORKSPACE_ORDER[:],
-		)
+		studio_dock_init(&app.dock)
 		defer fw.dock_shutdown(&app.dock)
 
 		studio_layout_load(&app.dock)
@@ -650,7 +660,7 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	}
 }
 
-// The title names what is open, for the taskbar and Alt+Tab. Performance numbers live in the F3 HUD.
+// For the taskbar and Alt+Tab.
 studio_update_title :: proc(app: ^App_State) {
 	if app.title_workspace == app.dock.active_workspace do return
 	app.title_workspace = app.dock.active_workspace
@@ -659,7 +669,7 @@ studio_update_title :: proc(app: ^App_State) {
 }
 
 // =================================================================================================
-// Saved Layout (%LOCALAPPDATA%\haze-studio\layout.json, read at start and written at exit)
+// Saved Layout (%LOCALAPPDATA%\haze-studio\layout.json)
 // =================================================================================================
 
 STUDIO_LAYOUT_DIR  :: "haze-studio"
@@ -686,9 +696,9 @@ studio_layout_load :: proc(dock: ^fw.Dock_State) {
 studio_layout_save :: proc(dock: ^fw.Dock_State) {
 	dir, path, has_path := studio_layout_path()
 	if !has_path do return
-	_ = os.make_directory_all(dir) // Fails when it already exists; a real problem shows in the write
+	_ = os.make_directory_all(dir) // A real problem shows in the write
 
-	// Written beside the old file and moved over it: a crash or full disk cannot leave half a layout.
+	// Written beside the old file, then moved over it: a crash cannot leave half a layout.
 	temp_path := fmt.tprintf("%s.new", path)
 	if err := os.write_entire_file(temp_path, fw.dock_layout_to_json(dock)); err != nil {
 		fmt.eprintfln("layout: cannot write %s: %v", temp_path, err)

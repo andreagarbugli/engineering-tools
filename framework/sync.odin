@@ -15,53 +15,52 @@ CACHE_LINE_BYTES :: 128 when ODIN_OS == .Darwin && ODIN_ARCH == .arm64 else 64
 
 @(private = "file")
 SPSC_Consumer_Line :: struct #align(CACHE_LINE_BYTES) {
-    head:        u32, // Written by consumer (Release), read by producer (Acquire)
-    cached_tail: u32, // Consumer-private shadow of prod.tail (fills free padding)
+    head:        u32, // Release by the consumer, Acquire by the producer
+    cached_tail: u32, // Consumer's own copy of prod.tail
 }
 
 @(private = "file")
 SPSC_Producer_Line :: struct #align(CACHE_LINE_BYTES) {
-    tail:        u32, // Written by producer (Release), read by consumer (Acquire)
-    cached_head: u32, // Producer-private shadow of cons.head (fills free padding)
+    tail:        u32, // Release by the producer, Acquire by the consumer
+    cached_head: u32, // Producer's own copy of cons.head
 }
 
 #assert(size_of(SPSC_Consumer_Line) == CACHE_LINE_BYTES)
 #assert(size_of(SPSC_Producer_Line) == CACHE_LINE_BYTES)
 
-// Cache-line-isolated lock-free SPSC ring (N must be a power of 2; uses all N slots).
+// Lock-free single producer, single consumer ring. N is a power of 2, all slots are used.
 SPSC_Ring :: struct($T: typeid, $N: int) where (N > 0) && ((N & (N - 1)) == 0) {
-    cons:  SPSC_Consumer_Line, // Line 0: consumer-owned
-    prod:  SPSC_Producer_Line, // Line 1: producer-owned
-    items: [N]T,               // Line 2+: payload slots (never shares a line with prod.tail)
+    cons:  SPSC_Consumer_Line, // One cache line per side
+    prod:  SPSC_Producer_Line,
+    items: [N]T,
 }
 
-// Producer thread only: returns false if full.
+// Producer thread only. False = full.
 spsc_push :: proc(r: ^SPSC_Ring($T, $N), item: T) -> bool {
     tail := sync.atomic_load_explicit(&r.prod.tail, .Relaxed)
     if (tail - r.prod.cached_head) >= u32(N) {
-        // Refresh shadow from consumer's cache line only when ring appears full.
+        // Reads the other side's cache line only when the ring looks full.
         r.prod.cached_head = sync.atomic_load_explicit(&r.cons.head, .Acquire)
         if (tail - r.prod.cached_head) >= u32(N) do return false
     }
 
     r.items[tail & u32(N - 1)] = item
-    // Release ensures item bytes are visible before tail advances.
+    // Release: the item is visible before the new tail.
     sync.atomic_store_explicit(&r.prod.tail, tail + 1, .Release)
     return true
 }
 
-// Consumer thread only: returns false if empty.
+// Consumer thread only. False = empty.
 @(require_results)
 spsc_pop :: proc(r: ^SPSC_Ring($T, $N)) -> (item: T, ok: bool) {
     head := sync.atomic_load_explicit(&r.cons.head, .Relaxed)
     if head == r.cons.cached_tail {
-        // Refresh shadow from producer's cache line only when ring appears empty.
         r.cons.cached_tail = sync.atomic_load_explicit(&r.prod.tail, .Acquire)
         if head == r.cons.cached_tail do return {}, false
     }
 
     item = r.items[head & u32(N - 1)]
-    // Release ensures consumer finished reading slot before producer can reuse it.
+    // Release: done with the slot before the producer reuses it.
     sync.atomic_store_explicit(&r.cons.head, head + 1, .Release)
     return item, true
 }
@@ -75,7 +74,7 @@ test_spsc_ring_full_and_wrap :: proc(t: ^testing.T) {
     #assert(offset_of(ring.prod) == CACHE_LINE_BYTES)
     #assert(offset_of(ring.items) == 2 * CACHE_LINE_BYTES)
 
-    // Fill all 4 slots (0 wasted), verify 5th fails, pop & wrap across multiple cycles.
+    // All slots fill, one more fails, over several wraps.
     for cycle in u32(0) ..< 5 {
         for i in u32(0) ..< 4 {
             testing.expect(t, spsc_push(&ring, cycle * 10 + i))

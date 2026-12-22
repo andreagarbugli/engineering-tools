@@ -5,16 +5,19 @@ import "core:image"
 import "core:image/png"
 import "core:math"
 import "core:mem"
+import w32 "core:sys/windows"
+import "core:time"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
 
 // =================================================================================================
-// D3D11 Backend Implementation (nbio-style `_RHI_State` embedded in `RHI_State`)
+// D3D11 Backend
 // =================================================================================================
 
 PRIM_VS_BYTECODE    :: #load("../build/prim_vs.cso")
 PRIM_PS_BYTECODE    :: #load("../build/prim_ps.cso")
 RHI_GPU_TIMER_SLOTS :: 3
+RHI_RELEASE_WAIT_MS :: 20
 
 Frame_Constants :: struct {
     viewport_size_px: [2]f32,
@@ -35,7 +38,7 @@ RHI_D3D11_Timer_Slot :: struct {
 RHI_D3D11_Texture_Slot :: struct {
     texture:    ^d3d11.ITexture2D,
     srv:        ^d3d11.IShaderResourceView,
-    rtv:        ^d3d11.IRenderTargetView, // Non-nil only when desc.render_target == true
+    rtv:        ^d3d11.IRenderTargetView, // Only for desc.render_target
     width_px:   u32,
     height_px:  u32,
     generation: u16,
@@ -44,9 +47,10 @@ RHI_D3D11_Texture_Slot :: struct {
 }
 
 _RHI_State :: struct {
-    native_window:           OS_Native_Window, // Kept to build everything again after a lost device
+    native_window:           OS_Native_Window, // For rhi_recreate
     dxgi_factory:            ^dxgi.IFactory2,
     dxgi_adapter:            ^dxgi.IAdapter,
+    driver_version:          dxgi.LARGE_INTEGER, // 0 until rhi_info asks
     device:                  ^d3d11.IDevice,
     device_context:          ^d3d11.IDeviceContext,
     dxgi_swapchain:          ^dxgi.ISwapChain1,
@@ -56,32 +60,33 @@ _RHI_State :: struct {
     prim_pixel_shader:       ^d3d11.IPixelShader,
     primitives_buffer:       ^d3d11.IBuffer,
     primitives_shader_view:  ^d3d11.IShaderResourceView,
+    primitives_room:         u32, // What fits now, up to primitives_capacity
     frame_cbuffer:           ^d3d11.IBuffer,
     rasterizer_state:        ^d3d11.IRasterizerState,
     blend_state:             ^d3d11.IBlendState,
 
     glyph_atlas_texture:     ^d3d11.ITexture2D,
     glyph_atlas_shader_view: ^d3d11.IShaderResourceView,
+    glyph_atlas_size_px:     u16,
     glyph_sampler:           ^d3d11.ISamplerState,
 
-    // Ring of 3 GPU timestamp query sets (non-blocking readback in interactive mode; exact wait in --bench)
+    // 3 GPU timestamps in flight
     timer_slots:             [RHI_GPU_TIMER_SLOTS]RHI_D3D11_Timer_Slot,
     timer_write_idx:         u32,
     timer_last_submitted:    u32,
 
-    // Lazily created offscreen RGBA8 target for --shot and --bench (0 VRAM in interactive mode)
+    // Offscreen target of --shot and --bench
     offscreen_tex:           ^d3d11.ITexture2D,
     offscreen_rtv:           ^d3d11.IRenderTargetView,
     offscreen_w_px:          i32,
     offscreen_h_px:          i32,
 
-    // Copy of the target that glass reads (RHI_TEXTURE_SLOT_SCENE), created by the first frame with glass
+    // Made by the first frame with glass
     scene_tex:               ^d3d11.ITexture2D,
     scene_srv:               ^d3d11.IShaderResourceView,
     scene_w_px:              i32,
     scene_h_px:              i32,
 
-    // textures
     textures:                [RHI_TEXTURE_CAPACITY]RHI_D3D11_Texture_Slot,
     linear_sampler:          ^d3d11.ISamplerState,
 }
@@ -90,8 +95,7 @@ _RHI_State :: struct {
 // Targets & GPU Timestamp Helpers
 // =================================================================================================
 
-// A lost device is not a bug in this program (driver update, GPU reset, laptop switching GPU), so it is
-// recorded and handled by rhi_recreate. Any other failure still trips the caller's assert.
+// A lost device (driver update, GPU switch) is not a bug: rhi_recreate handles it. Other failures assert.
 @(private = "file", require_results)
 rhi_check :: proc(rhi: ^RHI_State, hr: dxgi.HRESULT) -> bool {
     if hr >= 0 do return true
@@ -154,21 +158,26 @@ rhi_ensure_offscreen :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
     rhi.offscreen_h_px = height_px
 }
 
-// Brings `region_px` of the scene copy up to date with what has been drawn to `rtv` so far.
+@(private = "file")
+rhi_release_scene_copy :: proc(rhi: ^RHI_State) {
+    if rhi.scene_srv != nil do rhi.scene_srv->Release()
+    if rhi.scene_tex != nil do rhi.scene_tex->Release()
+    rhi.scene_srv, rhi.scene_tex   = nil, nil
+    rhi.scene_w_px, rhi.scene_h_px = 0, 0
+}
+
+// Copies `region_px` of `rtv` into the scene copy.
 @(private = "file")
 rhi_copy_scene :: proc(rhi: ^RHI_State, rtv: ^d3d11.IRenderTargetView, region_px: [4]f32, width_px, height_px: i32) {
     if rhi.scene_tex == nil || rhi.scene_w_px != width_px || rhi.scene_h_px != height_px {
-        if rhi.scene_srv != nil do rhi.scene_srv->Release()
-        if rhi.scene_tex != nil do rhi.scene_tex->Release()
-        rhi.scene_srv = nil
-        rhi.scene_tex = nil
+        rhi_release_scene_copy(rhi)
 
         tex_desc := d3d11.TEXTURE2D_DESC{
             Width      = u32(width_px),
             Height     = u32(height_px),
             MipLevels  = 1,
             ArraySize  = 1,
-            Format     = .R8G8B8A8_UNORM, // CopySubresourceRegion does not convert: same as every target
+            Format     = .R8G8B8A8_UNORM, // CopySubresourceRegion does not convert
             SampleDesc = { Count = 1 },
             Usage      = .DEFAULT,
             BindFlags  = { .SHADER_RESOURCE },
@@ -232,7 +241,7 @@ rhi_poll_timers :: proc(rhi: ^RHI_State) {
     }
 }
 
-// Blocking read of the most recently submitted frame's GPU timestamp (used by --bench).
+// Waits for the last frame's GPU time (--bench).
 @(require_results)
 rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
     assert(rhi != nil && rhi.device_context != nil)
@@ -259,7 +268,12 @@ rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
 // =================================================================================================
 
 @(require_results)
-rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_capacity: u32) -> (ok: bool) {
+rhi_init :: proc(
+    rhi:                 ^RHI_State,
+    native_window:       OS_Native_Window,
+    primitives_capacity: u32,
+    no_driver_threads:   bool = false,
+) -> (ok: bool) {
     assert(rhi != nil)
     assert(native_window.hwnd != nil)
     assert(primitives_capacity > 0)
@@ -269,6 +283,7 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
         clear_color         = { 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 },
         text_gamma          = 0.78,
         primitives_capacity = primitives_capacity,
+        no_driver_threads   = no_driver_threads,
     }
     defer if !ok do rhi_shutdown(rhi)
 
@@ -278,10 +293,11 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     } else {
         device_flags += { .SINGLETHREADED }
     }
+    // The driver's own threads cost 17 MB on an Iris Xe and make no frame faster, but they compile the shaders:
+    // without them the very first start took 1.4 to 3.9 s instead of 0.6 s.
+    if no_driver_threads do device_flags += { .PREVENT_INTERNAL_THREADING_OPTIMIZATIONS }
 
-    // The debug layer is an optional Windows feature: without it the first call fails and the plain
-    // hardware device is next. WARP (Microsoft's CPU renderer) is the last resort, for virtual
-    // machines and remote sessions without a D3D11 GPU: slow, but the app opens.
+    // The debug layer may not be installed: then the plain device. WARP (CPU) is the last resort.
     Device_Attempt :: struct { driver: d3d11.DRIVER_TYPE, flags: d3d11.CREATE_DEVICE_FLAGS }
     attempts := [?]Device_Attempt{
         { .HARDWARE, device_flags },
@@ -299,7 +315,8 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
             &rhi.device, nil, &rhi.device_context,
         )
         if hr >= 0 {
-            if attempt.driver == .WARP do fmt.eprintln("D3D11: no usable GPU, drawing with the CPU (WARP)")
+            rhi.is_software = attempt.driver == .WARP
+            if rhi.is_software do fmt.eprintln("D3D11: no usable GPU, drawing with the CPU (WARP)")
             break
         }
     }
@@ -313,7 +330,7 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     assert(hr >= 0)
     defer dxgi_device->Release()
 
-    // The default queue of 3 frames shows input up to 3 refreshes late; 1 keeps drags under the cursor.
+    // The default of 3 queued frames shows input up to 3 refreshes late.
     dxgi_device->SetMaximumFrameLatency(1)
 
     hr = dxgi_device->GetAdapter(&rhi.dxgi_adapter)
@@ -322,7 +339,7 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     assert(hr >= 0)
 
     swapchain_desc := dxgi.SWAP_CHAIN_DESC1{
-        Format      = .R8G8B8A8_UNORM, // Non-sRGB gamma space so blends match browser goldens.
+        Format      = .R8G8B8A8_UNORM, // Not sRGB: blends match the browser goldens
         SampleDesc  = { Count = 1 },
         BufferUsage = { .RENDER_TARGET_OUTPUT },
         BufferCount = 2,
@@ -350,27 +367,7 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     )
     assert(hr >= 0)
 
-    primitives_buffer_desc := d3d11.BUFFER_DESC{
-        ByteWidth           = primitives_capacity * size_of(Primitive_Instance),
-        Usage               = .DYNAMIC,
-        BindFlags           = { .SHADER_RESOURCE },
-        CPUAccessFlags      = { .WRITE },
-        MiscFlags           = { .BUFFER_STRUCTURED },
-        StructureByteStride = size_of(Primitive_Instance),
-    }
-    hr = rhi.device->CreateBuffer(&primitives_buffer_desc, nil, &rhi.primitives_buffer)
-    assert(hr >= 0)
-
-    primitives_shader_view_desc := d3d11.SHADER_RESOURCE_VIEW_DESC{
-        Format        = .UNKNOWN, // Required by D3D11 for structured buffers
-        ViewDimension = .BUFFER,
-        Buffer = {
-            FirstElement = 0,
-            NumElements  = primitives_capacity,
-        },
-    }
-    hr = rhi.device->CreateShaderResourceView(rhi.primitives_buffer, &primitives_shader_view_desc, &rhi.primitives_shader_view)
-    assert(hr >= 0)
+    if !rhi_prims_set_room(rhi, rhi_prims_room(0, primitives_capacity)) do return false
 
     cbuffer_desc := d3d11.BUFFER_DESC{
         ByteWidth      = size_of(Frame_Constants),
@@ -403,21 +400,7 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     hr = rhi.device->CreateBlendState(&blend_desc, &rhi.blend_state)
     assert(hr >= 0)
 
-    atlas_desc := d3d11.TEXTURE2D_DESC{
-        Width      = GLYPH_ATLAS_SIZE_PX,
-        Height     = GLYPH_ATLAS_SIZE_PX,
-        MipLevels  = 1,
-        ArraySize  = 1,
-        Format     = .R8_UNORM,
-        SampleDesc = { Count = 1 },
-        Usage      = .DEFAULT,
-        BindFlags  = { .SHADER_RESOURCE },
-    }
-    hr = rhi.device->CreateTexture2D(&atlas_desc, nil, &rhi.glyph_atlas_texture)
-    assert(hr >= 0)
-
-    hr = rhi.device->CreateShaderResourceView(rhi.glyph_atlas_texture, nil, &rhi.glyph_atlas_shader_view)
-    assert(hr >= 0)
+    if rhi_glyph_atlas_reserve(rhi, GLYPH_ATLAS_SIZE_START_PX) == 0 do return false
 
     sampler_desc := d3d11.SAMPLER_DESC{
         Filter         = .MIN_MAG_MIP_POINT,
@@ -455,20 +438,21 @@ rhi_init :: proc(rhi: ^RHI_State, native_window: OS_Native_Window, primitives_ca
     return true
 }
 
-// Builds device, swapchain and buffers again after `device_lost`. Every texture is gone: old handles
-// stay invalid (slot generations are kept), and whoever owned them uploads again.
+// After `device_lost`. Old texture handles stay invalid; whoever owned them uploads again.
 @(require_results)
 rhi_recreate :: proc(rhi: ^RHI_State) -> bool {
     assert(rhi != nil && rhi.native_window.hwnd != nil)
-    window   := rhi.native_window
-    capacity := rhi.primitives_capacity
+    window            := rhi.native_window
+    capacity          := rhi.primitives_capacity
+    no_driver_threads := rhi.no_driver_threads
     generations: [RHI_TEXTURE_CAPACITY]u16
     for &slot, slot_idx in rhi.textures do generations[slot_idx] = slot.generation
 
     rhi_shutdown(rhi)
-    ok := rhi_init(rhi, window, capacity)
+    ok := rhi_init(rhi, window, capacity, no_driver_threads)
     rhi.native_window       = window
     rhi.primitives_capacity = capacity
+    rhi.no_driver_threads   = no_driver_threads
     rhi.device_lost         = !ok
     for &slot, slot_idx in rhi.textures do slot.generation = generations[slot_idx]
     return ok
@@ -477,8 +461,7 @@ rhi_recreate :: proc(rhi: ^RHI_State) -> bool {
 rhi_shutdown :: proc(rhi: ^RHI_State) {
     assert(rhi != nil)
     if rhi.device_context != nil {
-        // D3D11 destroys lazily. A swapchain still alive in that queue would refuse a second one on the
-        // same window (rhi_recreate).
+        // D3D11 destroys lazily, and a swapchain still in that queue blocks a second one on this window.
         rhi.device_context->ClearState()
         rhi.device_context->Flush()
     }
@@ -492,8 +475,7 @@ rhi_shutdown :: proc(rhi: ^RHI_State) {
         if tex_slot.srv != nil     do tex_slot.srv->Release()
         if tex_slot.texture != nil do tex_slot.texture->Release()
     }
-    if rhi.scene_srv != nil               do rhi.scene_srv->Release()
-    if rhi.scene_tex != nil               do rhi.scene_tex->Release()
+    rhi_release_scene_copy(rhi)
     if rhi.offscreen_rtv != nil           do rhi.offscreen_rtv->Release()
     if rhi.offscreen_tex != nil           do rhi.offscreen_tex->Release()
     if rhi.linear_sampler != nil          do rhi.linear_sampler->Release()
@@ -535,13 +517,107 @@ rhi_resize :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
     rhi_swapchain_create_rtv(rhi)
 }
 
-rhi_trim :: proc(rhi: ^RHI_State) {
-    if rhi == nil || rhi.device == nil do return
+// Blocks for about 30 ms, so only for an app that goes to sleep. The next frame makes what it needs again.
+rhi_release_unused_memory :: proc(rhi: ^RHI_State) {
+    assert(rhi != nil)
+    if rhi.device == nil || rhi.device_lost do return
+
+    // What is bound stays alive.
+    rhi.device_context->ClearState()
+
+    // Also if still in use: it is as large as the window, and quick to make.
+    rhi_release_scene_copy(rhi)
+    room := rhi_prims_room(rhi.frame_instance_count, rhi.primitives_capacity)
+    if room < rhi.primitives_room do _ = rhi_prims_set_room(rhi, room) // Failed: the old one still works
+
+    // Destroyed at the next Flush, on a thread of the driver. A wait too short only frees less.
+    rhi.device_context->Flush()
+    time.sleep(RHI_RELEASE_WAIT_MS * time.Millisecond)
+
+    // Without Trim the driver keeps the memory for its next buffers.
     dxgi_dev3: ^dxgi.IDevice3
     if rhi.device->QueryInterface(dxgi.IDevice3_UUID, (^rawptr)(&dxgi_dev3)) >= 0 && dxgi_dev3 != nil {
         defer dxgi_dev3->Release()
         dxgi_dev3->Trim()
     }
+}
+
+// Strings live until the end of the frame.
+@(require_results)
+rhi_info :: proc(rhi: ^RHI_State) -> (info: RHI_Info) {
+    assert(rhi != nil)
+    if rhi.device == nil do return {}
+
+    level := u32(rhi.device->GetFeatureLevel()) // 0xb100 is 11.1
+    info.backend     = fmt.tprintf("Direct3D 11, level %d.%d", level >> 12, (level >> 8) & 0xF)
+    info.prims_room  = rhi.primitives_room
+    info.prims_bytes = u64(rhi.primitives_room) * size_of(Primitive_Instance)
+    info.atlas_bytes = u64(rhi.glyph_atlas_size_px) * u64(rhi.glyph_atlas_size_px)
+    info.glass_bytes = u64(rhi.scene_w_px) * u64(rhi.scene_h_px) * 4
+    for &slot in rhi.textures {
+        if slot.in_use do info.images_bytes += u64(slot.width_px) * u64(slot.height_px) * 4
+    }
+    swapchain_desc: dxgi.SWAP_CHAIN_DESC1
+    if rhi.dxgi_swapchain->GetDesc1(&swapchain_desc) >= 0 {
+        info.window_bytes = u64(swapchain_desc.Width) * u64(swapchain_desc.Height) * u64(swapchain_desc.BufferCount) * 4
+    }
+
+    adapter_desc: dxgi.ADAPTER_DESC
+    if rhi.dxgi_adapter->GetDesc(&adapter_desc) >= 0 {
+        info.adapter = w32.utf16_to_utf8(adapter_desc.Description[:], context.temp_allocator) or_else ""
+    }
+    // Once: it takes 2 to 3 ms.
+    if rhi.driver_version == 0 do rhi.dxgi_adapter->CheckInterfaceSupport(dxgi.IDevice_UUID, &rhi.driver_version)
+    if rhi.driver_version != 0 {
+        parts      := transmute([4]u16)rhi.driver_version
+        info.driver = fmt.tprintf("%d.%d.%d.%d", parts[3], parts[2], parts[1], parts[0])
+    }
+    adapter3: ^dxgi.IAdapter3
+    if rhi.dxgi_adapter->QueryInterface(dxgi.IAdapter3_UUID, (^rawptr)(&adapter3)) >= 0 && adapter3 != nil {
+        defer adapter3->Release()
+        // A GPU inside the CPU reports its share as local too.
+        for group in dxgi.MEMORY_SEGMENT_GROUP {
+            memory: dxgi.QUERY_VIDEO_MEMORY_INFO
+            if adapter3->QueryVideoMemoryInfo(0, group, &memory) >= 0 do info.gpu_used_bytes += memory.CurrentUsage
+        }
+    }
+    return info
+}
+
+// Returns the size there is. The pixels keep their place in the top left corner.
+@(require_results)
+rhi_glyph_atlas_reserve :: proc(rhi: ^RHI_State, size_px: u16) -> (actual_px: u16) {
+    assert(rhi != nil && rhi.device != nil)
+    assert(size_px > 0 && size_px <= GLYPH_ATLAS_SIZE_MAX_PX)
+    if size_px <= rhi.glyph_atlas_size_px do return rhi.glyph_atlas_size_px
+
+    atlas_desc := d3d11.TEXTURE2D_DESC{
+        Width      = u32(size_px),
+        Height     = u32(size_px),
+        MipLevels  = 1,
+        ArraySize  = 1,
+        Format     = .R8_UNORM,
+        SampleDesc = { Count = 1 },
+        Usage      = .DEFAULT,
+        BindFlags  = { .SHADER_RESOURCE },
+    }
+    texture: ^d3d11.ITexture2D
+    if !rhi_check(rhi, rhi.device->CreateTexture2D(&atlas_desc, nil, &texture)) do return rhi.glyph_atlas_size_px
+    view: ^d3d11.IShaderResourceView
+    if !rhi_check(rhi, rhi.device->CreateShaderResourceView(texture, nil, &view)) {
+        texture->Release()
+        return rhi.glyph_atlas_size_px
+    }
+
+    if rhi.glyph_atlas_texture != nil {
+        rhi.device_context->CopySubresourceRegion(texture, 0, 0, 0, 0, rhi.glyph_atlas_texture, 0, nil)
+        rhi.glyph_atlas_shader_view->Release()
+        rhi.glyph_atlas_texture->Release()
+    }
+    rhi.glyph_atlas_texture     = texture
+    rhi.glyph_atlas_shader_view = view
+    rhi.glyph_atlas_size_px     = size_px
+    return size_px
 }
 
 rhi_glyph_atlas_upload_rect :: proc(
@@ -555,8 +631,8 @@ rhi_glyph_atlas_upload_rect :: proc(
 ) {
     assert(rhi != nil && rhi.device_context != nil && rhi.glyph_atlas_texture != nil)
     assert(width_px > 0 && height_px > 0)
-    assert(u32(x_px) + u32(width_px) <= GLYPH_ATLAS_SIZE_PX)
-    assert(u32(y_px) + u32(height_px) <= GLYPH_ATLAS_SIZE_PX)
+    assert(u32(x_px) + u32(width_px) <= u32(rhi.glyph_atlas_size_px))
+    assert(u32(y_px) + u32(height_px) <= u32(rhi.glyph_atlas_size_px))
 
     box := d3d11.BOX{
         left   = u32(x_px),
@@ -569,11 +645,45 @@ rhi_glyph_atlas_upload_rect :: proc(
     rhi.device_context->UpdateSubresource(rhi.glyph_atlas_texture, 0, &box, pixels, row_pitch_bytes, 0)
 }
 
+// Rewritten every frame, so there is nothing to copy.
+@(private = "file", require_results)
+rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
+    assert(room > 0 && room <= rhi.primitives_capacity)
+    buffer_desc := d3d11.BUFFER_DESC{
+        ByteWidth           = room * size_of(Primitive_Instance),
+        Usage               = .DYNAMIC,
+        BindFlags           = { .SHADER_RESOURCE },
+        CPUAccessFlags      = { .WRITE },
+        MiscFlags           = { .BUFFER_STRUCTURED },
+        StructureByteStride = size_of(Primitive_Instance),
+    }
+    buffer: ^d3d11.IBuffer
+    if !rhi_check(rhi, rhi.device->CreateBuffer(&buffer_desc, nil, &buffer)) do return false
+
+    view_desc := d3d11.SHADER_RESOURCE_VIEW_DESC{
+        Format        = .UNKNOWN, // Required for structured buffers
+        ViewDimension = .BUFFER,
+        Buffer        = { FirstElement = 0, NumElements = room },
+    }
+    view: ^d3d11.IShaderResourceView
+    if !rhi_check(rhi, rhi.device->CreateShaderResourceView(buffer, &view_desc, &view)) {
+        buffer->Release()
+        return false
+    }
+
+    if rhi.primitives_shader_view != nil do rhi.primitives_shader_view->Release()
+    if rhi.primitives_buffer != nil      do rhi.primitives_buffer->Release()
+    rhi.primitives_buffer      = buffer
+    rhi.primitives_shader_view = view
+    rhi.primitives_room        = room
+    return true
+}
+
 @(private = "file")
 rhi_render_to_rtv :: proc(
     rhi:          ^RHI_State,
     rtv:          ^d3d11.IRenderTargetView,
-    prims:        []Primitive_Instance,
+    prims_wanted: []Primitive_Instance,
     width_px:     i32,
     height_px:    i32,
     record_timer: bool = true,
@@ -595,7 +705,7 @@ rhi_render_to_rtv :: proc(
         }
     }
 
-    // Unbind t2 SRV before OMSetRenderTargets so an offscreen RTT sampled last frame has zero D3D11 hazard.
+    // A texture drawn to must not be bound for reading.
     null_srv: ^d3d11.IShaderResourceView = nil
     rhi.device_context->PSSetShaderResources(2, 1, &null_srv)
 
@@ -634,8 +744,12 @@ rhi_render_to_rtv :: proc(
         rhi.frame_instance_count = 0
         rhi.frame_scene_copies   = 0
     }
+    prims := prims_wanted
+    if u32(len(prims)) > rhi.primitives_room {
+        // No memory: draw what fits.
+        if !rhi_prims_set_room(rhi, rhi_prims_room(u32(len(prims)), rhi.primitives_capacity)) do prims = prims[:rhi.primitives_room]
+    }
     if len(prims) > 0 {
-        assert(u32(len(prims)) <= rhi.primitives_capacity)
         {
             hr := rhi.device_context->Map(rhi.primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
             if !rhi_check(rhi, hr) {
@@ -663,10 +777,8 @@ rhi_render_to_rtv :: proc(
         rhi.device_context->RSSetScissorRects(1, &scissor)
         rhi.device_context->OMSetBlendState(rhi.blend_state, nil, 0xFFFFFFFF)
 
-        // Contiguous texture-run batching: 1 draw call when no images or single atlas;
-        // splits cleanly only when PRIM_KIND_IMAGE switches to a different non-nil tex_slot.
-        // NOTE(garbu): In D3D11, SV_InstanceID always starts at 0 regardless of StartInstanceLocation,
-        // so non-zero batch offsets are passed via Frame_Constants.instance_offset.
+        // One draw per run of primitives with the same texture.
+        // NOTE(garbu): SV_InstanceID always starts at 0 in D3D11, so the offset goes through Frame_Constants.
         rhi_flush_batch :: proc(
             rhi:         ^RHI_State,
             width_px:    i32,
@@ -712,7 +824,7 @@ rhi_render_to_rtv :: proc(
             }
             if want_slot == 0 || (want_slot == bound_slot && !copy_needed) do continue
 
-            // A copy needs everything before it on the target, even if no texture was bound so far.
+            // The copy needs everything drawn before it.
             if (bound_slot != 0 || copy_needed) && prim_idx > batch_start {
                 rhi_flush_batch(rhi, width_px, height_px, batch_start, prim_idx - batch_start)
                 draw_calls += 1
@@ -756,14 +868,12 @@ rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px,
     rhi_render_to_rtv(rhi, rhi.swapchain_rtv, prims, width_px, height_px)
 }
 
-// Renders into a lazily-allocated offscreen RGBA8 target (reused across --bench frames, 0 per-frame allocs).
 rhi_submit_offscreen :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
     rhi_ensure_offscreen(rhi, width_px, height_px)
     rhi_render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
 }
 
-// Pattern A offscreen Render-to-Texture: renders primitives into an RHI_Texture_Handle (`render_target = true`)
-// so it can be embedded directly inside any UI pane via `kit_image` with zero main-pass shader changes.
+// Renders into a texture made with `render_target`, to show with kit_image.
 rhi_submit_to_texture :: proc(
     rhi:        ^RHI_State,
     handle:     RHI_Texture_Handle,
@@ -784,7 +894,7 @@ rhi_submit_to_texture :: proc(
     rhi.device_context->OMSetRenderTargets(0, nil, nil)
 }
 
-// Renders `prims` offscreen at exact `(width_px, height_px)` and writes an RGBA8 PNG to `out_path`.
+// Renders offscreen and writes a PNG.
 @(require_results)
 rhi_capture_png :: proc(
     rhi:       ^RHI_State,
@@ -861,7 +971,6 @@ rhi_texture_create :: proc(rhi: ^RHI_State, desc: RHI_Texture_Desc) -> (handle: 
     assert(rhi != nil && rhi.device != nil)
     if desc.width_px == 0 || desc.height_px == 0 do return RHI_TEXTURE_NIL, false
 
-    // Find first free slot starting at 1 (slot 0 is reserved nil sentinel).
     free_slot := u16(0)
     for slot_idx in 1 ..< RHI_TEXTURE_CAPACITY {
         if !rhi.textures[slot_idx].in_use {
@@ -880,7 +989,7 @@ rhi_texture_create :: proc(rhi: ^RHI_State, desc: RHI_Texture_Desc) -> (handle: 
         Height     = desc.height_px,
         MipLevels  = 1,
         ArraySize  = 1,
-        Format     = .R8G8B8A8_UNORM, // Gamma-space RGBA8 matching swapchain
+        Format     = .R8G8B8A8_UNORM,
         SampleDesc = { Count = 1 },
         Usage      = .DEFAULT,
         BindFlags  = bind_flags,
@@ -919,7 +1028,7 @@ rhi_texture_create :: proc(rhi: ^RHI_State, desc: RHI_Texture_Desc) -> (handle: 
 
     entry := &rhi.textures[free_slot]
     next_gen := entry.generation + 1
-    if next_gen == 0 do next_gen = 1 // Never wrap to 0 so handle != RHI_TEXTURE_NIL
+    if next_gen == 0 do next_gen = 1 // Or slot 0 could make RHI_TEXTURE_NIL
     entry^ = RHI_D3D11_Texture_Slot{
         texture    = tex,
         srv        = srv,
@@ -950,7 +1059,7 @@ rhi_texture_destroy :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) {
     if entry.srv != nil     do entry.srv->Release()
     if entry.texture != nil do entry.texture->Release()
     saved_gen := entry.generation
-    entry^ = RHI_D3D11_Texture_Slot{ generation = saved_gen } // Keep generation so stale handles never match!
+    entry^ = RHI_D3D11_Texture_Slot{ generation = saved_gen } // Keeps old handles invalid
 }
 
 @(require_results)
@@ -971,7 +1080,7 @@ rhi_texture_info :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (width_
     return entry.width_px, entry.height_px, entry.filter, true
 }
 
-// Flags an Image primitive needs to show this texture as it was meant (filter, premultiplied colour).
+// The flags an Image needs to show this texture right.
 @(require_results)
 rhi_texture_prim_flags :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (flags: Primitive_Flags) {
     slot_idx, ok := rhi_texture_slot(rhi, handle)

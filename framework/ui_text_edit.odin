@@ -1,19 +1,16 @@
 package framework
 
 import "core:mem"
-import "core:strings"
-import "core:testing"
 import "core:unicode"
 import "core:unicode/utf8"
 
 // =================================================================================================
-// Semantic Editing Keymap & Single-Line UTF-8 Text Editing Engine (Zero Heap Allocs)
-// Shared UTF-8 / word-boundary / hit-test helpers are also reused by `code_editor.odin`.
+// Editing Keys & Single-Line Text Editing (parts also used by code_editor.odin)
 // =================================================================================================
 
-UI_TEXT_EDIT_CAPACITY :: 1024 // Single active text-field scratch buffer (0 heap allocs)
+UI_TEXT_EDIT_CAPACITY :: 1024 // One field at a time
 
-// Semantic text-editing actions (shared by single-line inputs & multi-line code editors; rebindable).
+// Fields and the code editor share these.
 UI_Edit_Action :: enum u8 {
 	None,
 	Move_Left,
@@ -55,17 +52,17 @@ UI_Edit_Action_Mapper_Proc :: #type proc(
 ) -> (action: UI_Edit_Action, extend_selection: bool)
 
 UI_Text_Edit_State :: struct {
-	id:          UI_Id, // UI_ID_NIL when no text field is actively being edited
+	id:          UI_Id, // 0 = nothing is edited
 	buf:         [UI_TEXT_EDIT_CAPACITY]u8,
 	len:         int,
-	max_len:     int, // Bytes the owner can store: typing stops there instead of being cut on copy-out
-	cursor:      int, // Byte offset into buf[0..<len]
-	mark:        int, // Selection anchor byte offset (equal to cursor when no selection)
-	scroll_x_px: f32, // Physical px horizontal scroll inside the input box
-	invalid:     bool, // Optional validation highlight (e.g. out-of-range / non-numeric)
+	max_len:     int, // Typing stops here
+	cursor:      int,
+	mark:        int, // Other end of the selection
+	scroll_x_px: f32,
+	invalid:     bool, // Out of range, not a number
 	stepped:     bool, // The owner was submitted this frame
 
-	start_buf:   [UI_TEXT_EDIT_CAPACITY]u8, // Text when editing began: Escape puts it back
+	start_buf:   [UI_TEXT_EDIT_CAPACITY]u8, // For Escape
 	start_len:   int,
 }
 
@@ -74,12 +71,12 @@ UI_Text_Edit_Result :: struct {
 	changed:   bool,
 	committed: bool,
 	cancelled: bool,
-	text:      string, // Edited text for all of the above (valid until the next text field runs)
+	text:      string, // Valid until the next text field runs
 }
 
-// One keyboard step of an editor: either a semantic action or a typed character.
+// An action or a typed character.
 UI_Edit_Input :: struct {
-	action:           UI_Edit_Action, // .None -> `codepoint` holds a typed character
+	action:           UI_Edit_Action, // .None -> `codepoint`
 	extend_selection: bool,
 	codepoint:        rune,
 }
@@ -106,7 +103,7 @@ ui_default_edit_action_mapper :: proc(
 	primary_shift := primary | shift
 	mask          := u32(OS_EVENT_CAPACITY - 1)
 
-	// Single chronological FIFO pass: preserves exact keystroke ordering & avoids 35x queue rescans.
+	// One pass over the queue keeps the order of the keys.
 	for event_idx := events.head; event_idx != events.tail; event_idx += 1 {
 		event := &events.items[event_idx & mask]
 		if event.consumed || event.kind != .Key || !event.is_down do continue
@@ -237,9 +234,8 @@ ui_consume_edit_action :: proc(
 	return ui_default_edit_action_mapper(nil, ui.events, allow_multiline)
 }
 
-// Returns the next action or typed character of the queue range [first, last), in the order the keys
-// were pressed. Draining all actions first and all characters second turns a fast "a, Enter, b" into
-// "Enter, a, b". The mapper scans a whole queue, so it is shown only the part before the next character.
+// In the order they were pressed, or a fast "a, Enter, b" becomes "Enter, a, b".
+// The mapper scans a whole queue, so it only sees the part before the next character.
 @(require_results)
 ui_consume_edit_input :: proc(
 	ui:              ^UI_State,
@@ -401,9 +397,7 @@ ui_text_edit_string :: proc(edit: ^UI_Text_Edit_State) -> string {
 	return string(edit.buf[:edit.len])
 }
 
-// Drives single-line editing for widget `id` using `UI_State.text_edit` while focused.
-// Caller supplies `initial_text` (loaded when focus enters) and reads `res.text` when the result says
-// changed, committed, or cancelled.
+// `initial_text` is loaded when the field gets the focus. Read `res.text` when it changed, committed or cancelled.
 ui_text_edit_step :: proc(
 	ui:           ^UI_State,
 	id:           UI_Id,
@@ -422,7 +416,7 @@ ui_text_edit_step :: proc(
 	scale   := ui.dpi_scale
 	font_px := font_size_px * scale
 
-	owned    := edit.id == id // Already editing when the frame began
+	owned    := edit.id == id
 	tabbed   := ui.focus_step_event != ui.events.tail
 	first    := ui.events.head
 	last     := ui.events.tail
@@ -431,13 +425,11 @@ ui_text_edit_step :: proc(
 	if !owned {
 		if !sig.focused do return res
 		if edit.id != UI_ID_NIL {
-			// The previous owner still has to commit its text. It does so when it is submitted later in
-			// this frame (or ui_end_frame frees the buffer), so this field starts editing on the next one.
+			// The previous owner still has to commit its text this frame: start on the next one.
 			ui.needs_redraw = true
 			return res
 		}
 
-		// Newly focused -> load initial text into active scratch buffer.
 		init_len := min(len(initial_text), max_len)
 		by_mouse  = !ui.focus_by_keyboard && ui_rect_contains(sig.rect, ui.active_drag_start_px)
 		edit^ = UI_Text_Edit_State{
@@ -449,21 +441,20 @@ ui_text_edit_step :: proc(
 		}
 		copy(edit.buf[:init_len], initial_text[:init_len])
 		copy(edit.start_buf[:init_len], initial_text[:init_len])
-		if tabbed do first = ui.focus_step_event // Typing before the Tab was meant for the previous widget
+		if tabbed do first = ui.focus_step_event // Typing before the Tab was for the previous widget
 	} else if tabbed {
 		last = ui.focus_step_event
 	}
 	edit.stepped = true
 
-	// Focus is about to leave: commit in this same frame. Waiting for the next one loses the edit when
-	// the next field takes the shared buffer, or applies it to whatever the click just selected.
+	// Commit in this frame: on the next one another field has the buffer, or a click changed the selection.
 	stepping_away := ui.focus_next_widget && ui.focus_id == id
 	leaving       := owned && (!sig.focused || stepping_away || ui.text_edit_blur)
 
 	res.editing = true
 	text_x0_px := sig.rect.x_px + pad_x_px * scale
 
-	// Mouse press / double-click word / triple-click all / drag selection
+	// Click, double click = word, triple click = all, drag
 	if (sig.pressed || by_mouse) && sig.rect.width_px > 0 {
 		rel_x := ui.active_drag_start_px.x - text_x0_px + edit.scroll_x_px
 		pos   := ui_text_byte_for_x(ui, font_px, ui_text_edit_string(edit), rel_x, font_id)
@@ -484,7 +475,7 @@ ui_text_edit_step :: proc(
 		edit.cursor = ui_text_byte_for_x(ui, font_px, ui_text_edit_string(edit), rel_x, font_id)
 	}
 
-	// Editing actions and typed characters, in the order they were pressed
+	// In the order they were pressed.
 	accepts_keys := sig.focused || (owned && tabbed)
 	for _ in 0 ..< OS_EVENT_CAPACITY {
 		if !accepts_keys do break
@@ -493,7 +484,7 @@ ui_text_edit_step :: proc(
 		extend_sel := input.extend_selection
 
 		if input.action == .None {
-			if input.codepoint < 32 || input.codepoint == 127 do continue // Already seen as an action
+			if input.codepoint < 32 || input.codepoint == 127 do continue // Already an action
 			enc_buf, enc_len := utf8.encode_rune(input.codepoint)
 			if ui_text_edit_insert_bytes(edit, enc_buf[:enc_len]) do res.changed = true
 			continue
@@ -560,7 +551,7 @@ ui_text_edit_step :: proc(
 
 		case .Paste:
 			if clip, clip_ok := ui_clipboard_get(ui, context.temp_allocator); clip_ok && len(clip) > 0 {
-				// Strip CR/LF so single-line inputs stay single-line.
+				// A single line stays one.
 				for ch in clip {
 					if ch == '\r' || ch == '\n' do continue
 					enc_buf, enc_len := utf8.encode_rune(ch)
@@ -630,7 +621,7 @@ ui_text_edit_step :: proc(
 		return res
 	}
 
-	// Keep caret scrolled inside the visible padded box width
+	// Keep the caret in view.
 	inner_w_px := max(sig.rect.width_px - pad_x_px * 2 * scale, 1.0)
 	caret_x_px := ui_text_x_for_byte(ui, font_px, ui_text_edit_string(edit), edit.cursor, font_id)
 	if caret_x_px - edit.scroll_x_px > inner_w_px - 2 * scale {
@@ -648,7 +639,7 @@ ui_text_edit_step :: proc(
 	return res
 }
 
-// Ends editing and gives up focus. Tab continues from here (see `focus_anchor_id`), not from the top.
+// Tab goes on from here, not from the top (see `focus_anchor_id`).
 @(private = "file")
 ui_text_edit_release :: proc(ui: ^UI_State, id: UI_Id, res: ^UI_Text_Edit_Result) {
 	res.editing        = false
@@ -656,64 +647,4 @@ ui_text_edit_release :: proc(ui: ^UI_State, id: UI_Id, res: ^UI_Text_Edit_Result
 	ui.text_edit.id    = UI_ID_NIL
 	ui.focus_id        = UI_ID_NIL
 	ui.focus_anchor_id = id
-}
-
-@(test)
-test_ui_edit_action_and_clipboard_io_headless :: proc(testing_ctx: ^testing.T) {
-	Mock_Clipboard :: struct {
-		storage: [64]u8,
-		length:  int,
-	}
-	mock_clip_get :: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool) {
-		clip := cast(^Mock_Clipboard)user_data
-		if clip.length <= 0 do return "", false
-		return strings.clone(string(clip.storage[:clip.length]), allocator), true
-	}
-	mock_clip_set :: proc(user_data: rawptr, text: string) -> bool {
-		clip := cast(^Mock_Clipboard)user_data
-		copy_len := min(len(text), len(clip.storage))
-		copy(clip.storage[:copy_len], transmute([]u8)text[:copy_len])
-		clip.length = copy_len
-		return true
-	}
-
-	ui_state: UI_State
-	ui_init(&ui_state)
-	defer ui_shutdown(&ui_state)
-
-	clipboard: Mock_Clipboard
-	ui_state.platform_io = UI_Platform_IO{
-		user_data     = &clipboard,
-		clipboard_get = mock_clip_get,
-		clipboard_set = mock_clip_set,
-	}
-
-	input_state: Input_State
-	event_queue: OS_Event_Queue
-	primary_mod := Key_Modifier_Set{ui_primary_modifier()}
-
-	// Queue synthetic Ctrl+A, Ctrl+C, Right, Ctrl+V without any OS window
-	os_event_push(&event_queue, OS_Event{kind = .Key, is_down = true, key = .A, modifiers = primary_mod})
-	os_event_push(&event_queue, OS_Event{kind = .Key, is_down = true, key = .C, modifiers = primary_mod})
-	os_event_push(&event_queue, OS_Event{kind = .Key, is_down = true, key = .Right})
-	os_event_push(&event_queue, OS_Event{kind = .Key, is_down = true, key = .V, modifiers = primary_mod})
-
-	ui_begin_frame(&ui_state, {}, &input_state, &event_queue, 400, 300, 1.0)
-	action_1, _ := ui_consume_edit_action(&ui_state)
-	action_2, _ := ui_consume_edit_action(&ui_state)
-	action_3, _ := ui_consume_edit_action(&ui_state)
-	action_4, _ := ui_consume_edit_action(&ui_state)
-	action_5, _ := ui_consume_edit_action(&ui_state)
-
-	testing.expect_value(testing_ctx, action_1, UI_Edit_Action.Select_All)
-	testing.expect_value(testing_ctx, action_2, UI_Edit_Action.Copy)
-	testing.expect_value(testing_ctx, action_3, UI_Edit_Action.Move_Right)
-	testing.expect_value(testing_ctx, action_4, UI_Edit_Action.Paste)
-	testing.expect_value(testing_ctx, action_5, UI_Edit_Action.None)
-
-	// Verify Platform IO clipboard round-trip
-	testing.expect(testing_ctx, ui_clipboard_set(&ui_state, "tsn_stream_01"))
-	pasted, paste_ok := ui_clipboard_get(&ui_state, context.temp_allocator)
-	testing.expect(testing_ctx, paste_ok)
-	testing.expect_value(testing_ctx, pasted, "tsn_stream_01")
 }

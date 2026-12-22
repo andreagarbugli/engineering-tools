@@ -5,8 +5,7 @@ import "core:testing"
 
 import fw "../../framework"
 
-// Deterministic 200-random-moves invariant fuzz test across every studio workspace template.
-// Run on demand via: `odin test apps/studio`
+// 200 random moves in every workspace, always the same ones.
 @(test)
 test_dock_fuzz_invariants :: proc(t: ^testing.T) {
     dock := new(fw.Dock_State)
@@ -112,7 +111,7 @@ test_dock_layout_survives_save_and_load :: proc(t: ^testing.T) {
     fw.dock_init(loaded, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
     defer fw.dock_shutdown(loaded)
 
-    // Change two workspaces; the first one is no longer on screen when the file is written.
+    // Two workspaces change; the first is not on screen when the file is written.
     group := first_group(&saved.active_tree)
     testing.expect(t, fw.dock_close_tab(&saved.active_tree, group, 0))
     fw.dock_select_workspace(saved, 2)
@@ -128,7 +127,7 @@ test_dock_layout_survives_save_and_load :: proc(t: ^testing.T) {
         testing.expectf(t, dock_trees_equal(&saved.active_tree, &loaded.active_tree), "workspace %d differs after loading", ws_idx)
     }
 
-    // Reset still goes back to the built-in layout, not to the loaded one.
+    // Reset goes to the built-in layout, not to the loaded one.
     fw.dock_select_workspace(loaded, 0)
     fw.dock_reset_workspace(loaded)
     testing.expect(t, dock_trees_equal(&loaded.active_tree, &loaded.templates[0].tree))
@@ -142,14 +141,14 @@ test_dock_bad_layout_files_are_refused :: proc(t: ^testing.T) {
     defer fw.dock_shutdown(dock)
     good := fw.dock_layout_to_json(dock)
 
-    // Cut short at any point: refused as a whole.
+    // Cut short: refused as a whole.
     for cut := 0; cut < len(good) - 4; cut += 97 {
         testing.expectf(t, !fw.dock_layout_from_json(dock, transmute([]byte)good[:cut]), "accepted a file cut at %d bytes", cut)
     }
     testing.expect(t, !fw.dock_layout_from_json(dock, transmute([]byte)string("[]")))
     testing.expect(t, !fw.dock_layout_from_json(dock, transmute([]byte)string(`{"version": 99, "workspaces": {}}`)))
 
-    // A workspace that is damaged, or full of views that no longer exist, keeps its built-in layout.
+    // A damaged workspace, or one full of unknown views, keeps its built-in layout.
     name      := dock.templates[0].name
     bad_trees := [?]string{
         `5`,

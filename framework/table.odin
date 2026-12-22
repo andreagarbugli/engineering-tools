@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:testing"
 
 // =================================================================================================
-// Shared O(1) Virtualized List Clipper & Generic Virtualized Table (`kit_table`)
+// Virtualized Lists & Table (`kit_table`)
 // =================================================================================================
 
 TABLE_COLUMN_CAPACITY          :: 16
@@ -19,9 +19,9 @@ TABLE_FALLBACK_PAGE_ROWS       :: 10
 
 Kit_List_Range :: struct {
 	first_row:      int,
-	last_row:       int, // Exclusive: iterate `for row_idx in range.first_row ..< range.last_row`
-	top_spacer_px:  f32, // Logical px spacer above visible rows
-	bot_spacer_px:  f32, // Logical px spacer below visible rows
+	last_row:       int, // Exclusive
+	top_spacer_px:  f32, // Stands in for the rows above
+	bot_spacer_px:  f32, // ... and below
 }
 
 @(require_results)
@@ -84,18 +84,18 @@ Kit_Table_Align :: enum u8 {
 }
 
 Kit_Table_Flag :: enum u8 {
-	No_Zebra,            // Disable alternating odd-row subtle zebra tint
-	Row_Borders,         // Draw 1 px horizontal divider on every row
-	Col_Borders,         // Draw 1 px vertical dividers between body cells
-	Hide_Header,         // Frameless virtualized list mode (no sticky header)
-	Selection_Fill_Only, // Fill-only selection without lime outline border
+	No_Zebra,
+	Row_Borders,
+	Col_Borders,
+	Hide_Header,
+	Selection_Fill_Only, // No outline
 }
 Kit_Table_Flags :: bit_set[Kit_Table_Flag; u8]
 
 Kit_Table_Desc :: struct {
 	flags:            Kit_Table_Flags,
-	row_height_px:    f32, // 0 -> state.row_height_px (default 24 px)
-	header_height_px: f32, // 0 -> state.header_height_px (default 26 px)
+	row_height_px:    f32, // 0 -> 24
+	header_height_px: f32, // 0 -> 26
 }
 
 Kit_Table_Column :: struct {
@@ -115,16 +115,15 @@ Kit_Table_State :: struct {
 	row_height_px:       f32,
 	header_height_px:    f32,
 
-	// Per-frame active config & outputs populated by kit_table:
+	// Written by kit_table
 	active_flags:        Kit_Table_Flags,
 	active_row_h_px:     f32,
 	body_id:             UI_Id,
 	range:               Kit_List_Range,
 	row_width_px:        f32,
 	sort_changed:        bool,
-	clicked_row:         int, // -1 if none
+	clicked_row:         int, // -1 = none
 
-	// Internal column resize drag state:
 	resizing_column:     int, // -1 = none
 	resize_start_x_px:   f32,
 	resize_start_w_px:   f32,
@@ -183,11 +182,10 @@ kit_table_pop :: proc(
 			},
 		)
 	}
-	// Emit automatic 2D scrollbars for body, then pop body + outer table column.
 	body_box := &kit.ui.boxes[kit.ui.parent_stack[kit.ui.parent_depth - 1]]
 	kit_scrollbar_overlay(kit, body_box.id, body_box.flags)
-	ui_pop_parent(kit.ui) // body
-	ui_pop_parent(kit.ui) // outer table col
+	ui_pop_parent(kit.ui) // Body
+	ui_pop_parent(kit.ui) // Table
 }
 
 @(deferred_in_out = kit_table_pop)
@@ -211,7 +209,6 @@ kit_table :: proc(
 	state.sort_changed    = false
 	state.clicked_row     = INDEX_NONE
 
-	// Active column resize drag (0-lag mouse delta)
 	if state.resizing_column >= 0 {
 		if .Left not_in ui.input.mouse_down {
 			state.resizing_column = INDEX_NONE
@@ -245,7 +242,7 @@ kit_table :: proc(
 		return false
 	}
 
-	// Read body's scroll_x and viewport width so sticky header & rows match pane width cleanly.
+	// Last frame's scroll and width of the body, so header and rows line up.
 	body_id := ui_id_from_string(ui, "__tbl_body")
 	state.body_id = body_id
 	body_scroll_px, _, body_view_px, has_body_scroll := ui_scroll_info(ui, body_id)
@@ -253,7 +250,7 @@ kit_table :: proc(
 	body_view_width_logical := (body_view_px.x / max(scale, 0.25)) if (has_body_scroll && body_view_px.x > 0) else 0.0
 	state.row_width_px = max(kit_table_total_width_px(state), body_view_width_logical)
 
-	// 1. Sticky Header Row (clipped, scrolled horizontally via offset)
+	// 1. Header
 	if .Hide_Header not_in desc.flags {
 		header_style := UI_Box_Style{
 			fill_color   = theme.face1,
@@ -272,7 +269,6 @@ kit_table :: proc(
 				style       = header_style,
 			},
 		) {
-			// Sync sticky header horizontal shift with body's scroll_x.
 			header_box := &ui.boxes[ui.parent_stack[ui.parent_depth - 1]]
 			header_box.scroll_offset_px.x = scroll_x_px
 
@@ -338,7 +334,7 @@ kit_table :: proc(
 					}
 				}
 
-				// 6 px invisible drag handle on right edge of resizable column
+				// Grab area on the right edge of the column
 				if column.resizable {
 					if hdr_rect, has_rect := ui_last_rect(ui, hdr_id); has_rect && hdr_rect.width_px > 0 {
 						grab_width_px := TABLE_RESIZE_GRAB_WIDTH_PX * scale
@@ -369,7 +365,7 @@ kit_table :: proc(
 		}
 	}
 
-	// 2. Virtualized Scroll Body
+	// 2. Rows
 	_ = ui_push_container(
 		ui,
 		.Col,
@@ -514,7 +510,6 @@ kit_table_cell_f :: proc(
 	)
 }
 
-// Keyboard navigation (Up/Down/PageUp/PageDown/Home/End) + automatic scroll-into-view when focused.
 @(require_results)
 kit_table_navigate :: proc(
 	kit: UI_Kit,
@@ -565,7 +560,7 @@ test_kit_list_range :: proc(testing_ctx: ^testing.T) {
 	testing.expect_value(testing_ctx, empty_range.first_row, 0)
 	testing.expect_value(testing_ctx, empty_range.last_row, 0)
 
-	// 10,000 rows scrolled halfway down (120,000 px / 24 px = row 5000)
+	// 120,000 px / 24 px = row 5000
 	mid_range := kit_list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
 	testing.expect_value(testing_ctx, mid_range.first_row, 4998)
 	testing.expect_value(testing_ctx, mid_range.last_row, 5013)

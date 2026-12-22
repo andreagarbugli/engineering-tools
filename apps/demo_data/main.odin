@@ -6,9 +6,7 @@ import "core:strings"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: Composite Data Widgets (10k-Row Virtualized Table + Flat Tree + Code Editor / Text Area)
-// Showcases live `Kit_Table_Desc`, `Kit_Tree_Desc`, and `Kit_Code_Desc` customization flags,
-// sorting, column resizing, syntax highlighting, branching undo/redo, and O(visible) virtualization.
+// Demo: 10k-row table, tree and code editor
 // =================================================================================================
 
 RECORD_COUNT :: 10_000
@@ -101,7 +99,7 @@ Data_Demo_State :: struct {
 	table_header:      bool,
 	table_fill_sel:    bool,
 
-	tree_expanded:     [5]bool, // [0] root + [1..4] categories
+	tree_expanded:     [5]bool, // Root and 4 categories
 	tree_rows:         []fw.Kit_Tree_Row,
 	tree_row_count:    int,
 	tree_dirty:        bool,
@@ -112,8 +110,6 @@ Data_Demo_State :: struct {
 
 	code_editor:       fw.Kit_Code_Editor_State,
 	plain_editor:      fw.Kit_Code_Editor_State,
-	code_line_numbers: bool,
-	code_hl_line:      bool,
 	code_read_only:    bool,
 }
 
@@ -166,9 +162,8 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 	}
 	fw.kit_table_init(&state.table_state, columns[:], row_height_px = 24.0)
 
-	state.code_line_numbers = true
-	state.code_hl_line      = true
 	fw.kit_code_editor_init(&state.code_editor, DEMO_SAMPLE_ODIN_CODE)
+	state.code_editor.options.line_numbers = true
 	fw.kit_code_editor_init(&state.plain_editor, DEMO_SAMPLE_PLAIN_TEXT)
 }
 
@@ -347,7 +342,6 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 	kit := fw.app_kit(host)
 
 	if fw.kit_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
-		// Top bar: mode switcher + contextual toggles
 		if fw.kit_row(kit, {id = "top_controls", width = fw.size_grow(), gap_px = 12, cross_align = .Center}) {
 			_ = fw.kit_segmented(kit, "mode_seg", DEMO_VIEW_MODE_LABELS[:], &state.view_mode)
 			fw.kit_spacer(kit)
@@ -359,10 +353,10 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				fw.kit_switch(kit, "Fill Sel", &state.table_fill_sel)
 				fw.kit_switch(kit, "Tree Guides", &state.tree_guides)
 			} else {
-				if Demo_View_Mode(state.view_mode) == .Code_Editor {
-					fw.kit_switch(kit, "Line Numbers", &state.code_line_numbers)
-				}
-				fw.kit_switch(kit, "Highlight Line", &state.code_hl_line)
+				is_code := Demo_View_Mode(state.view_mode) == .Code_Editor
+				options := &state.code_editor.options if is_code else &state.plain_editor.options
+				if is_code do fw.kit_switch(kit, "Line Numbers", &options.line_numbers)
+				fw.kit_switch(kit, "Highlight Line", &options.current_line)
 				fw.kit_switch(kit, "Read-Only", &state.code_read_only)
 			}
 			fw.kit_switch(kit, "Dark", &state.dark_theme)
@@ -370,9 +364,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 
 		switch Demo_View_Mode(state.view_mode) {
 		case .Tree_And_Table:
-		// Main split: Flat Tree (left) + Virtualized 10k Table (right)
 		if fw.kit_row(kit, {id = "split", width = fw.size_grow(), height = fw.size_grow(), gap_px = 12}) {
-			// Left: Non-recursive Flat Tree
 			if fw.kit_card(kit, {id = "tree_pane", width = fw.size_px(260), height = fw.size_grow(), pad_px = {10, 10}, gap_px = 8}) {
 				fw.kit_heading(kit, "Flat Tree View", 13.0)
 				demo_data_rebuild_tree(state)
@@ -396,7 +388,6 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				}
 			}
 
-			// Right: Virtualized 10,000-Row Table
 			if fw.kit_card(kit, {id = "table_pane", width = fw.size_grow(), height = fw.size_grow(), pad_px = {10, 10}, gap_px = 8}) {
 				if fw.kit_row(kit, {id = "tbl_hdr_bar", width = fw.size_grow(), cross_align = .Center}) {
 					fw.kit_heading(kit, "Virtualized Table", 13.0)
@@ -432,7 +423,6 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				if state.table_state.clicked_row >= 0 && state.table_state.clicked_row < RECORD_COUNT {
 					state.selected_id = state.records[state.sorted_indices[state.table_state.clicked_row]].id
 				}
-				// Keyboard navigation (Up/Down/PageUp/PageDown/Home/End + auto-scroll)
 				selected_row := -1
 				for scan_idx in 0 ..< RECORD_COUNT {
 					if state.records[state.sorted_indices[scan_idx]].id == state.selected_id {
@@ -462,7 +452,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 						caret_line + 1,
 						editor.cursor_byte - line_start + 1,
 						fw.text_buffer_line_count(&editor.buf),
-						editor.font_size_px,
+						editor.options.font_size_px,
 						editor.undo.count - 1,
 						tone = .Dim,
 					)
@@ -472,9 +462,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				}
 
 				code_flags: fw.Kit_Code_Flags
-				if is_code && state.code_line_numbers do code_flags += {.Show_Line_Numbers}
-				if state.code_hl_line                 do code_flags += {.Highlight_Current_Line}
-				if state.code_read_only               do code_flags += {.Read_Only}
+				if state.code_read_only do code_flags += {.Read_Only}
 
 				_ = fw.kit_code_editor(
 					kit,
@@ -494,7 +482,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1140, height_px = 680, title = "Demo — Composite Data Widgets (10k Rows)", quit_on_escape = true}) {
+	if !fw.app_init(&host, {width_px = 1140, height_px = 680, title = "Demo — Composite Data Widgets (10k Rows)", quit_on_escape = true, devtools = .Always}) {
 		fmt.eprintln("demo_data: app_init failed")
 		return
 	}

@@ -11,31 +11,31 @@ import kbts  "vendor:kb_text_shape"
 import stbtt "vendor:stb/truetype"
 
 // =================================================================================================
-// Embedded IBM Plex Fonts (Read-Only .rdata) + Explicit Text_State & Shaped Atlas Cache
+// Text: embedded IBM Plex fonts, shaping, glyph atlas
 // =================================================================================================
 
-// Built-in default IBM Plex fonts (immutable .rdata; any slot can be overridden in `text_init`).
+// Any of them can be replaced in text_init.
 FONT_SANS_400_TTF :: #load("fonts/ibm-plex-sans-latin-400.ttf")
 FONT_SANS_500_TTF :: #load("fonts/ibm-plex-sans-latin-500.ttf")
 FONT_SANS_600_TTF :: #load("fonts/ibm-plex-sans-latin-600.ttf")
 FONT_MONO_400_TTF :: #load("fonts/ibm-plex-mono-latin-400.ttf")
 FONT_MONO_500_TTF :: #load("fonts/ibm-plex-mono-latin-500.ttf")
 FONT_MONO_600_TTF :: #load("fonts/ibm-plex-mono-latin-600.ttf")
-// System UIcons (The Unlicense / Public Domain, 430 crisp 21x21 monochrome UI glyphs)
 FONT_ICONS_TTF    :: #load("fonts/system-uicons.ttf")
 
-GLYPH_CACHE_CAPACITY          :: 8192       // Power of 2 for bitmask probing
-GLYPH_SCRATCH_MAX_PX          :: 256        // Single-glyph upload scratch (64 KB vs 4 MB full shadow)
-TEXT_SHAPE_MEM_PER_FONT_BYTES :: 96 * 1024  // Fixed per-font kb_text_shape context arena
-TEXT_FONT_TABLE_ARENA_BYTES   :: 256 * 1024 // Startup arena for lazy kbts.FontFromMemory
-TEXT_RUN_CACHE_CAPACITY       :: 2048       // Entries per bank (power of 2); two banks -> 4096 total
-TEXT_RUN_GLYPH_POOL_CAPACITY  :: 32768      // Font-unit shaped glyphs per bank
-TEXT_RUN_BYTES_MAX            :: 16384      // Longest prefix of one run that gets shaped (half a bank)
-TEXT_SHAPE_CHUNK_BYTES        :: 128        // Most text handed to kb_text_shape at once (see text_shape_chunk)
+GLYPH_CACHE_CAPACITY          :: 8192       // Power of 2
+GLYPH_SCRATCH_MAX_PX          :: 256        // Largest glyph
+TEXT_SHAPE_MEM_PER_FONT_BYTES :: 96 * 1024
+TEXT_FONT_TABLE_ARENA_BYTES   :: 256 * 1024
+TEXT_RUN_CACHE_CAPACITY       :: 2048       // Per bank, power of 2
+TEXT_RUN_GLYPH_POOL_CAPACITY  :: 32768      // Per bank
+TEXT_RUN_BYTES_MAX            :: 16384      // What is longer is not shaped
+TEXT_SHAPE_CHUNK_BYTES        :: 128        // See text_shape_chunk
 #assert((GLYPH_CACHE_CAPACITY & (GLYPH_CACHE_CAPACITY - 1)) == 0)
 #assert((TEXT_RUN_CACHE_CAPACITY & (TEXT_RUN_CACHE_CAPACITY - 1)) == 0)
 #assert(TEXT_RUN_BYTES_MAX * 2 <= TEXT_RUN_GLYPH_POOL_CAPACITY)
 #assert(TEXT_RUN_BYTES_MAX <= int(max(u16))) // Shaped_Run_Entry.glyph_count is a u16
+#assert(GLYPH_SCRATCH_MAX_PX <= int(GLYPH_ATLAS_SIZE_START_PX)) // An empty atlas takes any glyph
 
 Font_Id :: enum u8 {
 	Sans_400,
@@ -59,8 +59,8 @@ Text_Font :: struct {
 
 Glyph_Key :: struct {
 	font_id:         Font_Id,
-	subpixel_x:      u8,  // 0..3 -> 0.0, 0.25, 0.50, 0.75 px horizontal phase
-	font_size_q4_px: u16, // round(font_size_px * 4) so 11.5 / 12.5 px stay exact
+	subpixel_x:      u8,  // Quarter pixels, 0 to 3
+	font_size_q4_px: u16, // font_size_px * 4
 	glyph_index:     u16,
 }
 
@@ -80,8 +80,7 @@ Glyph_Entry :: struct {
 }
 #assert(size_of(Glyph_Entry) == 32)
 
-// Hot font-unit shaped glyph (8 bytes -> 8 glyphs per 64-byte cache line; reusable across sizes/DPI).
-// Cold source byte offsets live in the parallel `Shaped_Run_Bank.glyph_bytes` slice so draw loops stay dense.
+// In font units, so it serves every size. 8 fit in a cache line; the byte offsets are in `glyph_bytes`.
 Shaped_Glyph :: struct {
 	id:        u16,
 	advance_x: i16,
@@ -97,7 +96,7 @@ Shaped_Run_Key :: struct {
 	font_id:  Font_Id,
 }
 
-// Packed 32-byte open-addressed entry (2 entries per 64-byte cache line, zero wasted padding).
+// 32 bytes, 2 per cache line.
 Shaped_Run_Entry :: struct {
 	hash_1:           u64,
 	hash_2:           u64,
@@ -110,26 +109,23 @@ Shaped_Run_Entry :: struct {
 }
 #assert(size_of(Shaped_Run_Entry) == 32)
 
-// One generation of shaped runs: an open-addressed table plus the glyph pool its entries point into.
-// NOTE(garbu): two banks instead of one table that is wiped when full. A full wipe re-shapes every
-// visible string in the same frame (a spike); here the full bank becomes the old one, and whatever is
-// still on screen is copied over on its next lookup without shaping again.
+// NOTE(garbu): two banks, not one that is wiped when full: that shapes every visible string again in one frame.
+// Here the full bank becomes the old one, and what is still on screen is copied over when it is looked up.
 Shaped_Run_Bank :: struct {
 	entries:     []Shaped_Run_Entry,
 	entry_count: int,
 	glyphs:      []Shaped_Glyph,
-	glyph_bytes: []u32, // Parallel cold array: UTF-8 source byte offset per glyph
+	glyph_bytes: []u32, // Source byte of each glyph
 	glyph_used:  int,
 }
 
-// View into a bank. Stays valid across one bank swap, so a caller can hold two runs at the same time.
+// Valid across one bank swap, so a caller can hold two.
 Shaped_Run :: struct {
 	glyphs:           []Shaped_Glyph,
 	glyph_bytes:      []u32,
 	total_advance_fu: i32,
 }
 
-// Explicit per-context text shaper & glyph atlas state (startup-allocated slices -> stack-safe, 0 globals).
 Text_State :: struct {
 	allocator:         mem.Allocator,
 	rhi:               ^RHI_State,
@@ -141,7 +137,7 @@ Text_State :: struct {
 	font_blobs:        [Font_Id][]byte,
 
 	atlas_packer:      Atlas_Packer,
-	atlas_generation:  u32, // Bumped on every atlas reset: UVs emitted before the bump are stale
+	atlas_generation:  u32, // Changed: UVs emitted before are stale
 	glyph_cache:       []Glyph_Entry,
 	glyph_cache_count: int,
 	glyph_scratch:     []u8,
@@ -204,15 +200,29 @@ text_shutdown :: proc(state: ^Text_State) {
 	state^ = {}
 }
 
+// Glyphs are rasterized again as they are drawn.
 text_reset_glyph_atlas :: proc(state: ^Text_State) {
 	assert(state != nil)
-	state.atlas_packer = Atlas_Packer{
-		width_px  = GLYPH_ATLAS_SIZE_PX,
-		height_px = GLYPH_ATLAS_SIZE_PX,
-	}
+	size_px := max(state.atlas_packer.width_px, GLYPH_ATLAS_SIZE_START_PX)
+	if state.rhi != nil do size_px = rhi_glyph_atlas_reserve(state.rhi, size_px) // Also after a lost device
+	state.atlas_packer = Atlas_Packer{ width_px = size_px, height_px = size_px }
 	mem.zero_slice(state.glyph_cache)
 	state.glyph_cache_count  = 0
 	state.atlas_generation  += 1
+}
+
+// False at the largest size. No glyph moves, only the UVs change.
+@(private = "file", require_results)
+text_grow_glyph_atlas :: proc(state: ^Text_State) -> bool {
+	size_px := state.atlas_packer.width_px * 2
+	if size_px > GLYPH_ATLAS_SIZE_MAX_PX do return false
+	if state.rhi != nil && rhi_glyph_atlas_reserve(state.rhi, size_px) < size_px do return false
+
+	state.atlas_packer.width_px  = size_px
+	state.atlas_packer.height_px = size_px
+	for &entry in state.glyph_cache do entry.uv_rect *= 0.5
+	state.atlas_generation += 1
+	return true
 }
 
 @(require_results)
@@ -222,13 +232,14 @@ text_run_cache_count :: proc(state: ^Text_State) -> int {
 
 text_begin_frame :: proc(state: ^Text_State) {
 	assert(state != nil)
-	if state.atlas_packer.next_y_px > (GLYPH_ATLAS_SIZE_PX * 7) / 8 ||
-	   state.glyph_cache_count >= (GLYPH_CACHE_CAPACITY * 3) / 4 {
+	is_full := int(state.atlas_packer.next_y_px) > (int(state.atlas_packer.height_px) * 7) / 8
+	if is_full && text_grow_glyph_atlas(state) do is_full = false
+	if is_full || state.glyph_cache_count >= (GLYPH_CACHE_CAPACITY * 3) / 4 {
 		text_reset_glyph_atlas(state)
 	}
 }
 
-// Lazily initializes a font out of pre-allocated startup arenas (0 frame heap allocs, fast startup).
+// On first use, from memory reserved at startup.
 @(private = "file")
 text_ensure_font :: proc(state: ^Text_State, font_id: Font_Id) -> ^Text_Font {
 	font := &state.fonts[font_id]
@@ -268,7 +279,7 @@ text_place_shape_context :: proc(state: ^Text_State, font: ^Text_Font, font_id: 
 
 @(private = "file")
 text_run_key :: proc(font_id: Font_Id, text: string) -> Shaped_Run_Key {
-	// Dual 64-bit hash (FNV-1a + DJB2-xor) makes accidental collisions practically impossible.
+	// Two 64-bit hashes: collisions are practically impossible.
 	hash_1: u64 = 0xcbf29ce484222325 ~ u64(font_id)
 	hash_2: u64 = 0x517cc1b727220a95 ~ (u64(font_id) << 7)
 	for byte_idx in 0 ..< len(text) {
@@ -344,8 +355,7 @@ text_run_push_glyph :: proc(bank: ^Shaped_Run_Bank, glyph: Shaped_Glyph, source_
 	bank.glyph_used += 1
 }
 
-// End of the chunk starting at `start`: after the last space that fits, or at a rune boundary when
-// there is none. Kerning only gets lost between the two sides of a cut, so cut at a space if possible.
+// After the last space that fits, else at a rune boundary. Kerning is only lost at the cut.
 @(private, require_results)
 text_chunk_end :: proc(text: string, start: int) -> int {
 	end := min(start + TEXT_SHAPE_CHUNK_BYTES, len(text))
@@ -356,13 +366,12 @@ text_chunk_end :: proc(text: string, start: int) -> int {
 	for cut := end; cut > start; cut -= 1 {
 		if text[cut] & 0xC0 != 0x80 do return cut
 	}
-	return end // Not UTF-8: any cut is as good as another
+	return end // Not UTF-8: cut anywhere
 }
 
-// Shapes text[start:end] into `bank` and returns its advance in font units.
-// NOTE(garbu): the shaper works out of fixed memory, and a whole long line (~250 characters) does not
-// fit. An out-of-memory error also sticks to the context, so on failure the context is rebuilt and the
-// chunk falls back to one glyph per rune: no kerning, but the text is still there.
+// Returns the advance in font units.
+// NOTE(garbu): the shaper has fixed memory, too little for a long line, and an error sticks to its context.
+// So on failure the context is rebuilt and this chunk gets one glyph per rune: no kerning, but text.
 @(private = "file")
 text_shape_chunk :: proc(
 	state:      ^Text_State,
@@ -424,7 +433,7 @@ text_shape_cached :: proc(
 		return text_run_view(live, int(hit.glyph_offset), int(hit.glyph_count), hit.total_advance_fu)
 	}
 
-	// Past TEXT_RUN_BYTES_MAX the tail is not shaped (nothing on screen is that wide). Cut at a rune.
+	// Nothing on screen is wider. Cut at a rune.
 	shape_len := len(text)
 	if shape_len > TEXT_RUN_BYTES_MAX {
 		shape_len = TEXT_RUN_BYTES_MAX
@@ -439,7 +448,7 @@ text_shape_cached :: proc(
 		old.glyph_used      = 0
 		state.run_bank_live = 1 - state.run_bank_live
 		live, old           = old, live
-		old_hit             = nil // It was in the bank that just got cleared
+		old_hit             = nil // It was in the bank just cleared
 	}
 
 	glyph_start      := live.glyph_used
@@ -486,7 +495,7 @@ glyph_cache_get_or_rasterize :: proc(
 		entry := &state.glyph_cache[slot]
 
 		if .Occupied not_in entry.flags {
-			// Guard against table saturation if many tiny glyphs are rasterized inside one frame.
+			// Many small glyphs in one frame could fill the table.
 			if state.glyph_cache_count >= (GLYPH_CACHE_CAPACITY * 3) / 4 {
 				text_reset_glyph_atlas(state)
 				slot  = glyph_key_hash(key) & mask
@@ -506,17 +515,20 @@ glyph_cache_get_or_rasterize :: proc(
 
 			uv_rect: [4]f32
 			if glyph_width_px > 0 && glyph_height_px > 0 {
-				// +1 px zeroed gutter prevents neighboring atlas glyphs from bleeding into each other.
+				// 1 px of nothing, so neighbours do not bleed in.
 				upload_w_px := u16(glyph_width_px + 1)
 				upload_h_px := u16(glyph_height_px + 1)
 				if int(upload_w_px) > GLYPH_SCRATCH_MAX_PX || int(upload_h_px) > GLYPH_SCRATCH_MAX_PX {
-					// Display text zoomed past the scratch size: leave a gap instead of taking the app down.
+					// Larger than the scratch: leave a gap.
 					entry^ = Glyph_Entry{ key = key, flags = { .Occupied } }
 					state.glyph_cache_count += 1
 					return entry
 				}
 
 				atlas_x_px, atlas_y_px, packed_ok := atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
+				if !packed_ok && text_grow_glyph_atlas(state) {
+					atlas_x_px, atlas_y_px, packed_ok = atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
+				}
 				if !packed_ok {
 					text_reset_glyph_atlas(state)
 					slot  = glyph_key_hash(key) & mask
@@ -542,7 +554,7 @@ glyph_cache_get_or_rasterize :: proc(
 					)
 				}
 
-				inv_atlas_size := 1.0 / f32(GLYPH_ATLAS_SIZE_PX)
+				inv_atlas_size := 1.0 / f32(state.atlas_packer.width_px)
 				uv_rect = {
 					f32(atlas_x_px) * inv_atlas_size,
 					f32(atlas_y_px) * inv_atlas_size,
@@ -595,8 +607,7 @@ text_measure :: proc(
 	return { f32(run.total_advance_fu) * scale, line_height_px }
 }
 
-// O(glyphs) caret hit-test: maps a horizontal pixel offset to the nearest UTF-8 byte boundary
-// using a single shaped-run lookup (zero prefix re-shaping, zero cache thrashing).
+// The rune boundary nearest to `x`.
 @(require_results)
 text_byte_for_x :: proc(
 	state:        ^Text_State,
@@ -622,9 +633,8 @@ text_byte_for_x :: proc(
 	return len(text)
 }
 
-// Inverse of `text_byte_for_x`: caret x offset in physical px of byte `byte_pos`.
-// NOTE(garbu): use this and not `text_measure(text[:byte_pos])`. The prefix is a new string at every
-// caret position, so measuring it shapes the line again and adds one run-cache entry per keystroke.
+// Caret position of `byte_pos`.
+// NOTE(garbu): not text_measure(text[:byte_pos]): that shapes a new string for every caret position.
 @(require_results)
 text_x_for_byte :: proc(
 	state:        ^Text_State,
@@ -646,8 +656,8 @@ text_x_for_byte :: proc(
 	return f32(advance_fu) * scale
 }
 
-// O(glyphs) word-wrapping for a single hard line (no embedded '\n'): shapes once and splits on
-// whitespace boundaries (falling back to rune boundaries for single words wider than avail_width_px).
+// One line without '
+// '. Breaks at spaces, or inside a word that is too long.
 @(require_results)
 text_wrap_hard_line :: proc(
 	state:          ^Text_State,
@@ -716,7 +726,7 @@ text_wrap_hard_line :: proc(
 				glyph_idx        = next_glyph
 				line_start_byte  = glyph_bytes[next_glyph] if next_glyph < len(glyphs) else u32(len(hard_line))
 			} else {
-				// Long single word or char-wrap -> break right before current glyph.
+				// Break before this glyph.
 				cut_byte := u32(byte_pos)
 				if cut_byte <= line_start_byte {
 					glyph_idx += 1
@@ -778,8 +788,7 @@ text_emit_glyphs :: proc(
 	color:           Color_Rgba8_Packed,
 	clip_px:         [4]f32,
 ) -> f32 {
-	// Cull against the clip before touching the atlas: a long line in a narrow pane would otherwise
-	// rasterize, upload and draw glyphs nobody sees. One em of slack covers bearings and accents.
+	// Cull before touching the atlas, or a long line fills it with glyphs nobody sees. One em of slack.
 	has_clip := clip_px.z > clip_px.x && clip_px.w > clip_px.y
 	slack_px := f32(font_size_q4_px) * 0.25
 	is_above := has_clip && baseline_y_px + slack_px < clip_px.y
@@ -792,7 +801,7 @@ text_emit_glyphs :: proc(
 			pen_x_px += f32(shaped.advance_x) * scale
 			continue
 		}
-		glyph_y_px := baseline_y_px - f32(shaped.offset_y) * scale // TrueType Y-up -> screen Y-down
+		glyph_y_px := baseline_y_px - f32(shaped.offset_y) * scale // Up in the font, down on the screen
 
 		glyph_x_q4 := math.floor(glyph_x_px * 4.0 + 0.5)
 		subpixel_x := u8(i32(glyph_x_q4) & 3)
@@ -821,7 +830,7 @@ text_emit_glyphs :: proc(
 	return pen_x_px
 }
 
-// Draws shaped text and returns its horizontal advance in physical px (eliminates redundant text_measure calls).
+// Returns the advance in physical px.
 text_draw :: proc(
 	state:        ^Text_State,
 	prims:        ^Prim_Buffer,
@@ -835,7 +844,7 @@ text_draw :: proc(
 	if state == nil || prims == nil || len(text) == 0 do return 0
 
 	font            := text_ensure_font(state, font_id)
-	scale           := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px) // Matches CSS font-size
+	scale           := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px) // As CSS font-size
 	baseline_y_px   := math.round(pos_px.y + font.ascent * scale)
 	run             := text_shape_cached(state, font, font_id, text)
 	font_size_q4_px := u16(math.round(font_size_px * 4.0))
@@ -844,7 +853,6 @@ text_draw :: proc(
 	return end_x_px - pos_px.x
 }
 
-// O(glyphs) ellipsized text drawing reusing the already-shaped run (zero prefix re-shaping / cache thrash).
 text_draw_ellipsis :: proc(
 	state:          ^Text_State,
 	prims:          ^Prim_Buffer,
@@ -865,7 +873,7 @@ text_draw_ellipsis :: proc(
 	baseline_y_px   := math.round(pos_px.y + font.ascent * scale)
 	font_size_q4_px := u16(math.round(font_size_px * 4.0))
 
-	// Both views stay valid even if the second lookup swaps banks (see Shaped_Run_Bank).
+	// Both stay valid if the second lookup swaps banks.
 	run          := text_shape_cached(state, font, font_id, text)
 	ell_run      := text_shape_cached(state, font, font_id, ELLIPSIS_STR)
 	glyphs       := run.glyphs
@@ -919,8 +927,8 @@ test_text_state_isolated_byte_hit_and_word_wrap :: proc(testing_ctx: ^testing.T)
 	text_init(&text_state)
 	defer text_shutdown(&text_state)
 
-	// 1. O(glyphs) hit-testing with multi-byte UTF-8 matches exact byte boundaries
-	sample := "ab\u00e9cd" // 'a'(0), 'b'(1), 'é'(2..4), 'c'(4), 'd'(5)
+	// A hit lands on a rune boundary.
+	sample := "ab\u00e9cd" // Bytes: a 0, b 1, é 2-3, c 4, d 5
 	full_w := text_measure(&text_state, 14.0, sample, .Mono_400).x
 	testing.expect(testing_ctx, full_w > 0)
 	testing.expect_value(testing_ctx, text_byte_for_x(&text_state, 14.0, sample, 0.0, .Mono_400), 0)
@@ -928,7 +936,6 @@ test_text_state_isolated_byte_hit_and_word_wrap :: proc(testing_ctx: ^testing.T)
 	mid_byte := text_byte_for_x(&text_state, 14.0, sample, full_w * 0.5, .Mono_400)
 	testing.expect(testing_ctx, mid_byte == 2 || mid_byte == 4, "caret hit must land on valid UTF-8 boundary")
 
-	// 2. O(glyphs) word-wrapping splits cleanly on whitespace and long words
 	paragraph := "alpha beta gamma delta"
 	spans: [16]UI_Text_Line
 	word_w := text_measure(&text_state, 14.0, "alpha beta", .Mono_400).x + 2.0
@@ -944,7 +951,7 @@ test_text_long_lines_shape_in_chunks :: proc(testing_ctx: ^testing.T) {
 	text_init(&text_state)
 	defer text_shutdown(&text_state)
 
-	// A line far past what the shaper's fixed memory takes at once, for every embedded font.
+	// Longer than the shaper's memory, in every font.
 	LONG_BYTES :: 40_000
 	long_line := make([]u8, LONG_BYTES)
 	defer delete(long_line)
@@ -956,20 +963,16 @@ test_text_long_lines_shape_in_chunks :: proc(testing_ctx: ^testing.T) {
 		}
 	}
 
-	// Mono: every glyph has the same advance, so chunking must not change the width of a line.
-	one_px   := text_measure(&text_state, 13.0, "a", .Mono_400).x
-	width_px := text_measure(&text_state, 13.0, string(long_line[:1000]), .Mono_400).x
-	testing.expect(testing_ctx, abs(width_px - one_px * 1000) < 0.5, "chunked mono line has the wrong width")
-
-	// Source offsets stay line-relative past the first chunk, both ways.
-	line := string(long_line[:1000])
+	// All advances are equal, so the caret must not drift between chunks.
+	one_px := text_measure(&text_state, 13.0, "a", .Mono_400).x
+	line   := string(long_line[:1000])
 	for byte_pos in ([?]int{ 0, 1, 127, 128, 129, 400, 999, 1000 }) {
 		x_px := text_x_for_byte(&text_state, 13.0, line, byte_pos, .Mono_400)
 		testing.expect(testing_ctx, abs(x_px - one_px * f32(byte_pos)) < 0.5, "caret x drifted across a chunk")
 		testing.expect_value(testing_ctx, text_byte_for_x(&text_state, 13.0, line, x_px, .Mono_400), byte_pos)
 	}
 
-	// A chunk never cuts a rune in half, with or without a space to cut at.
+	// A chunk never cuts a rune.
 	accents := strings.repeat("\u00e9", 200)
 	defer delete(accents)
 	chunk_count := 0
@@ -988,7 +991,7 @@ test_text_run_cache_swaps_banks_without_losing_live_runs :: proc(testing_ctx: ^t
 	text_init(&text_state)
 	defer text_shutdown(&text_state)
 
-	// Fill the cache many times over while one string is looked up all along, as a visible label is.
+	// Fill the cache many times while one label stays on screen.
 	expected_px := text_measure(&text_state, 13.0, "always visible", .Sans_400).x
 	name_buf: [32]u8
 	for name_idx in 0 ..< TEXT_RUN_CACHE_CAPACITY * 5 {
