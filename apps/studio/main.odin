@@ -25,6 +25,7 @@
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
       ui.odin                    Theme-agnostic immediate-mode core: flat box tree, RAD flags,
                                  2-pass non-recursive Flexbox, scroll/rect caches, anims, text edit.
+      ui_names.odin              Opt-in label + source line per box, tree walk, and text dump (tools).
       widgets.odin               Swappable 1-arg UI_Kit core controls: buttons, switches, inputs,
                                  draggable scrollbar overlay.
       inspector.odin             Hybrid reflection + dynamic-rule property inspector & enum picker.
@@ -226,6 +227,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
+import "core:strings"
 import "core:time"
 
 import fw "../../framework"
@@ -240,6 +242,16 @@ Alloc_Counter :: struct {
 	alloc_total_count: int,
 	in_frame:          bool,
 }
+
+// Start value. The tab style can be changed in the title bar while the app runs.
+STUDIO_DOCK_DESC :: fw.Dock_UI_Desc {
+	tab_style      = .Underline,
+	tab_close_mode = .Active_Or_Hover,
+}
+
+@(rodata)
+STUDIO_TAB_STYLE_NAMES := [?]string{"Underline", "Pill", "Folder"}
+#assert(len(STUDIO_TAB_STYLE_NAMES) == len(fw.Dock_Tab_Style))
 
 App_State :: struct {
 	host:           fw.App,
@@ -261,6 +273,7 @@ App_State :: struct {
 	tree_shaper_badges: [TSN_Shaper_Kind]fw.Text_Buf(16),
 	theme_kind:     fw.Theme_Kind,
 	flat_style:     bool,
+	dock_desc:      fw.Dock_UI_Desc, // Look of tabs and splitters
 	title_workspace: int, // Workspace named in the window title (-1 = not set yet)
 }
 
@@ -314,6 +327,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	app := new(App_State)
 	defer free(app)
 	app.theme_kind = theme_kind
+	app.dock_desc  = STUDIO_DOCK_DESC
 
 	model_init(&app.model)
 	defer model_shutdown(&app.model)
@@ -332,6 +346,8 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 
 	fw.dock_init(&app.dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
 	defer fw.dock_shutdown(&app.dock)
+
+	fw.ui_names_enable(&app.host.ui, true)
 
 	// Run 2 settled frames so rect_cache and layout converge before capturing PNG.
 	for _ in 0 ..< 2 {
@@ -355,6 +371,14 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	fw.rhi_set_clear_color(&app.host.rhi, fw.color_to_f32(app.host.theme.ground))
 	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
 	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
+
+	// The box tree of the same frame, next to the picture
+	tree := strings.builder_make(context.temp_allocator)
+	fw.ui_write_tree(&app.host.ui, &tree)
+	tree_path := fmt.tprintf("%s.txt", out_path)
+	if err := os.write_entire_file(tree_path, tree.buf[:]); err != nil {
+		fmt.eprintfln("shot: cannot write %s: %v", tree_path, err)
+	}
 	if ok {
 		fmt.printfln(
 			"shot_ok path=%s size=%dx%d inst=%d",
@@ -479,7 +503,7 @@ main :: proc() {
 		data      = &alloc_counter,
 	}
 
-	// Optional headless CLI modes: `--shot <out.png> [dark|light]` or `--bench [count]`
+	// Optional headless CLI modes: `--shot <out.png> [dark|light]` (plus the box tree in <out.png>.txt) or `--bench [count]`
 	if len(os.args) >= 2 {
 		if os.args[1] == "--shot" {
 			out_path := os.args[2] if len(os.args) >= 3 else "build/shot.png"
@@ -506,6 +530,7 @@ main :: proc() {
 	app := new(App_State)
 	app.theme_kind = .Light
 	app.flat_style = true
+	app.dock_desc  = STUDIO_DOCK_DESC
 	defer free(app)
 
 	model_init(&app.model)

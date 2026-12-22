@@ -72,6 +72,10 @@ Dock_View_Info :: struct {
     title:  string,
     group:  string,
     is_doc: bool,
+
+    // Set by the app at any time, shown on the tab
+    badge_count: int,  // 0 = none
+    modified:    bool, // Unsaved changes: a dot takes the place of the close button
 }
 
 Dock_Workspace :: struct {
@@ -112,6 +116,11 @@ Dock_Drag_State :: struct {
     preview_alpha:   f32,
     preview_inited:  bool,
     last_zone:       Dock_Drop_Zone,
+
+    // Slot held open in a tab strip while the tab would land there (DOCK_NODE_NIL = no slot)
+    slot_group:      i32,
+    slot_index:      int,
+    slot_width_px:   f32, // Animated
 }
 
 Dock_State :: struct {
@@ -947,23 +956,54 @@ dock_detach_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> strin
     return view_id
 }
 
-// Single source of truth for the 4 centered outer-workspace dock pills.
+DOCK_STRIP_H_PX     :: f32(30.0)  // Tab strip on top of every pane
+DOCK_GUIDE_CELL_PX  :: f32(32.0)
+DOCK_GUIDE_GAP_PX   :: f32(4.0)
+DOCK_GUIDE_REACH_PX :: f32(120.0) // An outer cell shows once the mouse is this close to its window edge
+
+DOCK_PANE_ZONES  :: [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
+DOCK_OUTER_ZONES :: [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
+
+// Cell of the drop guide: a cross in the middle of a pane, or one cell at each edge of the workspace.
+// Used for drawing and for hit testing. An empty rect means the cell is not offered.
 @(require_results)
-dock_outer_pill_rect :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
-    long_px  := 60.0 * scale
-    short_px := 22.0 * scale
-    inset_px := 4.0 * scale
-    #partial switch zone {
-    case .Outer_Left:
-        return { bounds.x_px + inset_px, bounds.y_px + (bounds.height_px - long_px) * 0.5, short_px, long_px }
-    case .Outer_Right:
-        return { bounds.x_px + bounds.width_px - short_px - inset_px, bounds.y_px + (bounds.height_px - long_px) * 0.5, short_px, long_px }
-    case .Outer_Top:
-        return { bounds.x_px + (bounds.width_px - long_px) * 0.5, bounds.y_px + inset_px, long_px, short_px }
-    case .Outer_Bottom:
-        return { bounds.x_px + (bounds.width_px - long_px) * 0.5, bounds.y_px + bounds.height_px - short_px - inset_px, long_px, short_px }
+dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
+    cell_px  := DOCK_GUIDE_CELL_PX * scale
+    step_px  := cell_px + DOCK_GUIDE_GAP_PX * scale
+    strip_px := DOCK_STRIP_H_PX * scale
+    inset_px := 8.0 * scale
+    center   := [2]f32{ area.x_px + area.width_px * 0.5, area.y_px + area.height_px * 0.5 }
+    if zone <= .Bottom do center.y += strip_px * 0.5
+
+    switch zone {
+    case .None, .Tab_Insert: return {}
+    case .Center:
+    case .Left:         center.x -= step_px
+    case .Right:        center.x += step_px
+    case .Top:          center.y -= step_px
+    case .Bottom:       center.y += step_px
+    case .Outer_Left:   center.x  = area.x_px + inset_px + cell_px * 0.5
+    case .Outer_Right:  center.x  = area.x_px + area.width_px - inset_px - cell_px * 0.5
+    case .Outer_Top:    center.y  = area.y_px + strip_px + inset_px + cell_px * 0.5 // Below the tabs, never over them
+    case .Outer_Bottom: center.y  = area.y_px + area.height_px - inset_px - cell_px * 0.5
     }
-    return {}
+    if zone <= .Bottom {
+        need_px := step_px * 3 + inset_px
+        if area.width_px < need_px || area.height_px - strip_px < need_px do return {} // Small pane: its edges still work
+    }
+    return { math.round(center.x - cell_px * 0.5), math.round(center.y - cell_px * 0.5), cell_px, cell_px }
+}
+
+@(require_results)
+dock_outer_cell_in_reach :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, cursor_px: [2]f32, scale: f32) -> bool {
+    reach_px := DOCK_GUIDE_REACH_PX * scale
+    #partial switch zone {
+    case .Outer_Left:   return cursor_px.x < bounds.x_px + reach_px
+    case .Outer_Right:  return cursor_px.x > bounds.x_px + bounds.width_px - reach_px
+    case .Outer_Top:    return cursor_px.y < bounds.y_px + reach_px
+    case .Outer_Bottom: return cursor_px.y > bounds.y_px + bounds.height_px - reach_px
+    }
+    return false
 }
 
 @(private = "file")
@@ -1035,13 +1075,11 @@ dock_hit_test_drop :: proc(
     tree := &dock.active_tree
     if !ui_rect_contains(bounds, cursor_px) do return {}
 
-    // 1. Explicit centered outer-workspace edge pills (never hijack left-aligned top-row tabs!).
+    // 1. Guide cells at the edges of the workspace.
     can_outer := tree.maximized_group == DOCK_NODE_NIL && (dock_group_count(tree) > 1 || src_tab_count > 1)
     if can_outer && bounds.width_px > 0 && bounds.height_px > 0 {
-        outer_zones := [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
-        for oz in outer_zones {
-            pill := dock_outer_pill_rect(bounds, oz, scale)
-            if ui_rect_contains(pill, cursor_px) {
+        for oz in DOCK_OUTER_ZONES {
+            if ui_rect_contains(dock_guide_cell_rect(bounds, oz, scale), cursor_px) {
                 return Dock_Drop_Target{
                     zone         = oz,
                     target_group = DOCK_NODE_NIL,
@@ -1057,7 +1095,7 @@ dock_hit_test_drop :: proc(
     r := g.rect
 
     // 2. Tab strip hit-test (same-pane reorder AND cross-pane exact-slot insert).
-    strip_h := 30.0 * scale
+    strip_h := DOCK_STRIP_H_PX * scale
     if cursor_px.y < r.y_px + strip_h {
         tab_rects  := &dock.active_tab_rects[hovered_group]
         insert_idx := g.tab_count
@@ -1098,7 +1136,15 @@ dock_hit_test_drop :: proc(
         return {}
     }
 
-    // 3. Pane body drop zones: strictly below tab strip with clamped pixel bands so wide/short
+    // 3. Guide cells in the middle of the pane.
+    for zone in DOCK_PANE_ZONES {
+        if zone == .Center && hovered_group == src_group do continue
+        if ui_rect_contains(dock_guide_cell_rect(r, zone, scale), cursor_px) {
+            return Dock_Drop_Target{ zone = zone, target_group = hovered_group, preview_rect = dock_zone_preview_rect(bounds, r, zone) }
+        }
+    }
+
+    // 4. Pane body drop zones: strictly below tab strip with clamped pixel bands so wide/short
     // or tall/narrow panes never distort the 4 edge strips.
     body_y := r.y_px + strip_h
     body_h := max(r.height_px - strip_h, 1.0)

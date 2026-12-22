@@ -70,7 +70,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			flags = { .Clickable, .Draw_Text } | max_parts,
 			size  = { size_px(32), size_px(theme.control_h_px[.Md]) },
 			style = max_style,
-			text  = ui_icon_str(.Contract if is_max else .Maximise),
+			text  = ui_icon_str(.Restore if is_max else .Maximise),
 		})
 		if max_sig.clicked {
 			os_window_toggle_maximize(&app.os, app.window)

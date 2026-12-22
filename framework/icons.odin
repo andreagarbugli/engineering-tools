@@ -31,7 +31,8 @@ UI_Icon :: enum rune {
 	Minus            = 0xe90a,
 	Check            = 0xe84c,
 	Check_Circle     = 0xe84d,
-	Maximise         = 0xe8fd,
+	Maximise         = 0xe83b, // Plain square, as in Windows: the font's own "maximise" looks like a layout symbol
+	Restore          = 0xe940, // Two overlapping squares, the pair of Maximise
 	Minimise         = 0xe908,
 	Expand           = 0xe89c,
 	Contract         = 0xe876,

@@ -293,6 +293,8 @@ UI_State :: struct {
     debug_overflow_count:     int,
     debug_duplicate_id_count: int,
 
+    names:                    ^UI_Names, // nil = off. Label and source line of every ID, for tools (ui_names.odin)
+
     // Capacity misses this frame: extra boxes are skipped, never written past the end (shown in the HUD)
     dropped_box_count:    int,
 
@@ -393,6 +395,7 @@ ui_shutdown :: proc(ui: ^UI_State) {
     delete(ui.rect_cache, ui.allocator)
     delete(ui.scroll_cache, ui.allocator)
     delete(ui.wrapped_lines, ui.allocator)
+    free(ui.names, ui.allocator)
     ui^ = {}
 }
 
@@ -494,12 +497,14 @@ ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) 
         loc_pair := [2]i32{ loc.line, loc.column }
         combined = hash.fnv64a(mem.any_to_bytes(loc_pair), combined)
     }
-    return UI_Id(combined != 0 ? combined : 1)
+    id := UI_Id(combined != 0 ? combined : 1)
+    if ui.names != nil do ui_name_record(ui.names, id, text, INDEX_NONE, loc)
+    return id
 }
 
 // Zero-alloc integer-indexed ID hash (eliminates fmt.tprintf in virtualized tables, trees, & tabs).
 @(require_results)
-ui_id_from_int :: proc(ui: ^UI_State, tag: string, index: int) -> UI_Id {
+ui_id_from_int :: proc(ui: ^UI_State, tag: string, index: int, loc := #caller_location) -> UI_Id {
     parent_seed: u64 = UI_HASH_SEED
     if ui.parent_depth > 0 {
         parent_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
@@ -510,7 +515,9 @@ ui_id_from_int :: proc(ui: ^UI_State, tag: string, index: int) -> UI_Id {
     combined := ui_hash_combine(parent_seed, tag)
     idx_u64  := u64(index)
     combined  = hash.fnv64a(mem.any_to_bytes(idx_u64), combined)
-    return UI_Id(combined != 0 ? combined : 1)
+    id := UI_Id(combined != 0 ? combined : 1)
+    if ui.names != nil do ui_name_record(ui.names, id, tag, index, loc)
+    return id
 }
 
 @(require_results)
@@ -823,6 +830,7 @@ ui_begin_frame :: proc(
     ui.debug_overflow_count     = 0
     ui.debug_duplicate_id_count = 0
     ui.dropped_box_count        = 0
+    if ui.names != nil do ui_names_begin_frame(ui.names)
     ui.cur_capture_tab          = false
     ui.frame_start_hot          = ui.hot_id
     ui.frame_start_active       = ui.active_id
@@ -1853,6 +1861,34 @@ ui_box_content_clip :: proc(ui: ^UI_State, box: ^UI_Box) -> [4]f32 {
     }
 }
 
+// Fill, border and shadow of a style as one rounded rect, also for custom draw procs.
+ui_draw_surface :: proc(ui: ^UI_State, rect: UI_Rect, clip_px: [4]f32, style: ^UI_Box_Style, parts: UI_Box_Flags) {
+    draw_bg     := .Draw_Background in parts
+    draw_border := .Draw_Border in parts
+    draw_shadow := .Draw_Shadow in parts
+    if !draw_bg && !draw_border && !draw_shadow do return
+    scale := ui.dpi_scale
+    ui_push_primitive(ui, Primitive_Instance{
+        pos_px           = { rect.x_px, rect.y_px },
+        size_px          = { rect.width_px, rect.height_px },
+        radii_px         = style.radii_px * scale,
+        borders_px       = style.borders_px if draw_border else {},
+        clip_px          = clip_px,
+        shadow_offset_px = (style.shadow_offset_px * scale) if draw_shadow else {},
+        shadow_blur_px   = (style.shadow_blur_px * scale) if draw_shadow else 0,
+        grad_stop        = style.grad_stop if draw_bg else 0,
+        fill_color       = style.fill_color if draw_bg else 0,
+        fill_color_mid   = style.fill_color_mid if draw_bg else 0,
+        fill_color_end   = style.fill_color_end if draw_bg else 0,
+        border_color     = style.border_color if draw_border else 0,
+        shadow_color     = style.shadow_color if draw_shadow else 0,
+        inset_color      = style.inset_color if draw_bg else 0,
+        inset_px         = (style.inset_px * scale) if draw_bg else 0,
+        kind             = .Rect,
+        flags            = style.flags,
+    })
+}
+
 @(private = "file")
 ui_draw_boxes :: proc(ui: ^UI_State) {
     scale := ui.dpi_scale
@@ -1878,30 +1914,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
             }
 
             if .Focus_Ring in box.flags do ring_box = i32(box_idx)
-            draw_bg     := .Draw_Background in box.flags
-            draw_border := .Draw_Border in box.flags
-            draw_shadow := .Draw_Shadow in box.flags
-            if draw_bg || draw_border || draw_shadow {
-                ui_push_primitive(ui, Primitive_Instance{
-                    pos_px           = { rect.x_px, rect.y_px },
-                    size_px          = { rect.width_px, rect.height_px },
-                    radii_px         = style.radii_px * scale,
-                    borders_px       = style.borders_px if draw_border else {},
-                    clip_px          = box.clip_px,
-                    shadow_offset_px = (style.shadow_offset_px * scale) if draw_shadow else {},
-                    shadow_blur_px   = (style.shadow_blur_px * scale) if draw_shadow else 0,
-                    grad_stop        = style.grad_stop if draw_bg else 0,
-                    fill_color       = style.fill_color if draw_bg else 0,
-                    fill_color_mid   = style.fill_color_mid if draw_bg else 0,
-                    fill_color_end   = style.fill_color_end if draw_bg else 0,
-                    border_color     = style.border_color if draw_border else 0,
-                    shadow_color     = style.shadow_color if draw_shadow else 0,
-                    inset_color      = style.inset_color if draw_bg else 0,
-                    inset_px         = (style.inset_px * scale) if draw_bg else 0,
-                    kind             = .Rect,
-                    flags            = style.flags,
-                })
-            }
+            ui_draw_surface(ui, rect, box.clip_px, &style, box.flags)
 
             if draw.custom_draw != nil {
                 draw.custom_draw(ui, box, draw.custom_draw_data)

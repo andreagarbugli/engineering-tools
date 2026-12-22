@@ -231,6 +231,8 @@ main :: proc() {
 	workspaces_bytes := transmute([]u8)string(DEMO_WORKSPACES_JSON)
 	fw.dock_init(&state.dock, views_bytes, workspaces_bytes, DEMO_WORKSPACE_ORDER[:])
 	defer fw.dock_shutdown(&state.dock)
+	fw.dock_find_view(&state.dock, "console").badge_count = 3
+	fw.dock_find_view(&state.dock, "canvas").modified     = true
 
 	fw.app_run(&host, state, demo_docking_frame)
 }

@@ -399,11 +399,15 @@ studio_build_scene :: proc(app: ^App_State) {
 		}
 
 		fw.kit_spacer(k)
-		if fw.kit_icon_button(k, "ws_reset", .Refresh, {variant = .Ghost, size = .Sm}, 14.0).clicked {
+		if fw.kit_icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm}, 14.0).clicked {
 			fw.dock_reset_workspace(&app.dock)
 		}
 		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open}, 14.0).clicked {
 			app.host.debug_hud.open = !app.host.debug_hud.open
+		}
+		tab_style := int(app.dock_desc.tab_style)
+		if fw.kit_dropdown(k, "tab_style", STUDIO_TAB_STYLE_NAMES[:], &tab_style, fw.size_fit()) {
+			app.dock_desc.tab_style = fw.Dock_Tab_Style(tab_style)
 		}
 		fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
 		theme_icon: fw.UI_Icon = .Sun if app.theme_kind == .Dark else .Moon
@@ -425,7 +429,10 @@ studio_build_scene :: proc(app: ^App_State) {
 	}
 	fw.kit_spacer(k)
 
-	fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app)
+	if checks := fw.dock_find_view(&app.dock, "checks"); checks != nil {
+		checks.badge_count = int(app.worker.latest_report.fail_count)
+	}
+	fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app, app.dock_desc)
 
 	// 3. Bottom status bar
 	if fw.kit_row(

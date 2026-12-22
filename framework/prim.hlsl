@@ -239,14 +239,27 @@ float4 ps_main(PS_Input input) : SV_Target {
                 break;
             }
 
-            // Stage 2: Outer rounded-box SDF
+            // Stage 2: Deep inside a box without gradient, hatch, inset or shadow, only the fill shows.
+            // Panels are mostly such pixels: a third of the GPU time of a studio frame on an Iris Xe.
+            [branch] if ((kind_flags & (PRIM_FEATURE_MASK | PRIM_FLAG_HATCH)) == 0) {
+                float4 widest  = max(input.radii, borders);
+                float  edge_px = max(max(widest.x, widest.y), max(widest.z, widest.w)) + 1.0;
+                float2 inside  = min(input.px_pos - box_min, box_max - input.px_pos);
+                [branch] if (min(inside.x, inside.y) > edge_px) {
+                    float4 col = unpack_rgba8(input.packed.x);
+                    out_color = float4(col.rgb * col.a, col.a);
+                    break;
+                }
+            }
+
+            // Stage 3: Outer rounded-box SDF
             float2 half_size = size_px * 0.5;
             float2 center    = box_min + half_size;
 
             float d_outer   = sd_rounded_box_4(input.px_pos - center, half_size, input.radii);
             float outer_cov = smoothstep(0.5, -0.5, d_outer);
 
-            // Stage 3 & 4: Fill, hatch, inset, & border (skipped entirely on outer drop-shadow halo pixels)
+            // Stage 4: Fill, hatch, inset, & border (skipped entirely on outer drop-shadow halo pixels)
             float4 surf_pm = 0;
             [branch] if (outer_cov > 0.0) {
                 float4 fill_col = unpack_rgba8(input.packed.x);
