@@ -186,9 +186,7 @@ code_undo_slab_store :: proc(
 code_undo_clear :: proc(state: ^Kit_Code_Editor_State) {
 	state.undo_slab_head   = 0
 	state.undo_slab_epoch += 1
-	state.undo.count       = 1
-	state.undo.head        = 0
-	state.undo.nodes[0]    = {}
+	undo_tree_clear(&state.undo)
 }
 
 @(private = "file")

@@ -12,6 +12,10 @@ import fw "../../framework"
 
 Studio_Action :: enum u32 {
 	None,
+	New,
+	Open,
+	Save,
+	Save_As,
 	Exit,
 	Undo,
 	Redo,
@@ -56,6 +60,7 @@ Studio_Action_Flag :: enum u8 {
 	Line_Above,
 	Repeats,       // While the key is held
 	Text_First,    // A text being edited has its own
+	Ends_Edit,     // The open field commits first
 	Key_Elsewhere, // The key belongs to the dock, DevTools or Windows
 }
 
@@ -75,7 +80,11 @@ Studio_Action_Info :: struct {
 @(rodata)
 STUDIO_ACTIONS := [Studio_Action]Studio_Action_Info {
 	.None            = {},
-	.Exit            = {.File, "Exit", nil, {{.F4, {.Alt}}, {}}, {.Key_Elsewhere}},
+	.New             = {.File, "New", .Document, {{.N, {.Ctrl}}, {}}, {.Ends_Edit}},
+	.Open            = {.File, "Open...", .Folder_Open, {{.O, {.Ctrl}}, {}}, {.Ends_Edit}},
+	.Save            = {.File, "Save", .Save, {{.S, {.Ctrl}}, {}}, {.Ends_Edit, .Line_Above}},
+	.Save_As         = {.File, "Save as...", nil, {{.S, {.Ctrl, .Shift}}, {}}, {.Ends_Edit}},
+	.Exit            = {.File, "Exit", nil, {{.F4, {.Alt}}, {}}, {.Key_Elsewhere, .Ends_Edit, .Line_Above}},
 	.Undo            = {.Edit, "Undo", .Undo, {{.Z, {.Ctrl}}, {}}, {.Repeats, .Text_First}},
 	.Redo            = {.Edit, "Redo", .Redo, {{.Y, {.Ctrl}}, {.Z, {.Ctrl, .Shift}}}, {.Repeats, .Text_First}},
 	.Add_Stream      = {.Edit, "Add stream", .Plus, {}, {.Line_Above}},
@@ -172,6 +181,12 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 	info := STUDIO_ACTIONS[action]
 	fw.app_request_redraw(host)
 
+	if .Ends_Edit in info.flags && host.ui.text_edit.id != fw.UI_ID_NIL {
+		host.ui.focus_id  = fw.UI_ID_NIL // The field commits in this frame, and the action follows
+		app.picked_action = action
+		return
+	}
+
 	// Whoever has the key also does the work: press it for them.
 	if .Text_First in info.flags && studio_is_editing_text(app) || .Key_Elsewhere in info.flags && action != .Exit {
 		fw.os_event_push(&host.os.events, {
@@ -186,7 +201,11 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 
 	switch action {
 	case .None, .Devtools, .Next_Tab, .Close_Tab:
-	case .Exit:          fw.os_window_close(&host.os, host.window)
+	case .New:           studio_leave(app, .New)
+	case .Open:          studio_leave(app, .Open)
+	case .Save:          _ = studio_save(app)
+	case .Save_As:       _ = studio_save(app, ask_path = true)
+	case .Exit:          studio_leave(app, .Exit)
 	case .Undo:          cmd_push(&app.cmds, Cmd_Undo{})
 	case .Redo:          cmd_push(&app.cmds, Cmd_Redo{})
 	case .Delete_Stream: cmd_push(&app.cmds, Cmd_Delete_Stream{id = app.model.selected_stream})
@@ -222,8 +241,10 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 
 // Before the frame, so nothing in it takes these keys.
 studio_handle_keys :: proc(app: ^App_State) {
+	if app.leaving != .None || app.problem.len > 0 do return // The question has the keys
 	events := &app.host.os.events
 	for &info, action in STUDIO_ACTIONS {
+		if app.keys_open && action != .Show_Keys do continue
 		if .Key_Elsewhere in info.flags || .Text_First in info.flags && studio_is_editing_text(app) do continue
 		for chord in info.keys {
 			if chord.key != .None && fw.input_consume_key_press(events, chord.key, chord.mods, .Repeats in info.flags) {
@@ -256,6 +277,12 @@ studio_menu_bar :: proc(app: ^App_State, k: fw.UI_Kit) {
 	}
 }
 
+studio_centered_rect :: proc(ui: ^fw.UI_State, size_lp: [2]f32) -> fw.UI_Rect {
+	size_px := size_lp * ui.dpi_scale
+	pos_px  := (ui.viewport_size_px - size_px) * 0.5
+	return {pos_px.x, pos_px.y, size_px.x, size_px.y}
+}
+
 KEYS_PANEL_W_LP      :: f32(340)
 KEYS_PANEL_ROW_H_LP  :: f32(22)
 KEYS_PANEL_HEAD_H_LP :: f32(38)
@@ -267,10 +294,8 @@ studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 
 	row_count := 0
 	for &info in STUDIO_ACTIONS do row_count += int(info.keys[0].key != .None)
-	view_lp := ui.viewport_size_px / ui.dpi_scale
-	size_lp := [2]f32{KEYS_PANEL_W_LP, min(KEYS_PANEL_HEAD_H_LP + f32(row_count) * KEYS_PANEL_ROW_H_LP + margin, view_lp.y - margin * 2)}
-	pos_lp  := (view_lp - size_lp) * 0.5
-	rect    := fw.UI_Rect{pos_lp.x * ui.dpi_scale, pos_lp.y * ui.dpi_scale, size_lp.x * ui.dpi_scale, size_lp.y * ui.dpi_scale}
+	room_lp := ui.viewport_size_px.y / ui.dpi_scale - margin * 2
+	rect    := studio_centered_rect(ui, {KEYS_PANEL_W_LP, min(KEYS_PANEL_HEAD_H_LP + f32(row_count) * KEYS_PANEL_ROW_H_LP + margin, room_lp)})
 
 	closes := false
 	if fw.ui_overlay(ui, {id = "keys_panel", floating_rect = rect, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {

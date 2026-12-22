@@ -473,6 +473,8 @@ studio_build_scene :: proc(app: ^App_State) {
 		},
 	) {
 		ws_name := app.dock.templates[app.dock.active_workspace].name
+		is_changed := project_revisions(app) != app.project.saved_revisions
+		fw.kit_label_f(k, "%s%s", project_name(app), " (not saved)" if is_changed else "", tone = .Primary)
 		fw.kit_label_f(k, "Workspace: %s", ws_name, tone = .Secondary)
 		fw.kit_mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
 		fw.kit_spacer(k)
@@ -480,6 +482,7 @@ studio_build_scene :: proc(app: ^App_State) {
 	}
 
 	studio_keys_panel(app, k)
+	studio_question_panel(app, k)
 }
 
 TREE_ID_ROOT :: u64(1)

@@ -1,11 +1,15 @@
 package framework
 
+import "core:fmt"
+import core_os "core:os"
+
 // =================================================================================================
 // OS & Window State
 // =================================================================================================
 
 OS_WINDOW_CAPACITY    :: 16
 OS_TITLE_BAR_RECT_CAP :: 64
+OS_PATH_MAX           :: 1024 // In bytes of UTF-8
 
 OS_WINDOW_WIDTH_MIN_PX  :: f32(320)
 OS_WINDOW_HEIGHT_MIN_PX :: f32(200)
@@ -23,6 +27,11 @@ OS_Window_Handle :: struct {
     gen:   u16, // Bumped on create and destroy; 0 = invalid
 }
 
+OS_File_Dialog :: enum u8 {
+    Open,
+    Save,
+}
+
 OS_Native_Window :: struct {
     using impl: _OS_Native_Window,
 }
@@ -34,6 +43,7 @@ OS_Window_Desc :: struct {
     min_width_px:     f32,  // 0 -> default
     min_height_px:    f32,  // 0 -> default
     custom_title_bar: bool, // Frameless, with Win11 snap layouts
+    asks_to_close:    bool, // Closing only sets `close_requested`
 }
 
 OS_Window_Flag :: enum u32 {
@@ -42,6 +52,7 @@ OS_Window_Flag :: enum u32 {
     Maximized,
     Dark_Frame,
     Text_Input, // The input method (IME) may open
+    Asks_To_Close,
 }
 OS_Window_Flags :: bit_set[OS_Window_Flag]
 
@@ -53,6 +64,7 @@ OS_Window :: struct {
     dpi_scale:                   f32,
     min_size_px:                 [2]f32,
     is_minimized:                bool,
+    close_requested:             bool,
     needs_resize:                bool,
     flags:                       OS_Window_Flags,
 
@@ -103,4 +115,19 @@ os_window_get :: proc(os: ^OS_State, handle: OS_Window_Handle) -> ^OS_Window {
 @(require_results)
 os_should_quit :: proc(os: ^OS_State) -> bool {
     return os.should_quit
+}
+
+// The old file stays until the new one is complete and on the disk, also in a crash or a power cut.
+@(require_results)
+os_replace_file :: proc(path: string, data: []u8) -> core_os.Error {
+    temp_path := fmt.tprintf("%s.new", path)
+    file, open_err := core_os.create(temp_path)
+    if open_err != nil do return open_err
+
+    _, err := core_os.write(file, data)
+    if err == nil do err = core_os.sync(file)
+    if close_err := core_os.close(file); err == nil do err = close_err
+    if err == nil do err = core_os.rename(temp_path, path)
+    if err != nil do _ = core_os.remove(temp_path)
+    return err
 }

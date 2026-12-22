@@ -231,7 +231,13 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     result: w32.LRESULT = 0
     switch msg {
     case w32.WM_CLOSE:
-        w32.DestroyWindow(hwnd)
+        if .Asks_To_Close in win.flags {
+            win.close_requested = true
+            os.needs_redraw     = true
+            if win.is_minimized do w32.ShowWindow(hwnd, w32.SW_RESTORE) // Or nobody sees the question
+        } else {
+            w32.DestroyWindow(hwnd)
+        }
 
     case w32.WM_DESTROY:
         win.occupied = false
@@ -670,7 +676,7 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         gen         = next_gen,
         occupied    = true,
         dpi_scale   = dpi_scale,
-        flags       = { .Custom_Title_Bar } if desc.custom_title_bar else {},
+        flags       = ({ .Custom_Title_Bar } if desc.custom_title_bar else {}) + ({ .Asks_To_Close } if desc.asks_to_close else {}),
         min_size_px = {
             desc.min_width_px if desc.min_width_px > 0 else OS_WINDOW_WIDTH_MIN_PX,
             desc.min_height_px if desc.min_height_px > 0 else OS_WINDOW_HEIGHT_MIN_PX,
@@ -802,6 +808,36 @@ os_window_set_title :: proc(os: ^OS_State, handle: OS_Window_Handle, title: stri
     win := os_window_get(os, handle)
     title_wstr := w32.utf8_to_wstring(title)
     w32.SetWindowTextW(win.hwnd, title_wstr)
+}
+
+// Blocks until the user has answered, so only between frames. "" = cancelled.
+@(require_results)
+os_file_dialog :: proc(os: ^OS_State, handle: OS_Window_Handle, kind: OS_File_Dialog, type_name, extension, path: string) -> string {
+    path_wstr: [OS_PATH_MAX / 3]u16 // At most 3 bytes each in UTF-8, so the result fits
+    _ = w32.utf8_to_utf16(path_wstr[:len(path_wstr) - 1], path)
+    for &unit in path_wstr do if unit == '/' do unit = '\\' // The dialog does not open with a `/` in the name
+    filter := fmt.tprintf("%s (*.%s)\x00*.%s\x00All files\x00*.*\x00", type_name, extension, extension)
+    desc   := w32.OPENFILENAMEW{
+        lStructSize = size_of(w32.OPENFILENAMEW),
+        hwndOwner   = os_window_get(os, handle).hwnd,
+        lpstrFilter = w32.utf8_to_wstring(filter),
+        lpstrFile   = raw_data(path_wstr[:]),
+        nMaxFile    = len(path_wstr),
+        lpstrDefExt = w32.utf8_to_wstring(extension),
+        Flags       = w32.OFN_EXPLORER | w32.OFN_NOCHANGEDIR | w32.OFN_HIDEREADONLY,
+    }
+    picked: w32.BOOL
+    switch kind {
+    case .Open:
+        desc.Flags |= w32.OFN_FILEMUSTEXIST | w32.OFN_PATHMUSTEXIST
+        picked      = w32.GetOpenFileNameW(&desc)
+    case .Save:
+        desc.Flags |= w32.OFN_OVERWRITEPROMPT
+        picked      = w32.GetSaveFileNameW(&desc)
+    }
+    if !picked do return ""
+    result, err := w32.utf16_to_utf8(path_wstr[:], context.temp_allocator)
+    return result if err == nil else ""
 }
 
 os_window_minimize :: proc(os: ^OS_State, handle: OS_Window_Handle) {

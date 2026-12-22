@@ -278,6 +278,11 @@ App_State :: struct {
 	title_workspace: int, // -1 = not set yet
 	picked_action:   Studio_Action, // By a button or menu, runs before the next frame
 	keys_open:       bool,
+	project:         Project_State,
+	leaving:         Studio_Leave,  // Waits for the answer about unsaved changes
+	answer:          Studio_Answer,
+	problem_title:   fw.Text_Buf(128),
+	problem:         fw.Text_Buf(256), // "" = none
 }
 
 alloc_counter: Alloc_Counter
@@ -555,6 +560,7 @@ main :: proc() {
 			devtools         = .Always,
 			debug_hud_key    = STUDIO_ACTIONS[.Devtools].keys[0].key,
 			custom_title_bar = true,
+			asks_to_close    = true,
 			prim_capacity    = STUDIO_PRIM_COUNT_MAX,
 		},
 	) {
@@ -569,6 +575,8 @@ main :: proc() {
 		studio_layout_load(&app.dock)
 		defer studio_layout_save(&app.dock)
 		app.title_workspace = -1
+		app.project.saved_revisions = project_revisions(app) // The sample data is no loss
+		if len(os.args) >= 2 do studio_open(app, os.args[1]) // A double click on a project
 
 		fw.app_set_live_resize(&app.host, proc(host: ^fw.App, user_data: rawptr) {
 				app := cast(^App_State)user_data
@@ -586,8 +594,11 @@ main :: proc() {
 			if worker_pump(&app.worker, &app.model) {
 				fw.app_request_redraw(&app.host)
 			}
-			studio_run_action(app, app.picked_action)
+			if fw.app_take_close_request(&app.host) do app.picked_action = .Exit
+			picked := app.picked_action
 			app.picked_action = .None
+			studio_run_action(app, picked)
+			studio_take_answer(app)
 			studio_handle_keys(app)
 			if fw.os_should_quit(&app.host.os) do break
 

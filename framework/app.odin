@@ -36,6 +36,7 @@ App_Desc :: struct {
     debug_hud_key:     Key_Code,   // .None -> .F11
     quit_on_escape:    bool,       // If nothing in the UI used it
     custom_title_bar:  bool,       // Draw it with kit_title_bar
+    asks_to_close:     bool,       // See app_take_close_request
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -156,6 +157,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
         height_px        = desc.height_px if desc.height_px > 0 else APP_DEFAULT_HEIGHT_PX,
         title            = desc.title if len(desc.title) > 0 else "App",
         custom_title_bar = desc.custom_title_bar,
+        asks_to_close    = desc.asks_to_close,
     })
     if !win_ok do return false
     app.window = win
@@ -225,6 +227,19 @@ app_draw_drop_warning :: proc(app: ^App) {
     fill    := app.theme.over
     prim_push(prims, { pos_px = at_px, size_px = text_px + pad_px * 2, radii_px = radii_all(4 * scale), fill_color = fill, kind = .Rect })
     _ = ui_draw_text(ui, at_px + pad_px, font_px, color_more_readable(fill, rgba8(0, 0, 0, 255), rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
+}
+
+// The user wants to close the window: Alt+F4, the close button or the taskbar. The app answers with app_quit, or not.
+@(require_results)
+app_take_close_request :: proc(app: ^App) -> bool {
+    win := os_window_get(&app.os, app.window)
+    defer win.close_requested = false
+    return win.close_requested
+}
+
+// The current step is the last one.
+app_quit :: proc(app: ^App) {
+    app.os.should_quit = true
 }
 
 app_request_redraw :: proc(app: ^App) {

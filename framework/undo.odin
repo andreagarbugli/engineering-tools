@@ -40,6 +40,12 @@ undo_tree_shutdown :: proc(tree: ^Undo_Tree($T), allocator := context.allocator)
     tree^ = {}
 }
 
+undo_tree_clear :: proc(tree: ^Undo_Tree($T)) {
+	tree.nodes[0] = {}
+	tree.count    = 1
+	tree.head     = 0
+}
+
 undo_tree_can_undo :: proc(tree: ^Undo_Tree($T)) -> bool {
     return tree.head != UNDO_NODE_SENTINEL
 }

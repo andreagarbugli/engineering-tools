@@ -69,6 +69,23 @@ kit_parse_field_tag :: proc(field_name: string, tag: reflect.Struct_Tag) -> Kit_
     return rule
 }
 
+// For data from a file: the label of the first number outside the limits of its `ui` tag, "" = all fine.
+@(require_results)
+kit_field_out_of_range :: proc(data: any) -> (label: string) {
+    for field in reflect.struct_fields_zipped(data.id) {
+        rule := kit_parse_field_tag(field.name, field.tag)
+        if !rule.has_range do continue
+        value, is_number := reflect.as_f64(reflect.struct_field_value(data, field))
+        if !is_number do continue
+        if field.type.id == f32 { // 0.001 as f32 is not quite 0.001
+            rule.min_f64 = f64(f32(rule.min_f64))
+            rule.max_f64 = f64(f32(rule.max_f64))
+        }
+        if value < rule.min_f64 || value > rule.max_f64 do return rule.label
+    }
+    return ""
+}
+
 @(private = "file")
 kit_enum_read_i64 :: proc(ptr: rawptr, size_bytes: int, signed: bool) -> i64 {
     switch size_bytes {

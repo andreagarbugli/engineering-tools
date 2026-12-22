@@ -227,6 +227,24 @@ model_rebuild_active_ids :: proc(m: ^Project_Model) {
     }
 }
 
+// Replaces all streams and starts a new history. The ids of the old streams stop working.
+model_load :: proc(m: ^Project_Model, records: []Stream_Record) {
+    for &slot in m.streams do slot.occupied = false
+    m.next_alloc_hint = 0
+    for &record in records {
+        slot := &m.streams[record.id]
+        slot.gen     += 1
+        if slot.gen == 0 do slot.gen = 1
+        slot.occupied = true
+        slot.data     = stream_from_record(&record)
+        m.next_alloc_hint = max(m.next_alloc_hint, record.id + 1)
+    }
+    m.next_alloc_hint %= u32(len(m.streams))
+    fw.undo_tree_clear(&m.history)
+    m.revision += 1 // Never back to 1: the table, the tree and the checks compare it
+    model_rebuild_active_ids(m)
+}
+
 @(private = "file")
 model_apply_node_delta :: proc(m: ^Project_Model, delta: Model_Undo_Delta, forward: bool) {
     slot := &m.streams[delta.id.index]
