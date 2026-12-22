@@ -28,15 +28,12 @@ Kit_Tree_Desc :: struct {
 	flags:          Kit_Tree_Flags,
 	row_height_px:  f32,    // 0 -> 22.0 px
 	indent_step_px: f32,    // 0 -> 14.0 px
-	chevron_open:   string, // "" -> "v"
-	chevron_closed: string, // "" -> ">"
 }
 
 Kit_Tree_Result :: struct {
 	clicked_id: u64,
 	toggled_id: u64,
 }
-
 
 kit_tree :: proc(
 	kit: UI_Kit,
@@ -53,12 +50,11 @@ kit_tree :: proc(
 	scale          := ui.dpi_scale
 	row_height_px  := desc.row_height_px if desc.row_height_px > 0 else 22.0
 	indent_step_px := desc.indent_step_px if desc.indent_step_px > 0 else 14.0
-	chevron_open   := desc.chevron_open if len(desc.chevron_open) > 0 else "v"
-	chevron_closed := desc.chevron_closed if len(desc.chevron_closed) > 0 else ">"
 
 	if kit_scroll_col(kit, {id = id_str, width = size_grow(), height = size_grow()}, loc) {
 		scroll_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
 		visible_range := kit_list_range(ui, scroll_id, len(rows), row_height_px)
+		has_focus     := len(rows) > 0 && ui_focusable(ui, scroll_id)
 
 		if visible_range.top_spacer_px > 0 {
 			_ = ui_push_box(
@@ -84,12 +80,16 @@ kit_tree :: proc(
 			}
 
 			row_style := UI_Box_Style{
-				radii_px = radii_all(4),
+				radii_px = radii_all(theme.radius_item_px),
 			}
 			if is_selected {
 				row_style.fill_color = theme.sel1
-			} else if row_signal.hovered {
-				row_style.fill_color = theme.face1
+				if has_focus && ui.focus_by_keyboard {
+					row_style.borders_px   = borders_all(1)
+					row_style.border_color = theme.focus
+				}
+			} else if row_signal.hovered_within {
+				row_style.fill_color = theme.hover
 			}
 
 			if ui_row(
@@ -153,10 +153,10 @@ kit_tree :: proc(
 							id    = chevron_id,
 							flags = {.Clickable, .Draw_Text},
 							size  = {size_px(16), size_px(16)},
-							text  = chevron_open if .Expanded in row.flags else chevron_closed,
+							text  = ui_icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
 							style = UI_Box_Style{
-								font_id       = .Mono_500,
-								font_size_px  = 10.5,
+								font_id       = .Icons,
+								font_size_px  = 13.0,
 								text_centered = true,
 								text_color    = theme.ink if chevron_signal.hovered else theme.dim,
 							},
@@ -182,7 +182,7 @@ kit_tree :: proc(
 						text  = row.label,
 						style = UI_Box_Style{
 							font_id        = .Sans_500 if (is_selected || .HasChildren in row.flags) else .Sans_400,
-							font_size_px   = 12.0,
+							font_size_px   = theme.text_px[.Control],
 							text_vcentered = true,
 							text_overflow  = .Ellipsis,
 							text_color     = theme.lime_line if is_selected else (theme.ink if .HasChildren in row.flags else theme.ink2),
@@ -191,7 +191,7 @@ kit_tree :: proc(
 				)
 
 				if len(row.badge) > 0 {
-					kit_mono(kit, row.badge, .Dim, 10.5)
+					kit_mono(kit, row.badge, .Dim, theme.text_px[.Caption])
 				}
 				// Reserve trailing gutter in overlay modes so badges never collide with the scrollbar thumb.
 				if ui.scrollbar_mode != .Gutter {
@@ -216,8 +216,11 @@ kit_tree :: proc(
 			)
 		}
 
-		// Keyboard navigation (Up/Down/Left/Right) + auto-scroll when tree has focus.
-		if ui.focus_id == scroll_id && ui.text_edit.id == UI_ID_NIL && !ui_has_modal(ui) && len(rows) > 0 {
+		// Keyboard navigation (arrows, Home/End, Page keys, Enter folds) + auto-scroll when tree has focus.
+		if has_focus {
+			row_h_phys := row_height_px * max(scale, 0.25)
+			_, _, view_px, _ := ui_scroll_info(ui, scroll_id)
+			page_rows  := max(int(view_px.y / row_h_phys) - 1, 1)
 			cur_idx := -1
 			for scan_idx in 0 ..< len(rows) {
 				if rows[scan_idx].id == selected_id {
@@ -231,6 +234,20 @@ kit_tree :: proc(
 				next_idx = 0 if cur_idx < 0 else min(cur_idx + 1, len(rows) - 1)
 			} else if input_consume_key_press(ui.events, .Up, {}, true) {
 				next_idx = 0 if cur_idx < 0 else max(cur_idx - 1, 0)
+			} else if input_consume_key_press(ui.events, .Page_Down, {}, true) {
+				next_idx = min(max(cur_idx, 0) + page_rows, len(rows) - 1)
+			} else if input_consume_key_press(ui.events, .Page_Up, {}, true) {
+				next_idx = max(cur_idx - page_rows, 0)
+			} else if input_consume_key_press(ui.events, .Home) {
+				next_idx = 0
+			} else if input_consume_key_press(ui.events, .End) {
+				next_idx = len(rows) - 1
+			} else if cur_idx >= 0 && input_consume_key_press(ui.events, .Enter) {
+				if .HasChildren in rows[cur_idx].flags {
+					result.toggled_id = rows[cur_idx].id
+				} else {
+					result.clicked_id = rows[cur_idx].id
+				}
 			} else if cur_idx >= 0 && input_consume_key_press(ui.events, .Right) {
 				cur_row := rows[cur_idx]
 				if .HasChildren in cur_row.flags && .Expanded not_in cur_row.flags {
@@ -254,17 +271,7 @@ kit_tree :: proc(
 
 			if next_idx >= 0 && next_idx != cur_idx {
 				result.clicked_id = rows[next_idx].id
-				offset_px, _, view_px, has_scroll := ui_scroll_info(ui, scroll_id)
-				if has_scroll && view_px.y > 0 {
-					row_h_phys := row_height_px * max(scale, 0.25)
-					row_top_px := f32(next_idx) * row_h_phys
-					row_bot_px := row_top_px + row_h_phys
-					if row_top_px < offset_px.y {
-						ui_scroll_set_y(ui, scroll_id, row_top_px)
-					} else if row_bot_px > offset_px.y + view_px.y {
-						ui_scroll_set_y(ui, scroll_id, row_bot_px - view_px.y)
-					}
-				}
+				ui_scroll_show_range(ui, scroll_id, f32(next_idx) * row_h_phys, f32(next_idx + 1) * row_h_phys)
 			}
 		}
 	}

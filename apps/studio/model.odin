@@ -65,11 +65,12 @@ Command_Queue :: struct {
     count: u32,
 }
 
-cmd_push :: proc(q: ^Command_Queue, cmd: App_Command) -> bool {
-    if q.count >= CMD_QUEUE_CAPACITY do return false
+// One frame can hold a handful of clicks and shortcuts, never CMD_QUEUE_CAPACITY of them: a full queue
+// means a view pushes commands without being asked, and dropping one would lose a user's edit.
+cmd_push :: proc(q: ^Command_Queue, cmd: App_Command) {
+    assert(q.count < CMD_QUEUE_CAPACITY, "command queue full: a view pushes commands every frame")
     q.items[q.count] = cmd
     q.count += 1
-    return true
 }
 
 // =================================================================================================
@@ -153,9 +154,9 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
         name_str := fmt.tprintf("PLC_Axis_%04d_Cyclic", i + 1)
         period   := periods[i % u32(len(periods))]
         // Seed occasional intentional jitter violations so the Checks worker finds real diagnostics.
-        jitter := f32(period) * 0.0001
+        jitter := f32(f64(period) * 0.0001) // In f64, so 250 us gives the f32 that reads 0.025, not 0.024999999
         if i % 37 == 5 {
-            jitter = f32(period) * 0.0008 // Past 50% period limit -> Error
+            jitter = f32(f64(period) * 0.0008) // Past 50% period limit -> Error
         }
         stream := TSN_Stream{
             name            = fw.text_buf_make(64, name_str),

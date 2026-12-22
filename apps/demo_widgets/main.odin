@@ -54,6 +54,7 @@ Widgets_Demo_State :: struct {
 	tex_rtt_scope:    fw.RHI_Texture_Handle,
 	tex_kodak_png:    fw.RHI_Texture_Handle,
 	tex_dice_qoi:     fw.RHI_Texture_Handle,
+	device_generation: u32,
 	animate_rtt:      bool,
 	rtt_phase_rad:    f32,
 }
@@ -194,18 +195,14 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		count += 1
 	}
 
-	clear_rgba := host.theme.ground_f32
+	clear_rgba := fw.color_to_f32(host.theme.ground)
 	fw.rhi_submit_to_texture(&host.rhi, state.tex_rtt_scope, scope_prims[:count], clear_rgba)
 }
 
 demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) && host.ui.text_edit.id == fw.UI_ID_NIL {
-		if state.show_modal {
-			state.show_modal = false
-		} else {
-			host.os.should_quit = true
-			return
-		}
+	if state.device_generation != host.device_generation {
+		state.device_generation = host.device_generation
+		demo_create_textures(&host.rhi, state) // The GPU was reset: every texture went with it
 	}
 
 	theme := fw.theme_make_dark() if state.dark_theme else fw.theme_make_light()
@@ -268,8 +265,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					modes := [?]fw.UI_Text_Overflow{.Wrap_Word, .Wrap_Char, .Ellipsis, .Ellipsis_Middle, .Clip}
 					names := [?]string{"Wrap Word", "Wrap Char", "Ellipsis", "Mid Ellipsis", "Clip"}
 					for mode_idx in 0 ..< len(modes) {
-						variant: fw.Kit_Button_Variant = .Primary if state.overflow_mode == modes[mode_idx] else .Ghost
-						if fw.kit_button(kit, names[mode_idx], {variant = variant, size = .Sm}).clicked {
+						if fw.kit_button(kit, names[mode_idx], {variant = .Ghost, size = .Sm, selected = state.overflow_mode == modes[mode_idx]}).clicked {
 							state.overflow_mode = modes[mode_idx]
 						}
 					}
@@ -328,7 +324,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					dd_opts := [?]string{"Strict Priority", "TAS 802.1Qbv", "CBS 802.1Qav", "ATS 802.1Qcr"}
 					if fw.kit_row(kit, {id = "dd_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_label(kit, "Traffic Shaper", .Secondary)
-						_ = fw.kit_dropdown(kit, "shaper_dd", dd_opts[:], &state.dropdown_idx)
+						_ = fw.kit_dropdown(kit, "shaper_dd", dd_opts[:], &state.dropdown_idx, fw.size_px(160))
 					}
 				}
 
@@ -356,11 +352,11 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					_ = fw.kit_text_field(kit, "txt_in", &state.text_value, "Type here...")
 
 					fw.kit_paragraph(kit, "Unsigned Integer Field (10 .. 10000)", .Dim)
-					_ = fw.kit_u32_field(kit, "u32_in", &state.int_value, 10, 10000, "ms")
+					_ = fw.kit_int_field(kit, "u32_in", &state.int_value, 10, 10000, "ms")
 				}
 				if fw.kit_section(kit, "Advanced Voltage", &state.section_advanced) {
 					fw.kit_paragraph(kit, "Float Field (0.01 .. 100.0)", .Dim)
-					_ = fw.kit_f32_field(kit, "f32_in", &state.float_value, 0.01, 100.0, "V")
+					_ = fw.kit_float_field(kit, "f32_in", &state.float_value, 0.01, 100.0, "V")
 				}
 			}
 
@@ -442,15 +438,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			width_px  = modal_w,
 			height_px = modal_h,
 		}
-		modal_style := fw.UI_Box_Style{
-			fill_color       = kit.theme.menu,
-			border_color     = kit.theme.lime_line,
-			borders_px       = fw.borders_all(1),
-			radii_px         = fw.radii_all(8),
-			shadow_color     = kit.theme.pop_shadow,
-			shadow_offset_px = {0, 10},
-			shadow_blur_px   = 24,
-		}
+		modal_style := fw.style_popover(kit.theme)
+		modal_style.border_color = kit.theme.lime_line
 		if fw.ui_overlay(kit.ui, {id = "demo_modal", floating_rect = modal_rect, pad_px = {16, 14}, gap_px = 10, style = modal_style}, modal = true) {
 			fw.kit_heading(kit, "Modal Overlay Active", 14.0)
 			fw.kit_paragraph(kit, "Background buttons and scrolling are occluded automatically while this modal is open. Press Esc or click Close.", .Secondary)
@@ -461,13 +450,14 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					state.show_modal = false
 				}
 			}
+			if fw.input_consume_key_press(&host.os.events, .Escape) do state.show_modal = false
 		}
 	}
 }
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1060, height_px = 680, title = "Demo — Widgets Gallery"}) {
+	if !fw.app_init(&host, {width_px = 1060, height_px = 680, title = "Demo — Widgets Gallery", quit_on_escape = true}) {
 		fmt.eprintln("demo_widgets: app_init failed")
 		return
 	}

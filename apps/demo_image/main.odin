@@ -18,6 +18,7 @@ Image_Viewer_State :: struct {
 	auto_nearest:     bool,
 	show_checker:     bool,
 	tex_checker:      fw.RHI_Texture_Handle,
+	device_generation: u32,
 }
 
 load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
@@ -116,10 +117,17 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 	})
 }
 
+viewer_load_textures :: proc(rhi: ^fw.RHI_State, state: ^Image_Viewer_State) {
+	state.textures[0] = load_test_asset(rhi, "assets/test/kodim23.png")
+	state.textures[1] = load_test_asset(rhi, "assets/test/dice.qoi")
+	state.textures[2] = load_test_asset(rhi, "assets/test/dice.png")
+	state.tex_checker = make_checker_texture(rhi)
+}
+
 viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
+	if state.device_generation != host.device_generation {
+		state.device_generation = host.device_generation
+		viewer_load_textures(&host.rhi, state) // The GPU was reset: every texture went with it
 	}
 
 	kit := fw.app_kit(host)
@@ -155,7 +163,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			fw.kit_switch(kit, "Pixel Grid >=4x", &state.auto_nearest)
 			fw.kit_switch(kit, "Alpha Grid", &state.show_checker)
 			fw.kit_spacer(kit)
-			if fw.kit_button(kit, "HUD (F11)", { variant = .Primary if host.debug_hud.open else .Ghost, size = .Sm }).clicked {
+			if fw.kit_button(kit, "HUD (F11)", { variant = .Ghost, size = .Sm, selected = host.debug_hud.open }).clicked {
 				host.debug_hud.open = !host.debug_hud.open
 			}
 		}
@@ -191,6 +199,13 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 
 			img_w := f32(tex_w) * state.zoom
 			img_h := f32(tex_h) * state.zoom
+			// Some of the image always stays in view, or a long drag loses it for good.
+			keep_px  := 48.0 * max(host.ui.dpi_scale, 0.25)
+			limit_px := [2]f32{
+				max((img_w + view_sig.rect.width_px) * 0.5 - keep_px, 0),
+				max((img_h + view_sig.rect.height_px) * 0.5 - keep_px, 0),
+			}
+			state.pan_px = { clamp(state.pan_px.x, -limit_px.x, limit_px.x), clamp(state.pan_px.y, -limit_px.y, limit_px.y) }
 			img_rect = fw.UI_Rect{
 				x_px      = math.round(view_center.x - img_w * 0.5 + state.pan_px.x),
 				y_px      = math.round(view_center.y - img_h * 0.5 + state.pan_px.y),
@@ -243,7 +258,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 1120, height_px = 720, title = "Demo — GPU Image Viewer" }) {
+	if !fw.app_init(&host, { width_px = 1120, height_px = 720, title = "Demo — GPU Image Viewer", quit_on_escape = true }) {
 		fmt.eprintln("demo_image: app_init failed")
 		return
 	}
@@ -257,10 +272,7 @@ main :: proc() {
 		auto_nearest = true,
 		show_checker = true,
 	}
-	state.textures[0] = load_test_asset(&host.rhi, "assets/test/kodim23.png")
-	state.textures[1] = load_test_asset(&host.rhi, "assets/test/dice.qoi")
-	state.textures[2] = load_test_asset(&host.rhi, "assets/test/dice.png")
-	state.tex_checker = make_checker_texture(&host.rhi)
+	viewer_load_textures(&host.rhi, &state)
 
 	fw.app_run(&host, &state, viewer_frame)
 }

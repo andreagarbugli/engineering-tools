@@ -99,8 +99,7 @@ demo_draw_dock_view :: proc(user_data: rawptr, kit: fw.UI_Kit, view_id: string, 
 		if fw.kit_row(kit, {id = "flex_ctrl", gap_px = 6, cross_align = .Center}) {
 			fw.kit_mono(kit, "Cross Align:", .Dim, 11.0)
 			for idx in 0 ..< len(aligns) {
-				variant: fw.Kit_Button_Variant = .Primary if state.flex_align_idx == idx else .Ghost
-				if fw.kit_button(kit, align_names[idx], {variant = variant, size = .Sm}).clicked {
+				if fw.kit_button(kit, align_names[idx], {variant = .Ghost, size = .Sm, selected = state.flex_align_idx == idx}).clicked {
 					state.flex_align_idx = idx
 					changed = true
 				}
@@ -177,11 +176,6 @@ demo_draw_dock_view :: proc(user_data: rawptr, kit: fw.UI_Kit, view_id: string, 
 }
 
 demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) && !state.dock.drag.active && !fw.ui_has_modal(&host.ui) {
-		host.os.should_quit = true
-		return
-	}
-
 	host.theme = fw.theme_make_dark() if state.dark_theme else fw.theme_make_light()
 
 	state.dock_desc.flags = {}
@@ -202,7 +196,7 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 		}
 		fw.kit_spacer(kit)
 		if fw.kit_button(kit, "Reset Layout", {size = .Sm}).clicked {
-			fw.dock_select_workspace(&state.dock, state.dock.active_workspace)
+			fw.dock_reset_workspace(&state.dock)
 		}
 		fw.kit_switch(kit, "Dark", &state.dark_theme)
 	}
@@ -221,7 +215,7 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1180, height_px = 720, title = "Demo — Layout & Docking Playground"}) {
+	if !fw.app_init(&host, {width_px = 1180, height_px = 720, title = "Demo — Layout & Docking Playground", quit_on_escape = true}) {
 		fmt.eprintln("demo_docking: app_init failed")
 		return
 	}

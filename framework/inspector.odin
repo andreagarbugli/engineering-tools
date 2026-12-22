@@ -107,7 +107,7 @@ kit_enum_picker_any :: proc(
     cur_name := ti_enum.names[cur_idx]
 
     if read_only {
-        kit_mono(kit, cur_name, .Dim, 12.0, loc)
+        kit_mono(kit, cur_name, .Dim, 0, loc)
         return false
     }
 
@@ -125,7 +125,7 @@ kit_readonly_value :: proc(kit: UI_Kit, id_str: string, text: string, unit: stri
     if ui_row(kit.ui, { id = fmt.tprintf("%s_ro", id_str), width = size_grow(), gap_px = 6, cross_align = .Center }) {
         style := style_well(theme)
         style.font_id        = .Mono_400
-        style.font_size_px   = 12.0
+        style.font_size_px   = theme.text_px[.Control]
         style.text_vcentered = true
         style.text_color     = theme.dim
         _ = ui_push_box(kit.ui, {
@@ -137,9 +137,45 @@ kit_readonly_value :: proc(kit: UI_Kit, id_str: string, text: string, unit: stri
             text   = text,
         })
         if len(unit) > 0 {
-            kit_mono(kit, unit, .Dim, 11.5)
+            kit_mono(kit, unit, .Dim)
         }
     }
+}
+
+@(private = "file")
+kit_inspect_int :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Field_Rule) -> (changed: bool) {
+    // The bounds are f64: past 2^53 they round, and a bound outside T would wrap when converted.
+    min_val, max_val := min(T), max(T)
+    if rule.has_range {
+        min_val = T(rule.min_f64) if rule.min_f64 > f64(min(T)) && rule.min_f64 < f64(max(T)) else min(T)
+        max_val = T(rule.max_f64) if rule.max_f64 > f64(min(T)) && rule.max_f64 < f64(max(T)) else max(T)
+    }
+    if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
+        label := fmt.tprintf("%s (%d..%d)", rule.label, min_val, max_val) if rule.has_range else rule.label
+        kit_label(kit, label, .Dim if rule.read_only else .Secondary)
+        if rule.read_only {
+            kit_readonly_value(kit, field_id, fmt.tprintf("%d", value^), rule.unit)
+        } else {
+            changed = kit_int_field(kit, field_id, value, min_val, max_val, rule.unit)
+        }
+    }
+    return changed
+}
+
+@(private = "file")
+kit_inspect_float :: proc(kit: UI_Kit, field_id: string, value: ^$T, rule: Kit_Field_Rule) -> (changed: bool) {
+    min_val := T(rule.min_f64) if rule.has_range else T(-1e9)
+    max_val := T(rule.max_f64) if rule.has_range else T(1e9)
+    if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
+        label := fmt.tprintf("%s (%g..%g)", rule.label, min_val, max_val) if rule.has_range else rule.label
+        kit_label(kit, label, .Dim if rule.read_only else .Secondary)
+        if rule.read_only {
+            kit_readonly_value(kit, field_id, kit_float_string(value^), rule.unit)
+        } else {
+            changed = kit_float_field(kit, field_id, value, min_val, max_val, rule.unit)
+        }
+    }
+    return changed
 }
 
 // Hybrid reflection + dynamic-rule property inspector for any Odin struct (0 heap allocs).
@@ -199,35 +235,26 @@ kit_inspect_struct :: proc(
             }
 
         case ^runtime.Type_Info_Integer:
-            if !variant.signed && ti.size == size_of(u32) {
-                u32_ptr := cast(^u32)field_ptr
-                min_u   := u32(max(rule.min_f64, 0)) if rule.has_range else u32(0)
-                max_u   := u32(clamp(rule.max_f64, 0, f64(max(u32)))) if rule.has_range else max(u32)
-                if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-                    lbl := fmt.tprintf("%s (%d..%d)", rule.label, min_u, max_u) if rule.has_range else rule.label
-                    kit_label(kit, lbl, .Dim if rule.read_only else .Secondary)
-                    if rule.read_only {
-                        kit_readonly_value(kit, field_id, fmt.tprintf("%d", u32_ptr^), rule.unit)
-                    } else if kit_u32_field(kit, field_id, u32_ptr, min_u, max_u, rule.unit) {
-                        changed = true
-                    }
+            if variant.signed {
+                switch ti.size {
+                case 1: changed |= kit_inspect_int(kit, field_id, cast(^i8)field_ptr, rule)
+                case 2: changed |= kit_inspect_int(kit, field_id, cast(^i16)field_ptr, rule)
+                case 4: changed |= kit_inspect_int(kit, field_id, cast(^i32)field_ptr, rule)
+                case 8: changed |= kit_inspect_int(kit, field_id, cast(^i64)field_ptr, rule)
+                }
+            } else {
+                switch ti.size {
+                case 1: changed |= kit_inspect_int(kit, field_id, cast(^u8)field_ptr, rule)
+                case 2: changed |= kit_inspect_int(kit, field_id, cast(^u16)field_ptr, rule)
+                case 4: changed |= kit_inspect_int(kit, field_id, cast(^u32)field_ptr, rule)
+                case 8: changed |= kit_inspect_int(kit, field_id, cast(^u64)field_ptr, rule)
                 }
             }
 
         case ^runtime.Type_Info_Float:
-            if ti.size == size_of(f32) {
-                f32_ptr := cast(^f32)field_ptr
-                min_f   := f32(rule.min_f64) if rule.has_range else f32(-1e9)
-                max_f   := f32(rule.max_f64) if rule.has_range else f32(1e9)
-                if ui_col(kit.ui, { id = fmt.tprintf("%s_c", field_id), width = size_grow(), gap_px = 3 }) {
-                    lbl := fmt.tprintf("%s (%g..%g)", rule.label, min_f, max_f) if rule.has_range else rule.label
-                    kit_label(kit, lbl, .Dim if rule.read_only else .Secondary)
-                    if rule.read_only {
-                        kit_readonly_value(kit, field_id, fmt.tprintf("%g", f32_ptr^), rule.unit)
-                    } else if kit_f32_field(kit, field_id, f32_ptr, min_f, max_f, rule.unit) {
-                        changed = true
-                    }
-                }
+            switch ti.size {
+            case 4: changed |= kit_inspect_float(kit, field_id, cast(^f32)field_ptr, rule)
+            case 8: changed |= kit_inspect_float(kit, field_id, cast(^f64)field_ptr, rule)
             }
 
         case ^runtime.Type_Info_Struct:

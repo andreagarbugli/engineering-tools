@@ -278,7 +278,7 @@ kit_table :: proc(
 
 			for col_idx in 0 ..< state.column_count {
 				column     := &state.columns[col_idx]
-				hdr_flags  := UI_Box_Flags{.Draw_Text, .Clip_Children} | ({.Clickable} if column.sortable else {})
+				hdr_flags  := UI_Box_Flags{.Clip_Children} | ({.Clickable} if column.sortable else {})
 				hdr_id     := ui_id_from_int(ui, "__hdr", col_idx)
 				hdr_signal := ui_interact(ui, hdr_id, hdr_flags) if column.sortable else {}
 
@@ -295,39 +295,48 @@ kit_table :: proc(
 					state.sort_changed = true
 				}
 
-				label := column.title
-				is_sorted := state.sort_column == col_idx && state.sort_direction != .None
-				if is_sorted {
-					arrow := " ^" if state.sort_direction == .Asc else " v"
-					label = fmt.tprintf("%s%s", column.title, arrow)
-				}
-
+				is_sorted  := state.sort_column == col_idx && state.sort_direction != .None
+				text_color := theme.lime_line if is_sorted else (theme.ink if hdr_signal.hovered else theme.ink2)
 				cell_style := UI_Box_Style{
-					font_id        = .Sans_600,
-					font_size_px   = 11.5,
-					text_vcentered = true,
-					text_centered  = column.align == .Center,
-					text_overflow  = .Ellipsis,
-					text_color     = theme.lime_line if is_sorted else (theme.ink if hdr_signal.hovered else theme.ink2),
-					borders_px     = {0, 1, 0, 0},
-					border_color   = theme.hair,
+					borders_px   = {0, 1, 0, 0},
+					border_color = theme.hair,
 				}
-				if hdr_signal.hovered {
-					hdr_flags += {.Draw_Background}
-					cell_style.fill_color = theme.face2
-				}
+				if hdr_signal.hovered do cell_style.fill_color = theme.face2
 
-				_ = ui_push_box(
+				if ui_row(
 					ui,
 					{
-						id     = hdr_id,
-						flags  = hdr_flags | {.Draw_Border},
-						size   = {size_px(column.width_px), size_px(header_h_px)},
-						pad_px = {8, 0},
-						style  = cell_style,
-						text   = label,
+						id_override = hdr_id,
+						width       = size_px(column.width_px),
+						height      = size_px(header_h_px),
+						pad_px      = {8, 0},
+						gap_px      = 4,
+						cross_align = .Center,
+						flags       = hdr_flags | {.Draw_Border} | ({.Draw_Background} if hdr_signal.hovered else {}),
+						style       = cell_style,
 					},
-				)
+				) {
+					_ = ui_push_box(
+						ui,
+						{
+							id    = ui_id_from_string(ui, "__hdr_label"),
+							flags = {.Draw_Text, .Clip_Children},
+							size  = {size_grow(), size_grow()},
+							style = UI_Box_Style{
+								font_id        = .Sans_600,
+								font_size_px   = theme.text_px[.Small],
+								text_vcentered = true,
+								text_centered  = column.align == .Center,
+								text_overflow  = .Ellipsis,
+								text_color     = text_color,
+							},
+							text  = column.title,
+						},
+					)
+					if is_sorted {
+						kit_icon_color(kit, .Chevron_Up if state.sort_direction == .Asc else .Chevron_Down, 12.0, text_color)
+					}
+				}
 
 				// 6 px invisible drag handle on right edge of resizable column
 				if column.resizable {
@@ -351,7 +360,7 @@ kit_table :: proc(
 						}
 						_ = ui_push_box(
 							ui,
-							{id = resize_id, flags = {.Floating}, floating_rect = grab_rect},
+							{id = resize_id, flags = {.Floating, .Clickable, .Draggable}, floating_rect = grab_rect},
 						)
 					}
 				}
@@ -424,10 +433,10 @@ kit_table_row :: proc(
 			row_style.borders_px   = {1, 1, 1, 2}
 			row_style.border_color = theme.lime_line
 		}
-	} else if signal.hovered {
-		row_style.fill_color = theme.face1
+	} else if signal.hovered_within {
+		row_style.fill_color = theme.hover
 	} else if .No_Zebra not_in state.active_flags && (row_idx & 1) == 1 {
-		row_style.fill_color = color_with_alpha(theme.face1, 80)
+		row_style.fill_color = theme.zebra
 	}
 
 	return ui_push_container(
@@ -459,7 +468,7 @@ kit_table_cell :: proc(
 	cell_flags := UI_Box_Flags{.Draw_Text, .Clip_Children}
 	cell_style := UI_Box_Style{
 		font_id        = .Mono_400 if mono else .Sans_400,
-		font_size_px   = 11.5 if mono else 12.0,
+		font_size_px   = kit.theme.text_px[.Small if mono else .Control],
 		text_color     = kit_tone_color(kit.theme, tone),
 		text_vcentered = true,
 		text_centered  = column.align == .Center,
@@ -516,10 +525,10 @@ kit_table_navigate :: proc(
 	new_row = current_row
 	ui := kit.ui
 	if state == nil || row_count <= 0 || state.body_id == UI_ID_NIL do return new_row, false
-	if ui.focus_id != state.body_id || ui.text_edit.id != UI_ID_NIL || ui_has_modal(ui) do return new_row, false
+	if !ui_focusable(ui, state.body_id) do return new_row, false
 
 	row_h_phys := max(state.active_row_h_px, 16.0) * max(ui.dpi_scale, 0.25)
-	offset_px, _, view_px, has_scroll := ui_scroll_info(ui, state.body_id)
+	_, _, view_px, has_scroll := ui_scroll_info(ui, state.body_id)
 	page_rows := max(int(view_px.y / row_h_phys) - 1, 1) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_PAGE_ROWS
 
 	target := current_row
@@ -546,16 +555,7 @@ kit_table_navigate :: proc(
 		changed = true
 	}
 
-	// Keep newly selected row smoothly visible inside the scroll viewport.
-	if has_scroll && view_px.y > 0 {
-		row_top_px := f32(target) * row_h_phys
-		row_bot_px := row_top_px + row_h_phys
-		if row_top_px < offset_px.y {
-			ui_scroll_set_y(ui, state.body_id, row_top_px)
-		} else if row_bot_px > offset_px.y + view_px.y {
-			ui_scroll_set_y(ui, state.body_id, row_bot_px - view_px.y)
-		}
-	}
+	ui_scroll_show_range(ui, state.body_id, f32(target) * row_h_phys, f32(target + 1) * row_h_phys)
 	return new_row, changed
 }
 

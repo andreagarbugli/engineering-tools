@@ -60,22 +60,15 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 		max_id    := ui_id_from_string(&app.ui, "__win_max")
 		max_sig   := ui_interact(&app.ui, max_id, { .Clickable })
 		max_hover := max_sig.hovered || win.title_bar_max_hovered
-		max_style := UI_Box_Style{
-			font_id       = .Icons,
-			font_size_px  = 13.0,
-			radii_px      = radii_all(5),
-			text_centered = true,
-			text_color    = theme.ink if max_hover else theme.ink2,
-		}
-		max_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-		if max_hover {
-			max_flags += { .Draw_Background }
-			max_style.fill_color = color_with_alpha(theme.face2, 185)
-		}
+		max_state := UI_Control_State.Hover if max_hover else .Rest
+		max_style, max_parts := kit_control_style(theme, .Ghost, max_state)
+		max_style.font_id       = .Icons
+		max_style.font_size_px  = 13.0
+		max_style.text_centered = true
 		_ = ui_push_box(&app.ui, {
 			id    = max_id,
-			flags = max_flags,
-			size  = { size_px(32), size_px(26) },
+			flags = { .Clickable, .Draw_Text } | max_parts,
+			size  = { size_px(32), size_px(theme.control_h_px[.Md]) },
 			style = max_style,
 			text  = ui_icon_str(.Contract if is_max else .Maximise),
 		})
@@ -91,7 +84,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			}
 		}
 
-		if kit_icon_button(kit, "__win_close", .Close, { variant = .Danger, size = .Md, width = size_px(32) }, 15.0).clicked {
+		if kit_icon_button(kit, "__win_close", .Close, { variant = .Danger_Quiet, size = .Md, width = size_px(32) }, 15.0).clicked {
 			os_window_close(&app.os, app.window)
 		}
 	}
@@ -105,7 +98,7 @@ app_sync_title_bar_hit_rects :: proc(app: ^App, win: ^OS_Window) {
 	if win.title_bar_height_px <= 0 do return
 
 	// When a modal dropdown/menu is open, disable caption dragging so clicks dismiss the popup cleanly.
-	if app.ui.cur_modal_active {
+	if app.ui.cur_modal_layer > 0 {
 		win.title_bar_max_rect_px = {}
 		win.title_bar_client_rects_px[0] = { 0, 0, win.client_width_px, win.title_bar_height_px }
 		win.title_bar_client_rect_count  = 1

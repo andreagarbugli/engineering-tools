@@ -1,10 +1,16 @@
 package framework
 
+import "base:runtime"
+import "core:fmt"
 import "core:mem"
 import "core:time"
 
 APP_DEFAULT_WIDTH_PX  :: f32(1280.0)
 APP_DEFAULT_HEIGHT_PX :: f32(720.0)
+
+APP_OCCLUDED_WAIT_MS        :: 100
+APP_DEVICE_RECOVER_TRY_MAX  :: 20
+APP_DEVICE_RECOVER_WAIT_MS  :: 250
 
 App_Desc :: struct {
     width_px:          f32,
@@ -16,6 +22,8 @@ App_Desc :: struct {
     theme:             UI_Theme,   // Optional custom user-defined theme
     show_debug_hud:    bool,       // Start with Telemetry HUD open (otherwise press F11)
     disable_debug_hud: bool,       // Completely disable built-in F11 Telemetry HUD
+    debug_hud_key:     Key_Code,   // .None -> .F11
+    quit_on_escape:    bool,       // Demos: an Escape that nothing in the UI used closes the window
     custom_title_bar:  bool,       // Opt-in frameless Win32 title bar (use `kit_title_bar` in frame)
 }
 
@@ -26,8 +34,12 @@ App_Flag :: enum u8 {
     Was_Minimized,
     In_Live_Resize,
     Disable_Debug_Hud,
+    Quit_On_Escape,
+    In_Frame, // Between app_begin_frame and app_end_frame
 }
 App_Flags :: bit_set[App_Flag; u8]
+
+DEBUG_HUD_KEY_DEFAULT :: Key_Code.F11
 
 App :: struct {
     os:                OS_State,
@@ -39,6 +51,8 @@ App :: struct {
     theme:             UI_Theme,
     window:            OS_Window_Handle,
     debug_hud:         Debug_Hud_State,
+    debug_hud_key:     Key_Code,
+    device_generation: u32, // Bumped when the GPU device was rebuilt: upload your textures again
 
     ui_zoom:           f32,
     last_frame_tick:   time.Tick,
@@ -72,13 +86,40 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
     if app == nil || window != app.window || app.live_resize_proc == nil {
         return
     }
+    // Maximising or going fullscreen from a button resizes the window in the middle of a frame. The
+    // UI state is half built then, so the new size waits for the next normal frame.
+    if .In_Frame in app.flags {
+        app.os.needs_redraw = true
+        return
+    }
     app.flags += { .In_Live_Resize }
     defer app.flags -= { .In_Live_Resize }
 
+    // Windows runs its own message loop until the edge is released, so app_step does not run: each
+    // of these frames gives back its own temporary memory and retires the events it has seen.
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    input_begin_frame(&app.input, &app.os.events)
     if app_begin_frame(app) {
         app.live_resize_proc(app, app.live_resize_data)
         app_end_frame(app, 0)
     }
+    input_end_frame(&app.os.events)
+}
+
+// The GPU can disappear at any time. Everything it held is built again; glyphs re-rasterize on use.
+@(private = "file", require_results)
+app_recover_device :: proc(app: ^App) -> bool {
+    for _ in 0 ..< APP_DEVICE_RECOVER_TRY_MAX {
+        if rhi_recreate(&app.rhi) {
+            text_reset_glyph_atlas(&app.text)
+            win := os_window_get(&app.os, app.window)
+            win.needs_resize       = false
+            app.device_generation += 1
+            return true
+        }
+        time.sleep(APP_DEVICE_RECOVER_WAIT_MS * time.Millisecond) // The driver may still be restarting
+    }
+    return false
 }
 
 @(require_results)
@@ -131,6 +172,8 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     app.os.on_live_resize_data = app
     app.os.needs_redraw        = true // render first frame before showing window
     app.last_frame_tick        = time.tick_now()
+    app.debug_hud_key          = desc.debug_hud_key if desc.debug_hud_key != .None else DEBUG_HUD_KEY_DEFAULT
+    if desc.quit_on_escape do app.flags += { .Quit_On_Escape }
     if desc.disable_debug_hud {
         app.flags += { .Disable_Debug_Hud }
     } else if desc.show_debug_hud {
@@ -205,6 +248,12 @@ app_begin_frame :: proc(app: ^App) -> bool {
 
     app.flags -= { .Was_Minimized }
 
+    if app.rhi.device_lost && !app_recover_device(app) {
+        fmt.eprintln("app: the graphics device was lost and could not be rebuilt")
+        app.os.should_quit = true
+        return false
+    }
+
     if win.needs_resize {
         rhi_resize(&app.rhi, win.client_width_px, win.client_height_px)
         win.needs_resize = false
@@ -217,7 +266,8 @@ app_begin_frame :: proc(app: ^App) -> bool {
 
     text_begin_frame(&app.text)
     prim_reset(&app.prims)
-    app.ui.metrics = app.theme.metrics
+    app.ui.metrics          = app.theme.metrics
+    app.ui.focus_ring_color = app.theme.focus
 
     effective_scale := win.dpi_scale * app.ui_zoom
     ui_begin_frame(
@@ -225,6 +275,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
         win.client_width_px, win.client_height_px, effective_scale, dt_s,
     )
 
+    app.flags += { .In_Frame }
     return true
 }
 
@@ -232,7 +283,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     win := os_window_get(&app.os, app.window)
 
     if .Disable_Debug_Hud not_in app.flags {
-        if input_consume_key_press(&app.os.events, .F11) {
+        if input_consume_key_press(&app.os.events, app.debug_hud_key) {
             app.debug_hud.open = !app.debug_hud.open
             app.os.needs_redraw = true
         }
@@ -241,15 +292,26 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
         }
     }
 
+    // Last in line: fields, popups, dialogs and drags had their chance at this Escape first.
+    if .Quit_On_Escape in app.flags && input_consume_key_press(&app.os.events, .Escape) {
+        app.os.should_quit = true
+    }
+
     if ui_end_frame(&app.ui) {
         app.os.needs_redraw = true
+    }
+    os_window_set_text_input(
+        &app.os, app.window, app.ui.text_input_active, app.ui.text_input_pos_px, app.ui.text_input_height_px,
+    )
+    if is_dark := theme_is_dark(&app.theme); is_dark != (.Dark_Frame in win.flags) {
+        os_window_set_dark_frame(&app.os, app.window, is_dark)
     }
     if .Custom_Title_Bar in win.flags {
         app_sync_title_bar_hit_rects(app, win)
     }
     os_set_cursor(&app.os, app.ui.desired_cursor)
 
-    rhi_set_clear_color(&app.rhi, app.theme.ground_f32)
+    rhi_set_clear_color(&app.rhi, color_to_f32(app.theme.ground))
     rhi_set_text_gamma(&app.rhi, app.theme.text_gamma)
     rhi_submit_frame(&app.rhi, prim_slice(&app.prims), win.client_width_px, win.client_height_px)
 
@@ -262,7 +324,15 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
         draw_calls,
         instances,
     )
-    rhi_present(&app.rhi, sync_interval)
+    app.flags -= { .In_Frame }
+    switch rhi_present(&app.rhi, sync_interval) {
+    case .Ok:
+    case .Occluded:
+        // No vsync to wait for: without this pause an animation behind a locked screen spins a core.
+        os_wait_events(&app.os, APP_OCCLUDED_WAIT_MS)
+    case .Device_Lost:
+        app.os.needs_redraw = true // The next app_begin_frame rebuilds the device
+    }
 
     if .Window_Shown not_in app.flags {
         os_window_show(&app.os, app.window)

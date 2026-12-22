@@ -41,75 +41,28 @@ Theme_Demo_State :: struct {
 	click_count:    int,
 }
 
-rgb_f32 :: proc(hex: u32) -> [4]f32 {
-	red   := f32((hex >> 16) & 0xFF) / 255.0
-	green := f32((hex >> 8) & 0xFF) / 255.0
-	blue  := f32(hex & 0xFF) / 255.0
-	return {red, green, blue, 1.0}
-}
-
-// Helper: derives a full coherent UI_Theme from ~10 base colors (zero framework edits needed!).
+// A whole theme from a dozen colors: the framework derives hover, pressed, selected and disabled states.
 make_custom_theme :: proc(
-	base_dark: bool,
+	kind: fw.Theme_Kind,
 	ground_hex, isle_hex, sheet_hex, well_hex, face_hex, edge_hex: u32,
 	ink_hex, ink2_hex, dim_hex: u32,
 	accent_hex, on_accent_hex, danger_hex: u32,
 ) -> fw.UI_Theme {
-	theme := fw.theme_make_dark() if base_dark else fw.theme_make_light()
-
-	theme.ground     = fw.hex_rgba(ground_hex)
-	theme.ground_f32 = rgb_f32(ground_hex)
-	theme.isle       = fw.hex_rgba(isle_hex)
-	theme.sheet      = fw.hex_rgba(sheet_hex)
-	theme.well       = fw.hex_rgba(well_hex)
-	theme.well2      = fw.hex_rgba(well_hex)
-	theme.well_edge  = fw.hex_rgba(edge_hex)
-	theme.edge       = fw.hex_rgba(edge_hex)
-	theme.edge2      = fw.hex_rgba(edge_hex)
-	theme.hair       = fw.hex_rgba(edge_hex)
-	theme.lit        = fw.hex_rgba(accent_hex)
-
-	theme.ink        = fw.hex_rgba(ink_hex)
-	theme.ink2       = fw.hex_rgba(ink2_hex)
-	theme.dim        = fw.hex_rgba(dim_hex)
-	theme.faint      = fw.hex_rgba(dim_hex)
-
-	theme.face1      = fw.hex_rgba(face_hex)
-	theme.face2      = fw.hex_rgba(isle_hex)
-	theme.sel1       = fw.hex_rgba(face_hex)
-	theme.sel2       = fw.hex_rgba(face_hex)
-	theme.raised     = fw.hex_rgba(face_hex)
-	theme.menu       = fw.hex_rgba(sheet_hex)
-	theme.menu_edge  = fw.hex_rgba(edge_hex)
-	theme.menu_hover = fw.hex_rgba(face_hex)
-
-	theme.key1        = fw.hex_rgba(face_hex)
-	theme.key2        = fw.hex_rgba(isle_hex)
-	theme.key3        = fw.hex_rgba(isle_hex)
-	theme.key_edge    = fw.hex_rgba(edge_hex)
-	theme.key_hover1  = fw.hex_rgba(face_hex)
-	theme.key_hover2  = fw.hex_rgba(face_hex)
-	theme.key_hover3  = fw.hex_rgba(isle_hex)
-	theme.key_active1 = fw.hex_rgba(well_hex)
-	theme.key_active2 = fw.hex_rgba(well_hex)
-	theme.key_active3 = fw.hex_rgba(well_hex)
-
-	theme.lime               = fw.hex_rgba(accent_hex)
-	theme.lime_line          = fw.hex_rgba(accent_hex)
-	theme.on_lime            = fw.hex_rgba(on_accent_hex)
-	theme.key_primary1       = fw.hex_rgba(accent_hex)
-	theme.key_primary2       = fw.hex_rgba(accent_hex)
-	theme.key_primary3       = fw.hex_rgba(accent_hex)
-	theme.key_primary_edge   = fw.hex_rgba(accent_hex)
-	theme.key_primary_hover1 = fw.hex_rgba(accent_hex)
-	theme.key_primary_hover2 = fw.hex_rgba(accent_hex)
-	theme.key_primary_hover3 = fw.hex_rgba(accent_hex)
-	theme.key_primary_active1 = fw.hex_rgba(accent_hex)
-	theme.key_primary_active2 = fw.hex_rgba(accent_hex)
-	theme.key_primary_active3 = fw.hex_rgba(accent_hex)
-
-	theme.over = fw.hex_rgba(danger_hex)
-	return theme
+	return fw.theme_from_palette({
+		kind      = kind,
+		ground    = fw.hex_rgba(ground_hex),
+		isle      = fw.hex_rgba(isle_hex),
+		sheet     = fw.hex_rgba(sheet_hex),
+		well      = fw.hex_rgba(well_hex),
+		face      = fw.hex_rgba(face_hex),
+		edge      = fw.hex_rgba(edge_hex),
+		ink       = fw.hex_rgba(ink_hex),
+		ink2      = fw.hex_rgba(ink2_hex),
+		dim       = fw.hex_rgba(dim_hex),
+		accent    = fw.hex_rgba(accent_hex),
+		on_accent = fw.hex_rgba(on_accent_hex),
+		danger    = fw.hex_rgba(danger_hex),
+	})
 }
 
 build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
@@ -121,54 +74,47 @@ build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
 		theme = fw.theme_make_light()
 	case .Solarized_Dark:
 		theme = make_custom_theme(
-			true,
+			.Dark,
 			0x002b36, 0x073642, 0x0a3d4a, 0x00212b, 0x114957, 0x1b5968,
 			0xeee8d5, 0x93a1a1, 0x657b83,
 			0xb58900, 0x002b36, 0xdc322f,
 		)
 	case .Solarized_Light:
 		theme = make_custom_theme(
-			false,
+			.Light,
 			0xfdf6e3, 0xeee8d5, 0xf7f0dc, 0xe5dec9, 0xe2dac4, 0xcbc2ab,
 			0x073642, 0x586e75, 0x839496,
 			0x268bd2, 0xfdf6e3, 0xdc322f,
 		)
 	case .Nord:
 		theme = make_custom_theme(
-			true,
+			.Dark,
 			0x242933, 0x2e3440, 0x3b4252, 0x1f242d, 0x434c5e, 0x4c566a,
 			0xeceff4, 0xd8dee9, 0x8892a4,
 			0x88c0d0, 0x242933, 0xbf616a,
 		)
 	case .SCADA_High_Contrast:
 		theme = make_custom_theme(
-			true,
+			.Dark,
 			0x000000, 0x0a0d12, 0x10151e, 0x000000, 0x1a2230, 0x4a607a,
 			0xffffff, 0xd0e2ff, 0x8aa4c2,
 			0x00ff88, 0x000000, 0xff2a2a,
 		)
 	case .Retro_Win95:
 		theme = make_custom_theme(
-			false,
+			.Light,
 			0x008080, 0xc0c0c0, 0xd4d0c8, 0xffffff, 0xb8b8b8, 0x404040,
 			0x000000, 0x202020, 0x606060,
 			0x000080, 0xffffff, 0xaa0000,
 		)
-		theme.radius_panel_px = 0
-		theme.radius_key_px   = 0
-		theme.radius_well_px  = 0
-		theme.key_shadow_blur_px = 0
 	}
 
 	if state.flat_mode {
 		fw.theme_apply_flat(&theme)
 	}
-	if state.preset != .Retro_Win95 {
-		theme.radius_panel_px    = state.radius_px + 2.0 if state.radius_px > 0 else 0
-		theme.radius_key_px      = state.radius_px
-		theme.radius_well_px     = state.radius_px
-		theme.key_shadow_blur_px = 0 if state.flat_mode else state.shadow_blur_px
-	}
+	is_retro := state.preset == .Retro_Win95
+	fw.theme_set_radius(&theme, 0 if is_retro else state.radius_px)
+	theme.key_shadow_blur_px = 0 if is_retro || state.flat_mode else state.shadow_blur_px
 	return theme
 }
 
@@ -193,10 +139,6 @@ draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: fw.Color_Rgba8_Packed)
 }
 
 demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) && host.ui.text_edit.id == fw.UI_ID_NIL {
-		host.os.should_quit = true
-		return
-	}
 	if fw.input_consume_key_press(&host.os.events, .F12) {
 		if host.ui.debug_flags == {} {
 			host.ui.debug_flags = {.Highlight_Overflow, .Highlight_Duplicate_Ids}
@@ -212,7 +154,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 		fw.kit_heading(kit, "User-Space Theme Studio", 18.0)
 		fw.kit_paragraph(
 			kit,
-			"Every palette below is authored purely in user space as a plain fw.UI_Theme POD struct without touching framework/.",
+			"Every preset below is a dozen colors in user code: fw.theme_from_palette derives hover, pressed, selected and disabled from them.",
 			.Secondary,
 		)
 
@@ -222,8 +164,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 				for preset in Theme_Preset {
 					is_selected := state.preset == preset
-					variant: fw.Kit_Button_Variant = .Primary if is_selected else .Default
-					if fw.kit_button(kit, THEME_PRESET_NAMES[preset], {variant = variant, size = .Sm}).clicked {
+					if fw.kit_button(kit, THEME_PRESET_NAMES[preset], {size = .Sm, selected = is_selected}).clicked {
 						state.preset = preset
 					}
 				}
@@ -260,7 +201,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 
 				if fw.kit_row(kit, {id = "port_row", width = fw.size_grow(), gap_px = 10, cross_align = .Center}) {
 					fw.kit_label(kit, "TCP Port", .Secondary)
-					_ = fw.kit_u32_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", fw.size_grow())
+					_ = fw.kit_int_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", fw.size_grow())
 					fw.kit_switch(kit, "Active", &state.sample_enabled)
 				}
 
@@ -293,7 +234,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 980, height_px = 600, title = "Demo — Theme Studio"}) {
+	if !fw.app_init(&host, {width_px = 980, height_px = 600, title = "Demo — Theme Studio", quit_on_escape = true}) {
 		fmt.eprintln("demo_themes: app_init failed")
 		return
 	}

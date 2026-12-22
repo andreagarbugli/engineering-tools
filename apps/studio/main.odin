@@ -69,9 +69,14 @@
   ------------------------------
     Ctrl + +/- / 0   Global UI zoom (75%..400% in 12.5% steps; 0 resets to 100%)
     Alt  + 1..9      Switch workspace template
-    F3               Toggle floating performance HUD
+    Ctrl + Tab       Next tab of the focused pane (+ Shift: previous); Ctrl + W closes the tab
+    Ctrl + Z / Y     Undo / redo (project, or the text editor that has the focus)
+    Ctrl + F         Find in the text editor; Ctrl + G / Shift: next / previous match
+    Ctrl + /         Comment or uncomment lines in the text editor
+    Tab / Shift+Tab  Next / previous control; arrows change a slider, list or table selection
+    F3               Toggle telemetry HUD
     F11              Toggle borderless fullscreen
-    Esc              Cancel drag / popup / text edit (or quit when no modal is active)
+    Esc              Cancel drag / popup / text edit (never quits)
 
 ====================================================================================================
   KANBAN / PRIORITIZED ROADMAP
@@ -165,7 +170,8 @@
   - [x] Custom Win32 title bar (`WM_NCCALCSIZE` / `WM_NCHITTEST` preserving Win11 `HTMAXBUTTON`
         Snap Layouts, DWM shadow/rounded corners, and automatic interactive control hit-testing).
   - [ ] Sub-package split & compile-time vertical `packs/` (`automation`, `telco` stub).
-  - [ ] Workspace persistence: Save custom layouts ("Mine N") + round-trip reload.
+  - [x] Workspace persistence: every layout is written at exit and restored at start.
+  - [ ] Save a layout under a new name ("Mine N").
 
   [P4 — SECOND GPU BACKEND & PORTABILITY (M6)]
   - [ ] OpenGL 4.5 / WGL backend behind the same `RHI_State` interface on the same Win32 window.
@@ -255,7 +261,7 @@ App_State :: struct {
 	tree_shaper_badges: [TSN_Shaper_Kind]fw.Text_Buf(16),
 	theme_kind:     fw.Theme_Kind,
 	flat_style:     bool,
-	show_hud:       bool,
+	title_workspace: int, // Workspace named in the window title (-1 = not set yet)
 }
 
 alloc_counter: Alloc_Counter
@@ -346,7 +352,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 		_ = fw.ui_end_frame(&app.host.ui)
 	}
 
-	fw.rhi_set_clear_color(&app.host.rhi, app.host.theme.ground_f32)
+	fw.rhi_set_clear_color(&app.host.rhi, fw.color_to_f32(app.host.theme.ground))
 	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
 	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
 	if ok {
@@ -387,7 +393,7 @@ studio_run_bench :: proc(instance_count: int) {
 
 	cols := max(int(BENCH_W) / 24, 1)
 	theme := fw.theme_make_dark()
-	fw.rhi_set_clear_color(&app.rhi, theme.ground_f32)
+	fw.rhi_set_clear_color(&app.rhi, fw.color_to_f32(theme.ground))
 	fw.rhi_set_text_gamma(&app.rhi, theme.text_gamma)
 
 	for i in 0 ..< count {
@@ -515,6 +521,7 @@ main :: proc() {
 			height_px        = 720,
 			title            = "Engineering Tools",
 			theme_kind       = app.theme_kind,
+			debug_hud_key    = .F3, // F11 is fullscreen here
 			custom_title_bar = true,
 		},
 	) {
@@ -522,7 +529,6 @@ main :: proc() {
 
 		worker_init(&app.worker, &app.host)
 		defer worker_shutdown(&app.worker)
-
 
 		fw.dock_init(
 			&app.dock,
@@ -532,9 +538,15 @@ main :: proc() {
 		)
 		defer fw.dock_shutdown(&app.dock)
 
+		studio_layout_load(&app.dock)
+		defer studio_layout_save(&app.dock)
+		app.title_workspace = -1
+
 		fw.app_set_live_resize(&app.host, proc(host: ^fw.App, user_data: rawptr) {
-				_ = host
-				studio_build_scene(cast(^App_State)user_data)
+				app := cast(^App_State)user_data
+				_    = worker_pump(&app.worker, &app.model)
+				host.frame_alloc_count = alloc_counter.alloc_frame_count
+				studio_build_scene(app)
 			}, app)
 		defer fw.app_set_live_resize(&app.host, nil, nil)
 
@@ -549,6 +561,7 @@ main :: proc() {
 			app_handle_shortcuts(app)
 			if fw.os_should_quit(&app.host.os) do break
 
+			app.host.frame_alloc_count = alloc_counter.alloc_frame_count
 			if fw.app_begin_frame(&app.host) {
 				studio_build_scene(app)
 				fw.app_end_frame(&app.host)
@@ -571,22 +584,8 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	editing_code :=
 		(app.script_editor.scroll_id != fw.UI_ID_NIL && host.ui.focus_id == app.script_editor.scroll_id) ||
 		(app.notes_editor.scroll_id  != fw.UI_ID_NIL && host.ui.focus_id == app.notes_editor.scroll_id)
-	has_modal :=
-		app.dock.drag.active ||
-		fw.ui_has_modal(&host.ui) ||
-		host.ui.text_edit.id != fw.UI_ID_NIL ||
-		editing_code
-	if !has_modal && fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
-	}
-
 	if fw.input_consume_key_press(&host.os.events, .F11) {
 		fw.os_window_toggle_fullscreen(&host.os, host.window)
-		fw.app_request_redraw(host)
-	}
-	if fw.input_consume_key_press(&host.os.events, .F3) {
-		app.show_hud = !app.show_hud
 		fw.app_request_redraw(host)
 	}
 
@@ -626,20 +625,51 @@ app_handle_shortcuts :: proc(app: ^App_State) {
 	}
 }
 
+// The title names what is open, for the taskbar and Alt+Tab. Performance numbers live in the F3 HUD.
 studio_update_title :: proc(app: ^App_State) {
-	win := fw.os_window_get(&app.host.os, app.host.window)
-	draws, instances := fw.rhi_frame_stats(&app.host.rhi)
-	gpu_ms := fw.rhi_gpu_last_ms(&app.host.rhi)
-	title := fmt.tprintf(
-		"%dx%d @ %.0f%% | cpu %v | gpu %.2fms | draws %v inst %v allocs %v",
-		win.client_width_px,
-		win.client_height_px,
-		win.dpi_scale * 100,
-		app.host.cpu_last_duration,
-		gpu_ms,
-		draws,
-		instances,
-		alloc_counter.alloc_frame_count,
-	)
-	fw.os_window_set_title(&app.host.os, app.host.window, title)
+	if app.title_workspace == app.dock.active_workspace do return
+	app.title_workspace = app.dock.active_workspace
+	name := app.dock.templates[app.dock.active_workspace].name
+	fw.os_window_set_title(&app.host.os, app.host.window, fmt.tprintf("%s — Engineering Tools", name))
+}
+
+// =================================================================================================
+// Saved Layout (%LOCALAPPDATA%\haze-studio\layout.json, read at start and written at exit)
+// =================================================================================================
+
+STUDIO_LAYOUT_DIR  :: "haze-studio"
+STUDIO_LAYOUT_FILE :: "layout.json"
+
+@(private = "file", require_results)
+studio_layout_path :: proc() -> (dir, path: string, ok: bool) {
+	base, err := os.user_data_dir(context.temp_allocator)
+	if err != nil do return "", "", false
+	dir  = fmt.tprintf("%s/%s", base, STUDIO_LAYOUT_DIR)
+	path = fmt.tprintf("%s/%s", dir, STUDIO_LAYOUT_FILE)
+	return dir, path, true
+}
+
+studio_layout_load :: proc(dock: ^fw.Dock_State) {
+	_, path, has_path := studio_layout_path()
+	if !has_path || !os.exists(path) do return
+	raw_json, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil || !fw.dock_layout_from_json(dock, raw_json) {
+		fmt.eprintfln("layout: cannot use %s, starting with the built-in layouts", path)
+	}
+}
+
+studio_layout_save :: proc(dock: ^fw.Dock_State) {
+	dir, path, has_path := studio_layout_path()
+	if !has_path do return
+	_ = os.make_directory_all(dir) // Fails when it already exists; a real problem shows in the write
+
+	// Written beside the old file and moved over it: a crash or full disk cannot leave half a layout.
+	temp_path := fmt.tprintf("%s.new", path)
+	if err := os.write_entire_file(temp_path, fw.dock_layout_to_json(dock)); err != nil {
+		fmt.eprintfln("layout: cannot write %s: %v", temp_path, err)
+		return
+	}
+	if err := os.rename(temp_path, path); err != nil {
+		fmt.eprintfln("layout: cannot replace %s: %v", path, err)
+	}
 }

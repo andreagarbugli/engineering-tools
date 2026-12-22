@@ -167,11 +167,6 @@ worker_proc :: proc(thr: ^thread.Thread) {
 }
 
 studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
-	}
-
 	// 1. Drain async worker snapshots (ignore stale)
 	for {
 		res, ok := fw.spsc_pop(&st.results_out)
@@ -238,7 +233,7 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 							}
 						}
 						lbl := fmt.tprintf("%s###b_%d", fw.text_buf_str(&st.doc.name[slot]), slot)
-						if fw.kit_button(kit, lbl, { variant = .Primary if is_act else .Ghost, size = .Sm }).clicked {
+						if fw.kit_button(kit, lbl, { variant = .Ghost, size = .Sm, selected = is_act }).clicked {
 							st.view.active = { slot = slot, gen = st.doc.gen[slot] }
 						}
 						fw.kit_spacer(kit)
@@ -293,7 +288,7 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 980, height_px = 540, title = "Arch 6 — All 5 Patterns Combined" }) do return
+	if !fw.app_init(&host, { width_px = 980, height_px = 540, title = "Arch 6 — All 5 Patterns Combined", quit_on_escape = true }) do return
 	defer fw.app_shutdown(&host)
 
 	st := Studio_State{ host = &host, start = time.tick_now() }

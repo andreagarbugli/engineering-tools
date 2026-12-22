@@ -101,11 +101,6 @@ solver_worker_proc :: proc(thr: ^thread.Thread) {
 }
 
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
-	}
-
 	// 1. Drain completed results at frame start — discard stale generations cleanly!
 	for {
 		res, ok := fw.spsc_pop(&state.results_out)
@@ -173,7 +168,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 960, height_px = 500, title = "Arch 5 — Lock-Free Async Snapshot Worker" }) {
+	if !fw.app_init(&host, { width_px = 960, height_px = 500, title = "Arch 5 — Lock-Free Async Snapshot Worker", quit_on_escape = true }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

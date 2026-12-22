@@ -5,7 +5,7 @@ import "core:math"
 import fw "../../framework"
 
 // =================================================================================================
-// Demo: Modern Translucent, Frosted Acrylic & Liquid Glass Effects (PRIM_FLAG_GLASS + Pattern A RTT)
+// Demo: Modern Translucent, Frosted Acrylic & Liquid Glass Effects (PRIM_FLAG_GLASS + scene copy)
 // =================================================================================================
 
 Effects_Demo_State :: struct {
@@ -28,11 +28,9 @@ Effects_Demo_State :: struct {
 	lens_pos_px:     [2]f32,
 	pill_pos_px:     [2]f32,
 
-	// Textures: loaded photo + viewport-sized offscreen backdrop RTT
 	tex_photo:       fw.RHI_Texture_Handle,
-	tex_backdrop:    fw.RHI_Texture_Handle,
-	backdrop_w_px:   u32,
-	backdrop_h_px:   u32,
+
+	device_generation: u32,
 }
 
 load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_Handle {
@@ -41,41 +39,15 @@ load_test_asset :: proc(rhi: ^fw.RHI_State, rel_path: string) -> fw.RHI_Texture_
 	return fw.RHI_TEXTURE_NIL
 }
 
-ensure_backdrop_rtt :: proc(rhi: ^fw.RHI_State, state: ^Effects_Demo_State, width_px, height_px: u32) {
-	if width_px == 0 || height_px == 0 do return
-	if state.tex_backdrop != fw.RHI_TEXTURE_NIL && state.backdrop_w_px == width_px && state.backdrop_h_px == height_px {
-		return
-	}
-	if state.tex_backdrop != fw.RHI_TEXTURE_NIL {
-		fw.rhi_texture_destroy(rhi, state.tex_backdrop)
-		state.tex_backdrop = fw.RHI_TEXTURE_NIL
-	}
-	state.tex_backdrop, _ = fw.rhi_texture_create(rhi, {
-		width_px      = width_px,
-		height_px     = height_px,
-		filter        = .Linear,
-		render_target = true,
-	})
-	state.backdrop_w_px = width_px
-	state.backdrop_h_px = height_px
-}
-
-render_backdrop_rtt :: proc(host: ^fw.App, state: ^Effects_Demo_State, width_px, height_px: u32) {
-	ensure_backdrop_rtt(&host.rhi, state, width_px, height_px)
-	if state.tex_backdrop == fw.RHI_TEXTURE_NIL do return
-
-	if state.animate_bg {
-		state.phase_rad += host.ui.dt_s * 1.15
-		fw.ui_request_redraw(&host.ui)
-	}
-
-	w := f32(width_px)
-	h := f32(height_px)
+// Drawn straight into the window: glass reads what is on screen, so the backdrop needs no texture.
+draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
+	w := host.ui.viewport_size_px.x
+	h := host.ui.viewport_size_px.y
 	bg_prims: [128]fw.Primitive_Instance
 	count := 0
 
 	switch state.backdrop_mode {
-	case 0: // Parrots photo (cover-fit fullscreen) + subtle animated accent ribbons
+	case 0: // Parrots photo (cover-fit fullscreen)
 		if photo_slot, ok := fw.rhi_texture_slot(&host.rhi, state.tex_photo); ok {
 			pw, ph, _, _ := fw.rhi_texture_info(&host.rhi, state.tex_photo)
 			img_aspect  := f32(pw) / max(f32(ph), 1.0)
@@ -184,11 +156,10 @@ render_backdrop_rtt :: proc(host: ^fw.App, state: ^Effects_Demo_State, width_px,
 		}
 	}
 
-	fw.rhi_submit_to_texture(&host.rhi, state.tex_backdrop, bg_prims[:count], { 0.05, 0.06, 0.09, 1.0 })
+	for prim in bg_prims[:count] do fw.ui_push_primitive(&host.ui, prim)
 }
 
 Glass_Draw_Ctx :: struct {
-	tex_slot:     u16,
 	vp_size_px:   [2]f32,
 	radii_px:     f32,
 	blur_px:      f32,
@@ -202,7 +173,7 @@ Glass_Draw_Ctx :: struct {
 
 glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr) {
 	ctx := cast(^Glass_Draw_Ctx)user_data
-	if ctx == nil || ctx.tex_slot == 0 do return
+	if ctx == nil do return
 
 	scale := max(ui.dpi_scale, 0.25)
 	rect  := box.rect
@@ -232,13 +203,12 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 		inset_px         = ctx.blur_px * scale,
 		kind             = .Image,
 		flags            = { .Glass },
-		tex_slot         = ctx.tex_slot,
+		tex_slot         = fw.RHI_TEXTURE_SLOT_SCENE,
 	})
 }
 
 attach_glass_backdrop :: proc(
 	ui:           ^fw.UI_State,
-	tex_slot:     u16,
 	radii_px:     f32,
 	blur_px:      f32,
 	refract:      f32,
@@ -250,7 +220,6 @@ attach_glass_backdrop :: proc(
 	box_idx := ui.parent_stack[ui.parent_depth - 1]
 	ctx     := new(Glass_Draw_Ctx, context.temp_allocator)
 	ctx^ = Glass_Draw_Ctx{
-		tex_slot     = tex_slot,
 		vp_size_px   = ui.viewport_size_px,
 		radii_px     = radii_px,
 		blur_px      = blur_px,
@@ -266,14 +235,15 @@ attach_glass_backdrop :: proc(
 }
 
 effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
+	if state.device_generation != host.device_generation {
+		state.device_generation = host.device_generation
+		state.tex_photo         = load_test_asset(&host.rhi, "assets/test/kodim23.png")
 	}
 
-	vp_w := u32(max(host.ui.viewport_size_px.x, 1.0))
-	vp_h := u32(max(host.ui.viewport_size_px.y, 1.0))
-	render_backdrop_rtt(host, state, vp_w, vp_h)
+	if state.animate_bg {
+		state.phase_rad += host.ui.dt_s * 1.15
+		fw.ui_request_redraw(&host.ui)
+	}
 
 	if state.dark_glass != state.prev_dark_glass {
 		state.prev_dark_glass = state.dark_glass
@@ -282,31 +252,25 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 	kit   := fw.app_kit(host)
 	scale := max(host.ui.dpi_scale, 0.25)
-	backdrop_slot, _ := fw.rhi_texture_slot(&host.rhi, state.tex_backdrop)
 
-	// 1. Fullscreen backdrop image
+	// 1. Fullscreen backdrop
+	Backdrop_Ctx :: struct { host: ^fw.App, state: ^Effects_Demo_State }
+	backdrop_ctx := new(Backdrop_Ctx, context.temp_allocator)
+	backdrop_ctx^ = { host, state }
 	_ = fw.ui_push_box(&host.ui, {
 		id            = fw.ui_id_from_string(&host.ui, "backdrop_full"),
 		flags         = { .Floating },
 		floating_rect = { 0, 0, host.ui.viewport_size_px.x, host.ui.viewport_size_px.y },
 		custom_draw   = proc(ui: ^fw.UI_State, box: ^fw.UI_Box, data: rawptr) {
-			slot := u16(uintptr(data))
-			fw.ui_push_primitive(ui, fw.Primitive_Instance{
-				pos_px     = { box.rect.x_px, box.rect.y_px },
-				size_px    = { box.rect.width_px, box.rect.height_px },
-				clip_px    = box.clip_px,
-				uv_rect    = { 0, 0, 1, 1 },
-				fill_color = fw.rgba8(255, 255, 255, 255),
-				kind       = .Image,
-				tex_slot   = slot,
-			})
+			ctx := cast(^Backdrop_Ctx)data
+			draw_backdrop(ctx.host, ctx.state)
 		},
-		custom_draw_data = rawptr(uintptr(backdrop_slot)),
+		custom_draw_data = backdrop_ctx,
 	})
 
 	// Initial floating glass card positions
 	ctrl_w := 330.0 * scale
-	ctrl_h := 410.0 * scale
+	ctrl_h := 426.0 * scale
 	lens_w := 240.0 * scale
 	lens_h := 240.0 * scale
 	pill_w := 340.0 * scale
@@ -333,7 +297,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	// 2. Draggable Frosted Acrylic Controls Card
 	ctrl_rect := fw.UI_Rect{ math.round(state.ctrl_pos_px.x), math.round(state.ctrl_pos_px.y), math.round(ctrl_w), math.round(ctrl_h) }
 	if fw.ui_floating_col(&host.ui, { id = "acrylic_card", floating_rect = ctrl_rect, pad_px = { 16, 14 }, gap_px = 9, flags = { .Clip_Children } }) {
-		attach_glass_backdrop(&host.ui, backdrop_slot, state.corner_radius, state.frost_blur_px, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
+		attach_glass_backdrop(&host.ui, state.corner_radius, state.frost_blur_px, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
 
 		hdr_id  := fw.ui_id_from_string(&host.ui, "ctrl_drag")
 		hdr_sig := fw.ui_interact(&host.ui, hdr_id, { .Clickable, .Draggable })
@@ -372,11 +336,11 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 			fw.kit_switch(kit, "Animate BG", &state.animate_bg)
 		}
 		if fw.kit_row(kit, { id = "hud_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
-			if fw.kit_button(kit, "Telemetry HUD (F11)", { variant = .Primary if host.debug_hud.open else .Default, size = .Sm }).clicked {
+			if fw.kit_button(kit, "Telemetry HUD (F11)", { size = .Sm, selected = host.debug_hud.open }).clicked {
 				host.debug_hud.open = !host.debug_hud.open
 			}
 			fw.kit_spacer(kit)
-			fw.kit_mono(kit, "1 GPU pass", .Dim, 10.5)
+			fw.kit_mono(kit, fmt.tprintf("%d scene copies", host.rhi.frame_scene_copies), .Dim, 10.5)
 		}
 	}
 
@@ -392,7 +356,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	}
 	if fw.ui_floating_col(&host.ui, { id_override = lens_id, floating_rect = lens_rect, pad_px = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		lens_tint := fw.rgba8(255, 255, 255, 18)
-		attach_glass_backdrop(&host.ui, backdrop_slot, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, fw.rgba8(255, 255, 255, 85), 28.0)
+		attach_glass_backdrop(&host.ui, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, fw.rgba8(255, 255, 255, 85), 28.0)
 		fw.kit_spacer(kit)
 		fw.kit_heading(kit, "Liquid Glass Lens", 13.0)
 		fw.kit_mono(kit, "Drag over photo / grid", .Primary, 10.5)
@@ -411,16 +375,16 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	}
 	if fw.ui_floating_col(&host.ui, { id_override = pill_id, floating_rect = pill_rect, pad_px = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		pill_tint := fw.rgba8(18, 22, 32, 85) if state.dark_glass else fw.rgba8(255, 255, 255, 70)
-		attach_glass_backdrop(&host.ui, backdrop_slot, 32.0, max(state.frost_blur_px * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, fw.rgba8(255, 255, 255, 80), 22.0)
+		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_px * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, fw.rgba8(255, 255, 255, 80), 22.0)
 		if fw.kit_row(kit, { id = "dock_btns", width = fw.size_grow(), height = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
 			fw.kit_badge(kit, "LIQUID", .Accent)
-			if fw.kit_button(kit, "Photo", { variant = .Primary if state.backdrop_mode == 0 else .Ghost, size = .Sm }).clicked {
+			if fw.kit_button(kit, "Photo", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 0 }).clicked {
 				state.backdrop_mode = 0
 			}
-			if fw.kit_button(kit, "Aurora", { variant = .Primary if state.backdrop_mode == 1 else .Ghost, size = .Sm }).clicked {
+			if fw.kit_button(kit, "Aurora", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 1 }).clicked {
 				state.backdrop_mode = 1
 			}
-			if fw.kit_button(kit, "Grid", { variant = .Primary if state.backdrop_mode == 2 else .Ghost, size = .Sm }).clicked {
+			if fw.kit_button(kit, "Grid", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 2 }).clicked {
 				state.backdrop_mode = 2
 			}
 		}
@@ -429,7 +393,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 1200, height_px = 740, title = "Demo — Frosted & Liquid Glass Effects" }) {
+	if !fw.app_init(&host, { width_px = 1200, height_px = 740, title = "Demo — Frosted & Liquid Glass Effects", quit_on_escape = true }) {
 		fmt.eprintln("demo_effects: app_init failed")
 		return
 	}

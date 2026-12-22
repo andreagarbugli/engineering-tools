@@ -152,10 +152,6 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 }
 
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
-	}
 	state.queue.count = 0
 
 	ctrl := .Ctrl in host.input.modifiers
@@ -187,7 +183,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 960, height_px = 460, title = "Arch 2 — Unidirectional Commands & Undo Tree" }) {
+	if !fw.app_init(&host, { width_px = 960, height_px = 460, title = "Arch 2 — Unidirectional Commands & Undo Tree", quit_on_escape = true }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

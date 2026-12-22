@@ -65,11 +65,6 @@ App_State :: struct {
 }
 
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
-	if fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
-	}
-
 	kit      := fw.app_kit(host)
 	ctrl     := .Ctrl in host.input.modifiers
 	key_undo := ctrl && fw.input_consume_key_press(&host.os.events, .Z)
@@ -137,7 +132,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 940, height_px = 560, title = "Arch 4 — Schema-Driven UI & Dynamic Rules" }) {
+	if !fw.app_init(&host, { width_px = 940, height_px = 560, title = "Arch 4 — Schema-Driven UI & Dynamic Rules", quit_on_escape = true }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

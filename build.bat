@@ -59,7 +59,10 @@ set "mode=debug"
 if "%release%"=="1" set "mode=release"
 
 rem --- 1. Incremental HLSL Shader Compile (once per invocation, skipped when up to date) ---
-if "%any_app%"=="1" (
+rem The framework embeds the compiled shaders, so its tests need them as much as the apps do.
+set "need_binaries=%any_app%"
+if "%test%"=="1" set "need_binaries=1"
+if "%need_binaries%"=="1" (
     set "need_shaders=0"
     if "%shaders%"=="1"             set "need_shaders=1"
     if not exist build\prim_vs.cso  set "need_shaders=1"
@@ -123,9 +126,9 @@ if "%arch_6%"=="1"       call :build_one examples\arch_6_combined       build\ar
 rem --- 3. Optional Unit Tests ---
 if "%test%"=="1" (
     echo [test] framework
-    odin test framework || exit /b 1
+    odin test framework -out:build\test_framework.exe -vet || exit /b 1
     echo [test] apps\studio
-    odin test apps\studio || exit /b 1
+    odin test apps\studio -out:build\test_studio.exe -vet || exit /b 1
 )
 
 exit /b 0

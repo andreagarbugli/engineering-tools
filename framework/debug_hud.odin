@@ -1,5 +1,6 @@
 package framework
 
+import "core:fmt"
 import "core:math"
 import "core:time"
 
@@ -9,6 +10,9 @@ import "core:time"
 
 DEBUG_HUD_HISTORY_COUNT :: 60
 DEBUG_HUD_WIDTH_LP      :: f32(284.0)
+DEBUG_HUD_HEIGHT_LP     :: f32(230.0) // Everything that is always shown
+DEBUG_HUD_LINE_H_LP     :: f32(22.0)  // Each optional line
+DEBUG_HUD_INSPECT_H_LP  :: f32(66.0)
 DEBUG_HUD_GRAPH_H_LP    :: f32(54.0)
 
 Debug_Hud_State :: struct {
@@ -139,11 +143,19 @@ kit_debug_hud :: proc(app: ^App) {
 	}
 
 	hud_w_px := DEBUG_HUD_WIDTH_LP * scale
-	hud_h_px := (330.0 if hud.inspect_hover else 270.0) * scale
+	has_drops := app.prims.dropped_count > 0 || ui.dropped_box_count > 0
+	hud_h_lp  := DEBUG_HUD_HEIGHT_LP
+	if hud.inspect_hover    do hud_h_lp += DEBUG_HUD_INSPECT_H_LP
+	if ui.debug_flags != {} do hud_h_lp += DEBUG_HUD_LINE_H_LP
+	if has_drops            do hud_h_lp += DEBUG_HUD_LINE_H_LP
+	hud_h_px := hud_h_lp * scale
 	margin   := 12.0 * scale
 
 	if !hud.pos_initialized {
-		hud.pos_px          = { max(ui.viewport_size_px.x - hud_w_px - margin, margin), margin }
+		// Below a custom title bar, or the panel covers the window's own close button.
+		win := os_window_get(&app.os, app.window)
+		top_px := margin + f32(win.title_bar_height_px)
+		hud.pos_px          = { max(ui.viewport_size_px.x - hud_w_px - margin, margin), top_px }
 		hud.pos_initialized = true
 	}
 	hud.pos_px.x = clamp(hud.pos_px.x, 4.0 * scale, max(ui.viewport_size_px.x - hud_w_px - 4.0 * scale, 4.0 * scale))
@@ -198,20 +210,18 @@ kit_debug_hud :: proc(app: ^App) {
 		fill_color       = color_with_alpha(theme.menu, 218),
 		border_color     = color_with_alpha(theme.lit, 180),
 		borders_px       = borders_all(1),
-		radii_px         = radii_all(8),
+		radii_px         = radii_all(theme.radius_panel_px),
 		shadow_color     = theme.pop_shadow,
 		shadow_offset_px = { 0, 8 },
 		shadow_blur_px   = 20,
 	}
 
-	ui_push_parent(ui, UI_BOX_ROOT)
-	defer ui_pop_parent(ui)
-
+	// A real overlay on the top layer: what lies under the panel must not get its clicks or wheel.
 	prev_overlay_depth := ui.overlay_depth
-	ui.overlay_depth    = UI_LAYER_COUNT - 1
+	ui.overlay_depth    = UI_LAYER_COUNT - 2
 	defer ui.overlay_depth = prev_overlay_depth
 
-	if ui_floating_col(ui, {
+	if ui_overlay(ui, {
 		id            = "__debug_hud_panel",
 		floating_rect = hud_rect,
 		pad_px        = { 10, 8 },
@@ -230,9 +240,9 @@ kit_debug_hud :: proc(app: ^App) {
 		}
 
 		if ui_row(ui, { id_override = drag_id, width = size_grow(), gap_px = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
-			kit_heading(kit, "Telemetry HUD (F11)", 12.0)
+			kit_heading(kit, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_px[.Control])
 			kit_spacer(kit)
-			if kit_button(kit, "x###dbg_close", { variant = .Ghost, size = .Sm }).clicked {
+			if kit_icon_button(kit, "dbg_close", .Close, { variant = .Ghost, size = .Sm }).clicked {
 				hud.open = false
 			}
 		}
@@ -243,10 +253,10 @@ kit_debug_hud :: proc(app: ^App) {
 		eff_hz := min(1000.0 / eff_ms, 9999.0)
 
 		if kit_row(kit, { id = "__dbg_timing", width = size_grow(), gap_px = 8, cross_align = .Center }) {
-			kit_mono_f(kit, "CPU %.2fms", cpu_ms, tone = .Accent, size_px = 11.0)
-			kit_mono_f(kit, "GPU %.2fms", gpu_ms, tone = .Primary, size_px = 11.0)
+			kit_mono_f(kit, "CPU %.2fms", cpu_ms, tone = .Accent, size_px = theme.text_px[.Small])
+			kit_mono_f(kit, "GPU %.2fms", gpu_ms, tone = .Primary, size_px = theme.text_px[.Small])
 			kit_spacer(kit)
-			kit_mono_f(kit, "%.0f fps*", eff_hz, tone = .Dim, size_px = 10.5)
+			kit_mono_f(kit, "%.0f fps*", eff_hz, tone = .Dim, size_px = theme.text_px[.Caption])
 		}
 
 		// 60-frame CPU (lime) + GPU (teal) sparkline with 16.6 ms budget line
@@ -260,40 +270,43 @@ kit_debug_hud :: proc(app: ^App) {
 				fill_color   = color_with_alpha(theme.well, 210),
 				border_color = theme.hair,
 				borders_px   = borders_all(1),
-				radii_px     = radii_all(4),
+				radii_px     = radii_all(theme.radius_item_px),
 			},
 			custom_draw      = debug_hud_sparkline_draw,
 			custom_draw_data = spark_ctx,
 		})
 
 		// Geometry, batches, caches, & allocations
-		kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_px = 10.5)
-		kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ui.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_px = 10.5)
-		kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, GLYPH_ATLAS_SIZE_PX, tone = .Dim, size_px = 10.5)
-		kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", app.text.run_cache_count, TEXT_RUN_CACHE_CAPACITY, rhi_texture_live_count(&app.rhi), RHI_TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_px = 10.5)
+		kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_px = theme.text_px[.Caption])
+		kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ui.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_px = theme.text_px[.Caption])
+		kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, GLYPH_ATLAS_SIZE_PX, tone = .Dim, size_px = theme.text_px[.Caption])
+		kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", text_run_cache_count(&app.text), TEXT_RUN_CACHE_CAPACITY * 2, rhi_texture_live_count(&app.rhi), RHI_TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_px = theme.text_px[.Caption])
+		if has_drops {
+			kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ui.dropped_box_count, tone = .Accent, size_px = theme.text_px[.Caption])
+		}
 
 		kit_divider(kit)
 
 		// Live DevTools diagnostic toggles
 		if kit_row(kit, { id = "__dbg_toggles", width = size_grow(), gap_px = 4, flags = { .Wrap_Children } }) {
 			ovf_on := .Highlight_Overflow in ui.debug_flags
-			if kit_button(kit, "Overflow###dbg_ovf", { variant = .Primary if ovf_on else .Ghost, size = .Sm }).clicked {
+			if kit_button(kit, "Overflow###dbg_ovf", { variant = .Ghost, size = .Sm, selected = ovf_on }).clicked {
 				ui.debug_flags ~= { .Highlight_Overflow }
 			}
 			dup_on := .Highlight_Duplicate_Ids in ui.debug_flags
-			if kit_button(kit, "Dup IDs###dbg_dup", { variant = .Primary if dup_on else .Ghost, size = .Sm }).clicked {
+			if kit_button(kit, "Dup IDs###dbg_dup", { variant = .Ghost, size = .Sm, selected = dup_on }).clicked {
 				ui.debug_flags ~= { .Highlight_Duplicate_Ids }
 			}
-			if kit_button(kit, "Inspect###dbg_insp", { variant = .Primary if hud.inspect_hover else .Ghost, size = .Sm }).clicked {
+			if kit_button(kit, "Inspect###dbg_insp", { variant = .Ghost, size = .Sm, selected = hud.inspect_hover }).clicked {
 				hud.inspect_hover = !hud.inspect_hover
 			}
-			if kit_button(kit, "60fps###dbg_60", { variant = .Primary if hud.force_redraw else .Ghost, size = .Sm }).clicked {
+			if kit_button(kit, "60fps###dbg_60", { variant = .Ghost, size = .Sm, selected = hud.force_redraw }).clicked {
 				hud.force_redraw = !hud.force_redraw
 			}
 		}
 
 		if ui.debug_flags != {} {
-			kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ui.debug_overflow_count, ui.debug_duplicate_id_count, tone = .Accent, size_px = 10.5)
+			kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ui.debug_overflow_count, ui.debug_duplicate_id_count, tone = .Accent, size_px = theme.text_px[.Caption])
 		}
 
 		if hud.inspect_hover {
@@ -305,11 +318,11 @@ kit_debug_hud :: proc(app: ^App) {
 					inspected_layer,
 					inspected_rect.width_px, inspected_rect.height_px,
 					inspected_rect.x_px, inspected_rect.y_px,
-					tone = .Primary, size_px = 10.5,
+					tone = .Primary, size_px = theme.text_px[.Caption],
 				)
-				kit_mono_f(kit, "Flags: %v", inspected_flags, tone = .Dim, size_px = 10.0)
+				kit_mono_f(kit, "Flags: %v", inspected_flags, tone = .Dim, size_px = theme.text_px[.Caption])
 			} else {
-				kit_mono(kit, "Hover any widget outside HUD to inspect", .Dim, 10.5)
+				kit_mono(kit, "Hover any widget outside HUD to inspect", .Dim, theme.text_px[.Caption])
 			}
 		}
 	}

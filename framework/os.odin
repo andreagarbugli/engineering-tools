@@ -7,6 +7,9 @@ package framework
 OS_WINDOW_CAPACITY    :: 16
 OS_TITLE_BAR_RECT_CAP :: 64
 
+OS_WINDOW_WIDTH_MIN_PX  :: f32(320)
+OS_WINDOW_HEIGHT_MIN_PX :: f32(200)
+
 OS_Cursor :: enum u8 {
     Arrow,
     Hand,
@@ -28,6 +31,8 @@ OS_Window_Desc :: struct {
     width_px:         f32,
     height_px:        f32,
     title:            string,
+    min_width_px:     f32,  // 0 -> OS_WINDOW_WIDTH_MIN_PX
+    min_height_px:    f32,  // 0 -> OS_WINDOW_HEIGHT_MIN_PX
     custom_title_bar: bool, // Opt-in frameless chrome (WM_NCCALCSIZE + WM_NCHITTEST + Win11 snap layouts)
 }
 
@@ -35,6 +40,8 @@ OS_Window_Flag :: enum u32 {
     FullScreen,
     Custom_Title_Bar,
     Maximized,
+    Dark_Frame,
+    Text_Input, // A text caret is active: the input method (IME) may open
 }
 OS_Window_Flags :: bit_set[OS_Window_Flag]
 
@@ -44,6 +51,7 @@ OS_Window :: struct {
     client_width_px:             i32,
     client_height_px:            i32,
     dpi_scale:                   f32,
+    min_size_px:                 [2]f32, // Logical px
     is_minimized:                bool,
     needs_resize:                bool,
     flags:                       OS_Window_Flags,

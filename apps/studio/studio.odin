@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:strings"
-import "core:time"
 import "core:slice"
 
 import fw "../../framework"
@@ -78,10 +77,11 @@ studio_draw_dock_view :: proc(
 ) {
 	_ = group_idx
 	app := cast(^App_State)user_data
+	t   := k.theme
 
 	switch view_id {
 	case "props":
-		fw.kit_heading(k, "Stream Properties", 13.0)
+		fw.kit_heading(k, "Stream Properties")
 		if fw.kit_row(
 			k,
 			{id = "props_bar", width = fw.size_grow(), gap_px = 4, cross_align = .Center},
@@ -113,7 +113,7 @@ studio_draw_dock_view :: proc(
 		if cur := model_get_stream(&app.model, app.model.selected_stream); cur != nil {
 			sub := k
 			sub.font = .Mono_400
-			sub.font_size_px = 11.0
+			sub.font_size_px = t.text_px[.Small]
 			fw.kit_paragraph_f(
 				sub,
 				"Stream #%d (gen %d)  ·  rev %d  ·  commits %d",
@@ -125,8 +125,11 @@ studio_draw_dock_view :: proc(
 			)
 
 			// Copy to local stack struct -> zero-refactor pure command funnel!
-			edited := cur^
-			if fw.kit_inspect_struct(k, &edited, "stream", studio_stream_field_rule, &edited) {
+			// The ids carry the stream: a field still being edited belongs to the old stream and must
+			// not move over to the one just selected.
+			edited    := cur^
+			id_prefix := fmt.tprintf("stream_%d_%d", app.model.selected_stream.index, app.model.selected_stream.gen)
+			if fw.kit_inspect_struct(k, &edited, id_prefix, studio_stream_field_rule, &edited) {
 				cmd_push(
 					&app.cmds,
 					Cmd_Update_Stream {
@@ -143,16 +146,16 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "checks":
-		fw.kit_heading(k, "Live TSN Validation", 13.0)
+		fw.kit_heading(k, "Live TSN Validation")
 		if !app.worker.has_report {
-			fw.kit_mono(k, "Running background checks...", .Dim, 11.5)
+			fw.kit_mono(k, "Running background checks...", .Dim, t.text_px[.Small])
 			return true, false
 		}
 
 		rep := &app.worker.latest_report
 		sub := k
 		sub.font = .Mono_400
-		sub.font_size_px = 11.0
+		sub.font_size_px = t.text_px[.Small]
 		fw.kit_paragraph_f(
 			sub,
 			"1G Util: %.1f%%  ·  Pass %d  ·  Warn %d  ·  Fail %d  ·  %.2fms",
@@ -169,12 +172,18 @@ studio_draw_dock_view :: proc(
 		} else {
 			for i in u32(0) ..< rep.diag_count {
 				d := &rep.diags[i]
-				prefix := "[ERR] " if d.severity == .Error else "[WRN] "
-				variant: fw.Kit_Button_Variant = .Danger if d.severity == .Error else .Ghost
-				if fw.kit_button_f(k, "%s%s###diag_%d", prefix, fw.text_buf_str(&d.message), i, desc = {variant = variant, size = .Sm, width = fw.size_grow(), align_left = true}).clicked {
-					cmd_push(&app.cmds, Cmd_Select_Stream{id = d.stream})
-					changed = true
+				// The badge carries the severity: red is for the few words that matter, not for whole rows.
+				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = fw.size_grow(), gap_px = 4, cross_align = .Center}) {
+					if d.severity == .Error do fw.kit_badge(k, "ERR", .Danger)
+					else                    do fw.kit_badge(k, "WARN", .Warn)
+					if fw.kit_button_f(k, "%s###open", fw.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = fw.size_grow(), align_left = true}).clicked {
+						cmd_push(&app.cmds, Cmd_Select_Stream{id = d.stream})
+						changed = true
+					}
 				}
+			}
+			if hidden_count := rep.warn_count + rep.fail_count - rep.diag_count; hidden_count > 0 {
+				fw.kit_mono_f(k, "+%d more not listed", hidden_count, tone = .Dim)
 			}
 		}
 		return true, changed
@@ -328,6 +337,7 @@ studio_draw_dock_view :: proc(
 				flags         = {.Show_Line_Numbers, .Highlight_Current_Line},
 				font_id       = .Mono_400,
 				tokenize_line = studio_tokenize_lua_line,
+				line_comment  = "--",
 			},
 		) {
 			changed = true
@@ -369,7 +379,7 @@ studio_build_scene :: proc(app: ^App_State) {
 		fw.kit_mono(k, "haze", .Accent, 13.0)
 
 		ws_well_style := fw.style_well(t)
-		ws_well_style.radii_px = fw.radii_all(7)
+		ws_well_style.radii_px = fw.radii_all(t.radius_popup_px)
 		if fw.kit_row(
 			k,
 			{
@@ -390,9 +400,9 @@ studio_build_scene :: proc(app: ^App_State) {
 
 		fw.kit_spacer(k)
 		if fw.kit_icon_button(k, "ws_reset", .Refresh, {variant = .Ghost, size = .Sm}, 14.0).clicked {
-			fw.dock_select_workspace(&app.dock, app.dock.active_workspace)
+			fw.dock_reset_workspace(&app.dock)
 		}
-		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Primary if app.host.debug_hud.open else .Ghost, size = .Sm}, 14.0).clicked {
+		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open}, 14.0).clicked {
 			app.host.debug_hud.open = !app.host.debug_hud.open
 		}
 		fw.kit_switch(k, "Flat###flat_sw", &app.flat_style)
@@ -434,46 +444,6 @@ studio_build_scene :: proc(app: ^App_State) {
 		fw.kit_mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
 		fw.kit_spacer(k)
 		fw.kit_mono_f(k, "Boxes: %d", ui.box_count)
-	}
-
-	// 4. Optional floating performance HUD (toggled with F3)
-	if app.show_hud {
-		draws, instances := fw.rhi_frame_stats(&app.host.rhi)
-		gpu_ms := fw.rhi_gpu_last_ms(&app.host.rhi)
-		hud_w := 410.0 * scale
-		hud_h := 28.0 * scale
-		hud_rect := fw.UI_Rect {
-			x_px      = ui.viewport_size_px.x - hud_w - 12.0 * scale,
-			y_px      = ui.viewport_size_px.y - STATUSBAR_H_PX * scale - hud_h - 8.0 * scale,
-			width_px  = hud_w,
-			height_px = hud_h,
-		}
-		hud_style := fw.UI_Box_Style {
-			fill_color       = t.menu,
-			border_color     = t.menu_edge,
-			borders_px       = fw.borders_all(1),
-			radii_px         = fw.radii_all(6),
-			shadow_color     = t.pop_shadow,
-			shadow_offset_px = {0, 6},
-			shadow_blur_px   = 16,
-		}
-		if fw.ui_overlay(
-			ui,
-			{id = "perf_hud", floating_rect = hud_rect, pad_px = {10, 6}, style = hud_style},
-		) {
-			fw.kit_mono_f(
-				k,
-				"cpu %.2fms · gpu %.2fms · draws %d · inst %d · zoom %.0f%% · allocs %d",
-				time.duration_milliseconds(app.host.cpu_last_duration),
-				gpu_ms,
-				draws,
-				instances,
-				app.host.ui_zoom * 100.0,
-				alloc_counter.alloc_frame_count,
-				tone = .Primary,
-				size_px = 11.0,
-			)
-		}
 	}
 }
 
@@ -619,7 +589,7 @@ studio_tokenize_lua_line :: proc(
 
 		// Line comment: `-- ...`
 		if ch == '-' && byte_idx + 1 < line_len && line_text[byte_idx + 1] == '-' {
-			out_spans[span_count] = {u16(byte_idx), u16(line_len), .Comment}
+			out_spans[span_count] = {u32(byte_idx), u32(line_len), .Comment}
 			span_count += 1
 			break
 		}
@@ -640,7 +610,7 @@ studio_tokenize_lua_line :: proc(
 				}
 				byte_idx += 1
 			}
-			out_spans[span_count] = {u16(str_start), u16(byte_idx), .String}
+			out_spans[span_count] = {u32(str_start), u32(byte_idx), .String}
 			span_count += 1
 			continue
 		}
@@ -654,7 +624,7 @@ studio_tokenize_lua_line :: proc(
 			        line_text[byte_idx] == 'x') {
 				byte_idx += 1
 			}
-			out_spans[span_count] = {u16(num_start), u16(byte_idx), .Number}
+			out_spans[span_count] = {u32(num_start), u32(byte_idx), .Number}
 			span_count += 1
 			continue
 		}
@@ -674,7 +644,7 @@ studio_tokenize_lua_line :: proc(
 				kind = .Type
 			}
 			if kind != .Default {
-				out_spans[span_count] = {u16(ident_start), u16(byte_idx), kind}
+				out_spans[span_count] = {u32(ident_start), u32(byte_idx), kind}
 				span_count += 1
 			}
 			continue

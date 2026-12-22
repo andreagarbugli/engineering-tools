@@ -1,5 +1,7 @@
 package framework
 
+import "core:fmt"
+
 // =================================================================================================
 // Dock Workspace UI Chrome (Groups, Tabs, Splitters, Animated Drag-Drop, & Add-View Popover)
 // =================================================================================================
@@ -15,7 +17,7 @@ DOCK_OVERFLOW_POPUP_MAX_H_PX    :: f32(320.0)
 Dock_View_Draw_Proc :: #type proc(user_data: rawptr, kit: UI_Kit, view_id: string, group_idx: i32) -> (handled: bool, changed: bool)
 
 Dock_Tab_Overflow :: enum u8 {
-    Scroll_And_Menu, // Default: wheel scroll + pinned '▾' tab-list dropdown when overflowing
+    Scroll_And_Menu, // Default: wheel scroll + pinned tab-list dropdown when overflowing
     Scroll_Buttons,  // Wheel scroll + pinned '<' / '>' step buttons when overflowing
     Scroll_Only,     // Wheel scroll only (minimal chrome)
 }
@@ -53,6 +55,57 @@ Dock_UI_Desc :: struct {
     tab_style:      Dock_Tab_Style,
     splitter_style: Dock_Splitter_Style,
     flags:          Dock_UI_Flags,
+}
+
+// Small icon button of the tab strip (close, tab list, scroll, add view, maximize).
+@(private = "file")
+dock_strip_button :: proc(
+    kit:      UI_Kit,
+    id:       UI_Id,
+    icon:     UI_Icon,
+    size_lp:  [2]f32,
+    selected  := false,
+    disabled  := false,
+    icon_px:  f32 = 12.5,
+) -> UI_Signal {
+    flags := UI_Box_Flags{ .Draw_Text }
+    if !disabled do flags += { .Clickable }
+    sig := ui_interact(kit.ui, id, flags)
+    style, parts := kit_control_style(kit.theme, .Ghost, kit_control_state(sig, selected, disabled))
+    style.radii_px      = radii_all(kit.theme.radius_item_px)
+    style.font_id       = .Icons
+    style.font_size_px  = icon_px
+    style.text_centered = true
+    _ = ui_push_box(kit.ui, {
+        id    = id,
+        flags = flags | (parts - { .Draw_Border }),
+        size  = { size_px(size_lp.x), size_px(size_lp.y) },
+        style = style,
+        text  = ui_icon_str(icon),
+    })
+    return sig
+}
+
+// Row of the two dock popups.
+@(private = "file")
+dock_popup_item :: proc(kit: UI_Kit, id: UI_Id, text: string, strong := false, selected := false) -> UI_Signal {
+    flags := UI_Box_Flags{ .Clickable, .Focusable, .Draw_Text, .Clip_Children }
+    sig   := ui_interact(kit.ui, id, flags)
+    state := kit_control_state(sig, selected)
+    if sig.focus_visible && state == .Rest do state = .Hover
+    style, parts := kit_control_style(kit.theme, .Item, state)
+    style.font_id        = .Sans_500 if strong else .Sans_400
+    style.font_size_px   = kit.theme.text_px[.Control]
+    style.text_vcentered = true
+    _ = ui_push_box(kit.ui, {
+        id     = id,
+        flags  = flags | parts,
+        size   = { size_grow(), size_px(21) },
+        pad_px = { 7, 0 },
+        style  = style,
+        text   = text,
+    })
+    return sig
 }
 
 // Renders one docked tab group (surface + 30 px tab strip + close × + '+' + maximize + scrollable body).
@@ -141,12 +194,12 @@ kit_dock_group :: proc(
                             tab_frame_style.grad_stop      = 1.0
                             tab_frame_style.borders_px     = borders_all(1)
                             tab_frame_style.border_color   = theme.lime_line if is_focused else theme.edge2
-                            tab_frame_style.radii_px       = radii_all(5)
+                            tab_frame_style.radii_px       = radii_all(theme.radius_key_px)
                         case .Folder:
                             tab_frame_style.fill_color   = theme.sheet if is_doc else theme.isle
                             tab_frame_style.borders_px   = { 1, 1, 0, 1 }
                             tab_frame_style.border_color = theme.lit if is_focused else theme.edge2
-                            tab_frame_style.radii_px     = { 5, 5, 0, 0 }
+                            tab_frame_style.radii_px     = { theme.radius_key_px, theme.radius_key_px, 0, 0 }
                         }
                     }
 
@@ -156,7 +209,7 @@ kit_dock_group :: proc(
                     tab_hit_rect, has_tab_hit := ui_last_hit_rect(ui, tab_row_id)
                     dock.active_tab_rects[group_idx][tab_idx] = tab_hit_rect if has_tab_hit else {}
 
-                    // Auto-scroll active tab into view when requested (e.g., '+' add or '▾' jump).
+                    // Auto-scroll active tab into view when requested (e.g., '+' add or tab-list jump).
                     if is_active && dock.pending_reveal_group == group_idx && has_clip && has_scroll {
                         if has_tab_row && tab_row_rect.width_px > 0 {
                             pad_reveal := 4.0 * scale
@@ -193,6 +246,14 @@ kit_dock_group :: proc(
                             group.active_tab   = tab_idx
                             tree.focused_group = group_idx
                             changed            = true
+                            if ui.input.click_count == 2 && .Hide_Max_Button not_in desc.flags do toggle_max = true
+                        }
+                        if can_close && tab_row_hovered {
+                            min_px := [2]f32{ tab_hit_rect.x_px, tab_hit_rect.y_px }
+                            max_px := min_px + { tab_hit_rect.width_px, tab_hit_rect.height_px }
+                            if _, _, middle := input_consume_mouse_button_in_rect(ui.events, ui.window, .Middle, true, min_px, max_px); middle {
+                                close_tab_idx = tab_idx
+                            }
                         }
                         if tab_sig.dragging && !dock.drag.active {
                             threshold_px := ui_metric_drag_threshold_px(theme.metrics) * ui.dpi_scale
@@ -219,7 +280,7 @@ kit_dock_group :: proc(
                             pad_px = { 6, 0 },
                             style  = UI_Box_Style{
                                 font_id       = .Sans_500 if is_active else .Sans_400,
-                                font_size_px  = 12.5,
+                                font_size_px  = theme.text_px[.Body],
                                 text_centered = true,
                                 text_color    = tab_text_color,
                             },
@@ -227,34 +288,15 @@ kit_dock_group :: proc(
                         })
 
                         if can_close {
-                            show_close  := desc.tab_close_mode == .Always || is_active || tab_row_hovered
-                            close_flags := UI_Box_Flags{ .Clickable, .Draw_Text } if show_close else UI_Box_Flags{}
-                            close_id    := ui_id_from_string(ui, "__tab_x")
-                            close_sig   := ui_interact(ui, close_id, close_flags) if show_close else {}
-                            if close_sig.clicked {
-                                close_tab_idx = tab_idx
+                            close_id := ui_id_from_string(ui, "__tab_x")
+                            if desc.tab_close_mode == .Always || is_active || tab_row_hovered {
+                                if dock_strip_button(kit, close_id, .Close, { 18, 18 }, icon_px = 12.0).clicked {
+                                    close_tab_idx = tab_idx
+                                }
+                            } else {
+                                // Reserve the slot while hidden (Active_Or_Hover) so tabs never jitter.
+                                _ = ui_push_box(ui, { id = close_id, size = { size_px(18), size_px(18) } })
                             }
-
-                            close_style := UI_Box_Style{
-                                font_id       = .Icons,
-                                font_size_px  = 12.0,
-                                text_centered = true,
-                                text_color    = theme.ink if close_sig.hovered else theme.dim,
-                                radii_px      = radii_all(4),
-                            }
-                            if close_sig.hovered && show_close {
-                                close_flags += { .Draw_Background }
-                                close_style.fill_color = theme.face2
-                            }
-
-                            // Reserve stable 18 px slot even when hidden in Active_Or_Hover so tabs never jitter.
-                            _ = ui_push_box(ui, {
-                                id    = close_id,
-                                flags = close_flags,
-                                size  = { size_px(18), size_px(18) },
-                                style = close_style,
-                                text  = ui_icon_str(.Close) if show_close else "",
-                            })
                         }
                     }
                 }
@@ -282,98 +324,29 @@ kit_dock_group :: proc(
                 }
             }
 
-            // Right: conditional overflow control ('▾' tab-list menu or '<'/'>' step buttons).
+            // Right: conditional overflow control (tab-list menu or step buttons).
             if is_overflowing {
                 switch desc.tab_overflow {
                 case .Scroll_And_Menu:
-                    ovf_open  := dock.overflow_popup_group == group_idx
-                    ovf_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-                    ovf_id    := ui_id_from_int(ui, "dock_ovf", int(group_idx))
-                    ovf_sig   := ui_interact(ui, ovf_id, ovf_flags)
+                    ovf_open := dock.overflow_popup_group == group_idx
+                    ovf_sig  := dock_strip_button(kit, ui_id_from_int(ui, "dock_ovf", int(group_idx)), .Chevron_Down, { 20, 20 }, ovf_open)
                     if ovf_sig.clicked {
-                        if ovf_open {
-                            dock.overflow_popup_group = DOCK_NODE_NIL
-                        } else {
-                            dock.add_popup_group          = DOCK_NODE_NIL
-                            dock.overflow_popup_group     = group_idx
-                            dock.overflow_popup_anchor_px = { ovf_sig.rect.x_px + ovf_sig.rect.width_px, ovf_sig.rect.y_px + ovf_sig.rect.height_px }
-                        }
+                        dock.add_popup_group          = DOCK_NODE_NIL
+                        dock.overflow_popup_group     = group_idx
+                        dock.overflow_popup_anchor_px = { ovf_sig.rect.x_px + ovf_sig.rect.width_px, ovf_sig.rect.y_px + ovf_sig.rect.height_px }
                         changed = true
                     }
-
-                    ovf_style := UI_Box_Style{
-                        font_id       = .Sans_500,
-                        font_size_px  = 11.5,
-                        text_centered = true,
-                        text_color    = theme.lime_line if ovf_open else (theme.ink if ovf_sig.hovered else theme.ink2),
-                        radii_px      = radii_all(4),
-                    }
-                    if ovf_sig.hovered || ovf_open {
-                        ovf_flags += { .Draw_Background }
-                        ovf_style.fill_color = theme.face2
-                    }
-                    _ = ui_push_box(ui, {
-                        id    = ovf_id,
-                        flags = ovf_flags,
-                        size  = { size_px(20), size_px(20) },
-                        style = ovf_style,
-                        text  = "▾",
-                    })
 
                 case .Scroll_Buttons:
                     step_px := max(view_w * 0.55, 80.0 * scale)
-
-                    left_flags := UI_Box_Flags{ .Draw_Text } | ({ .Clickable } if can_scroll_left else {})
-                    left_id    := ui_id_from_int(ui, "dock_scrl_l", int(group_idx))
-                    left_sig   := ui_interact(ui, left_id, left_flags) if can_scroll_left else {}
-                    if left_sig.clicked {
+                    if dock_strip_button(kit, ui_id_from_int(ui, "dock_scrl_l", int(group_idx)), .Chevron_Left, { 18, 20 }, disabled = !can_scroll_left).clicked {
                         ui_scroll_set_x(ui, tabs_scroll_id, scroll_off - step_px)
                         changed = true
                     }
-                    left_style := UI_Box_Style{
-                        font_id       = .Sans_500,
-                        font_size_px  = 12.0,
-                        text_centered = true,
-                        text_color    = theme.faint if !can_scroll_left else (theme.ink if left_sig.hovered else theme.dim),
-                        radii_px      = radii_all(4),
-                    }
-                    if left_sig.hovered && can_scroll_left {
-                        left_flags += { .Draw_Background }
-                        left_style.fill_color = theme.face2
-                    }
-                    _ = ui_push_box(ui, {
-                        id    = left_id,
-                        flags = left_flags,
-                        size  = { size_px(18), size_px(20) },
-                        style = left_style,
-                        text  = "<",
-                    })
-
-                    right_flags := UI_Box_Flags{ .Draw_Text } | ({ .Clickable } if can_scroll_right else {})
-                    right_id    := ui_id_from_int(ui, "dock_scrl_r", int(group_idx))
-                    right_sig   := ui_interact(ui, right_id, right_flags) if can_scroll_right else {}
-                    if right_sig.clicked {
+                    if dock_strip_button(kit, ui_id_from_int(ui, "dock_scrl_r", int(group_idx)), .Chevron_Right, { 18, 20 }, disabled = !can_scroll_right).clicked {
                         ui_scroll_set_x(ui, tabs_scroll_id, scroll_off + step_px)
                         changed = true
                     }
-                    right_style := UI_Box_Style{
-                        font_id       = .Sans_500,
-                        font_size_px  = 12.0,
-                        text_centered = true,
-                        text_color    = theme.faint if !can_scroll_right else (theme.ink if right_sig.hovered else theme.dim),
-                        radii_px      = radii_all(4),
-                    }
-                    if right_sig.hovered && can_scroll_right {
-                        right_flags += { .Draw_Background }
-                        right_style.fill_color = theme.face2
-                    }
-                    _ = ui_push_box(ui, {
-                        id    = right_id,
-                        flags = right_flags,
-                        size  = { size_px(18), size_px(20) },
-                        style = right_style,
-                        text  = ">",
-                    })
 
                 case .Scroll_Only:
                 }
@@ -381,72 +354,26 @@ kit_dock_group :: proc(
 
             // Right: always-pinned actions ('+' and Maximize stay reachable regardless of tab overflow).
             if .Hide_Add_Button not_in desc.flags {
-                add_open  := dock.add_popup_group == group_idx
-                add_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-                add_id    := ui_id_from_int(ui, "dock_add", int(group_idx))
-                add_sig   := ui_interact(ui, add_id, add_flags)
+                add_open := dock.add_popup_group == group_idx
+                add_sig  := dock_strip_button(kit, ui_id_from_int(ui, "dock_add", int(group_idx)), .Plus, { 22, 20 }, add_open, icon_px = 13.5)
                 if add_sig.clicked {
-                    if add_open {
-                        dock.add_popup_group = DOCK_NODE_NIL
-                    } else {
-                        dock.overflow_popup_group = DOCK_NODE_NIL
-                        dock.add_popup_group      = group_idx
-                        dock.add_popup_anchor_px  = { add_sig.rect.x_px + add_sig.rect.width_px, add_sig.rect.y_px + add_sig.rect.height_px }
-                    }
+                    dock.overflow_popup_group = DOCK_NODE_NIL
+                    dock.add_popup_group      = group_idx
+                    dock.add_popup_anchor_px  = { add_sig.rect.x_px + add_sig.rect.width_px, add_sig.rect.y_px + add_sig.rect.height_px }
                     changed = true
                 }
-
-                add_style := UI_Box_Style{
-                    font_id       = .Icons,
-                    font_size_px  = 13.5,
-                    text_centered = true,
-                    text_color    = theme.lime_line if add_open else (theme.ink if add_sig.hovered else theme.dim),
-                    radii_px      = radii_all(4),
-                }
-                if add_sig.hovered || add_open {
-                    add_flags += { .Draw_Background }
-                    add_style.fill_color = theme.face2
-                }
-                _ = ui_push_box(ui, {
-                    id    = add_id,
-                    flags = add_flags,
-                    size  = { size_px(22), size_px(20) },
-                    style = add_style,
-                    text  = ui_icon_str(.Plus),
-                })
             }
 
             if .Hide_Max_Button not_in desc.flags {
-                max_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-                max_id    := ui_id_from_int(ui, "dock_max", int(group_idx))
-                max_sig   := ui_interact(ui, max_id, max_flags)
-                if max_sig.clicked {
+                if dock_strip_button(kit, ui_id_from_int(ui, "dock_max", int(group_idx)), .Contract if is_maximized else .Maximise, { 22, 20 }, is_maximized).clicked {
                     toggle_max = true
                 }
-
-                max_btn_style := UI_Box_Style{
-                    font_id       = .Icons,
-                    font_size_px  = 12.5,
-                    text_centered = true,
-                    text_color    = theme.lime_line if is_maximized else (theme.ink if max_sig.hovered else theme.dim),
-                    radii_px      = radii_all(4),
-                }
-                if max_sig.hovered || is_maximized {
-                    max_flags += { .Draw_Background }
-                    max_btn_style.fill_color = theme.face2
-                }
-                _ = ui_push_box(ui, {
-                    id    = max_id,
-                    flags = max_flags,
-                    size  = { size_px(22), size_px(20) },
-                    style = max_btn_style,
-                    text  = ui_icon_str(.Contract if is_maximized else .Maximise),
-                })
             }
         }
 
         // Scrollable pane body (dispatches to app's `on_draw_view`, falling back to metadata header).
-        if kit_scroll_col(kit, { id = "body", width = size_grow(), height = size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
+        // The id carries the view: each tab keeps its own scroll position and widget state.
+        if kit_scroll_col(kit, { id = fmt.tprintf("body_%s", active_view_id), width = size_grow(), height = size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
             handled := false
             if on_draw_view != nil && len(active_view_id) > 0 {
                 view_changed: bool
@@ -455,10 +382,10 @@ kit_dock_group :: proc(
             }
             if !handled {
                 if active_info != nil {
-                    kit_heading(kit, active_info.title, 13.0)
+                    kit_heading(kit, active_info.title)
                     meta := kit
                     meta.font         = .Mono_400
-                    meta.font_size_px = 11.5
+                    meta.font_size_px = theme.text_px[.Small]
                     kit_paragraph_f(
                         meta,
                         "%s  ·  %s  ·  %s",
@@ -510,7 +437,7 @@ kit_draw_outer_drop_pill :: proc(
             fill_color       = bg,
             border_color     = border,
             borders_px       = borders_all(max(1.5 * scale, 1.0) if active else 1.0),
-            radii_px         = radii_all(5),
+            radii_px         = radii_all(theme.radius_key_px),
             shadow_color     = theme.pop_shadow,
             shadow_offset_px = { 0, 4 },
             shadow_blur_px   = 12,
@@ -567,6 +494,25 @@ kit_dock_workspace :: proc(
 
     dock_solve_rects(tree, bounds, gap_phys_px)
 
+    // Tab keys of the focused pane: Ctrl+Tab / Ctrl+Shift+Tab cycle, Ctrl+W closes.
+    if ui_keyboard_allowed(ui) && !dock.drag.active && dock_valid_node(tree.focused_group) {
+        group := &tree.nodes[tree.focused_group]
+        step  := 0
+        if input_consume_key_press(ui.events, .Tab, { .Ctrl }, true)         do step = +1
+        if input_consume_key_press(ui.events, .Tab, { .Ctrl, .Shift }, true) do step = -1
+        if step != 0 && group.kind == .Group && group.tab_count > 1 {
+            group.active_tab          = (group.active_tab + step + group.tab_count) % group.tab_count
+            dock.pending_reveal_group = tree.focused_group
+            changed                   = true
+        }
+        if desc.tab_close_mode != .Never && input_consume_key_press(ui.events, .W, { ui_primary_modifier() }) {
+            if dock_close_tab(tree, tree.focused_group, group.active_tab) {
+                dock_solve_rects(tree, bounds, gap_phys_px)
+                changed = true
+            }
+        }
+    }
+
     // 1. Splitter interaction BEFORE rendering groups so dragged panes track cursor with 0-frame lag.
     splitter_sigs: [DOCK_SPLITTER_MAX]UI_Signal
     splitter_moved := false
@@ -583,8 +529,17 @@ kit_dock_workspace :: proc(
                 ui.desired_cursor = .Resize_EW if sp.axis == .Row else .Resize_NS
             }
 
-            if sig.dragging {
-                cursor_axis := ui.input.mouse_pos_px.x if sp.axis == .Row else ui.input.mouse_pos_px.y
+            axis_idx := 0 if sp.axis == .Row else 1
+            if sig.pressed {
+                center := [2]f32{ sp.rect.x_px + sp.rect.width_px * 0.5, sp.rect.y_px + sp.rect.height_px * 0.5 }
+                dock.splitter_grab_px = ui.active_drag_start_px[axis_idx] - center[axis_idx]
+                if ui.input.click_count == 2 {
+                    dock_equalize_splitter(tree, split_idx)
+                    splitter_moved = true
+                    changed        = true
+                }
+            } else if sig.dragging && ui.input.click_count < 2 {
+                cursor_axis := ui.input.mouse_pos_px[axis_idx] - dock.splitter_grab_px
                 if dock_resize_splitter_to_cursor(tree, split_idx, cursor_axis, gap_phys_px, min_pane_px) {
                     splitter_moved = true
                     changed        = true
@@ -752,7 +707,8 @@ kit_dock_workspace :: proc(
                 gap_phys_px, scale,
             )
 
-            if input_consume_key_press(ui.events, .Escape) {
+            // Alt+Tab in the middle of a drag also releases the button: that is a cancel, not a drop.
+            if input_consume_key_press(ui.events, .Escape) || ui.input.focus_lost {
                 dock.drag = {}
                 changed   = true
             } else if .Left not_in ui.input.mouse_down {
@@ -825,7 +781,7 @@ kit_dock_workspace :: proc(
                 // D. Floating raised tab ghost pill tracking the cursor
                 info          := dock_find_view(dock, dock.drag.view_id)
                 ghost_title   := info.title if info != nil else dock.drag.view_id
-                ghost_font_px := f32(12.5)
+                ghost_font_px := theme.text_px[.Body]
                 text_sz_px    := ui_measure_text(ui, ghost_font_px * scale, ghost_title, .Sans_500)
                 ghost_w_px    := text_sz_px.x + 24.0 * scale
                 ghost_h_px    := 28.0 * scale
@@ -844,7 +800,7 @@ kit_dock_workspace :: proc(
                         fill_color       = theme.raised,
                         border_color     = theme.lime_line if target.zone != .None else theme.raised_lit,
                         borders_px       = borders_all(1),
-                        radii_px         = radii_all(6),
+                        radii_px         = radii_all(theme.radius_popup_px),
                         shadow_color     = theme.pop_shadow,
                         shadow_offset_px = { 0, 6 },
                         shadow_blur_px   = 18,
@@ -881,81 +837,43 @@ kit_dock_workspace :: proc(
             pop_y    := clamp(dock.add_popup_anchor_px.y + 4.0 * scale, 8.0 * scale, max(ui.viewport_size_px.y - pop_h_px - 8.0 * scale, 8.0 * scale))
             pop_rect := UI_Rect{ pop_x, pop_y, pop_w_px, pop_h_px }
 
-            pop_style := UI_Box_Style{
-                fill_color       = theme.menu,
-                border_color     = theme.menu_edge,
-                borders_px       = borders_all(1),
-                radii_px         = radii_all(8),
-                shadow_color     = theme.pop_shadow,
-                shadow_offset_px = { 0, 10 },
-                shadow_blur_px   = 26,
-            }
-
             if ui_overlay(ui, {
                 id            = "dock_add_popup",
                 floating_rect = pop_rect,
                 pad_px        = { 8, 8 },
                 gap_px        = 4,
-                style         = pop_style,
+                style         = style_popover(theme),
                 flags         = { .Clip_Children },
             }, modal = true) {
-                kit_mono(kit, "ADD VIEW TO PANE", .Dim, 10.5)
+                kit_mono(kit, "ADD VIEW TO PANE", .Dim, theme.text_px[.Caption])
                 if ui_row(ui, { id = "add_cols", width = size_grow(), gap_px = 4 }) {
                     for col in 0 ..< COLS {
                         if ui_col(ui, { id_override = ui_id_from_int(ui, "add_c", col), width = size_grow(), gap_px = 1 }) {
                             start := col * rows
                             end   := min(start + rows, dock.view_count)
                             for view_idx in start ..< end {
-                                view_info  := &dock.views[view_idx]
-                                item_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-                                item_id    := ui_id_from_int(ui, "add_v", view_idx)
-                                item_sig   := ui_interact(ui, item_id, item_flags)
-                                if item_sig.clicked {
+                                view_info := &dock.views[view_idx]
+                                if dock_popup_item(kit, ui_id_from_int(ui, "add_v", view_idx), view_info.title, strong = view_info.is_doc).clicked {
                                     if dock_add_tab(tree, dock.add_popup_group, view_info.id) {
                                         dock.pending_reveal_group = dock.add_popup_group
                                         changed = true
                                     }
                                     dock.add_popup_group = DOCK_NODE_NIL
                                 }
-
-                                item_style := UI_Box_Style{
-                                    font_id      = .Sans_500 if view_info.is_doc else .Sans_400,
-                                    font_size_px = 11.5,
-                                    text_color   = theme.ink if item_sig.hovered else (theme.ink2 if view_info.is_doc else theme.dim),
-                                    radii_px     = radii_all(4),
-                                }
-                                if item_sig.hovered {
-                                    item_flags += { .Draw_Background }
-                                    item_style.fill_color = theme.menu_hover
-                                }
-
-                                _ = ui_push_box(ui, {
-                                    id     = item_id,
-                                    flags  = item_flags,
-                                    size   = { size_grow(), size_px(21) },
-                                    pad_px = { 6, 3 },
-                                    style  = item_style,
-                                    text   = view_info.title,
-                                })
                             }
                         }
                     }
                 }
             }
 
-            // Clicking outside the popover (after items had first chance) dismisses it cleanly.
-            if dock.add_popup_group != DOCK_NODE_NIL {
-                if down_pos, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
-                    if !ui_rect_contains(pop_rect, down_pos) {
-                        dock.add_popup_group = DOCK_NODE_NIL
-                        changed              = true
-                    }
-                }
+            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect) {
+                dock.add_popup_group = DOCK_NODE_NIL
+                changed              = true
             }
         }
     }
 
-    // 6. Raised "▾" Overflow tab-list popover (jump directly to any hidden tab & auto-reveal).
+    // 6. Raised overflow tab-list popover (jump directly to any hidden tab & auto-reveal).
     if dock.overflow_popup_group != DOCK_NODE_NIL {
         overflow_group := dock.overflow_popup_group
         grp_valid      := dock_valid_node(overflow_group) && tree.nodes[overflow_group].kind == .Group && tree.nodes[overflow_group].tab_count > 0
@@ -975,25 +893,15 @@ kit_dock_workspace :: proc(
             pop_y    := clamp(dock.overflow_popup_anchor_px.y + 4.0 * scale, 8.0 * scale, max(ui.viewport_size_px.y - pop_h_px - 8.0 * scale, 8.0 * scale))
             pop_rect := UI_Rect{ pop_x, pop_y, pop_w_px, pop_h_px }
 
-            pop_style := UI_Box_Style{
-                fill_color       = theme.menu,
-                border_color     = theme.menu_edge,
-                borders_px       = borders_all(1),
-                radii_px         = radii_all(8),
-                shadow_color     = theme.pop_shadow,
-                shadow_offset_px = { 0, 10 },
-                shadow_blur_px   = 26,
-            }
-
             if ui_overlay(ui, {
                 id            = "dock_overflow_popup",
                 floating_rect = pop_rect,
                 pad_px        = { 6, 6 },
                 gap_px        = 2,
-                style         = pop_style,
+                style         = style_popover(theme),
                 flags         = { .Clip_Children },
             }, modal = true) {
-                kit_mono_f(kit, "OPEN TABS (%d)", group.tab_count, tone = .Dim, size_px = 10.5)
+                kit_mono_f(kit, "OPEN TABS (%d)", group.tab_count, tone = .Dim, size_px = theme.text_px[.Caption])
                 if ui_scroll_col(ui, { id = "ovf_list", width = size_grow(), height = size_grow(), gap_px = 1 }) {
                     for tab_idx in 0 ..< group.tab_count {
                         view_id   := group.tabs[tab_idx]
@@ -1001,49 +909,20 @@ kit_dock_workspace :: proc(
                         title     := info.title if info != nil else view_id
                         is_active := tab_idx == group.active_tab
 
-                        item_flags := UI_Box_Flags{ .Clickable, .Draw_Text }
-                        item_id    := ui_id_from_int(ui, "ovf_t", tab_idx)
-                        item_sig   := ui_interact(ui, item_id, item_flags)
-                        if item_sig.clicked {
+                        if dock_popup_item(kit, ui_id_from_int(ui, "ovf_t", tab_idx), title, strong = is_active, selected = is_active).clicked {
                             group.active_tab          = tab_idx
                             tree.focused_group        = overflow_group
                             dock.pending_reveal_group = overflow_group
                             dock.overflow_popup_group = DOCK_NODE_NIL
                             changed                   = true
                         }
-
-                        item_style := UI_Box_Style{
-                            font_id        = .Sans_500 if is_active else .Sans_400,
-                            font_size_px   = 12.0,
-                            text_vcentered = true,
-                            text_color     = theme.lime_line if is_active else (theme.ink if item_sig.hovered else theme.ink2),
-                            radii_px       = radii_all(4),
-                        }
-                        if item_sig.hovered || is_active {
-                            item_flags += { .Draw_Background }
-                            item_style.fill_color = theme.menu_hover if item_sig.hovered else theme.sel1
-                        }
-
-                        _ = ui_push_box(ui, {
-                            id     = item_id,
-                            flags  = item_flags,
-                            size   = { size_grow(), size_px(22) },
-                            pad_px = { 8, 0 },
-                            style  = item_style,
-                            text   = title,
-                        })
                     }
                 }
             }
 
-            // Clicking outside dismisses the overflow popover cleanly.
-            if dock.overflow_popup_group != DOCK_NODE_NIL {
-                if down_pos, _, ok := input_consume_mouse_button(ui.events, ui.window, .Left, true); ok {
-                    if !ui_rect_contains(pop_rect, down_pos) {
-                        dock.overflow_popup_group = DOCK_NODE_NIL
-                        changed                   = true
-                    }
-                }
+            if input_consume_press_outside_rect(ui.events, ui.window, pop_rect) {
+                dock.overflow_popup_group = DOCK_NODE_NIL
+                changed                   = true
             }
         }
     }

@@ -200,7 +200,7 @@ demo_tokenize_odin_line :: proc(
 	for byte_idx < line_len && span_count < len(out_spans) {
 		ch := line_text[byte_idx]
 		if ch == '/' && byte_idx + 1 < line_len && line_text[byte_idx + 1] == '/' {
-			out_spans[span_count] = {u16(byte_idx), u16(line_len), .Comment}
+			out_spans[span_count] = {u32(byte_idx), u32(line_len), .Comment}
 			span_count += 1
 			break
 		}
@@ -219,7 +219,7 @@ demo_tokenize_odin_line :: proc(
 				}
 				byte_idx += 1
 			}
-			out_spans[span_count] = {u16(str_start), u16(byte_idx), .String}
+			out_spans[span_count] = {u32(str_start), u32(byte_idx), .String}
 			span_count += 1
 			continue
 		}
@@ -231,7 +231,7 @@ demo_tokenize_odin_line :: proc(
 			        line_text[byte_idx] == '.') {
 				byte_idx += 1
 			}
-			out_spans[span_count] = {u16(num_start), u16(byte_idx), .Number}
+			out_spans[span_count] = {u32(num_start), u32(byte_idx), .Number}
 			span_count += 1
 			continue
 		}
@@ -249,7 +249,7 @@ demo_tokenize_odin_line :: proc(
 				kind = .Type
 			}
 			if kind != .Default {
-				out_spans[span_count] = {u16(ident_start), u16(byte_idx), kind}
+				out_spans[span_count] = {u32(ident_start), u32(byte_idx), kind}
 				span_count += 1
 			}
 			continue
@@ -343,14 +343,6 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 }
 
 demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
-	editor_focused :=
-		(state.code_editor.scroll_id  != fw.UI_ID_NIL && host.ui.focus_id == state.code_editor.scroll_id) ||
-		(state.plain_editor.scroll_id != fw.UI_ID_NIL && host.ui.focus_id == state.plain_editor.scroll_id)
-	if !editor_focused && fw.input_consume_key_press(&host.os.events, .Escape) {
-		host.os.should_quit = true
-		return
-	}
-
 	host.theme = fw.theme_make_dark() if state.dark_theme else fw.theme_make_light()
 	kit := fw.app_kit(host)
 
@@ -492,6 +484,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 						flags         = code_flags,
 						font_id       = .Mono_400 if is_code else .Sans_400,
 						tokenize_line = demo_tokenize_odin_line if is_code else nil,
+						line_comment  = "//" if is_code else "",
 					},
 				)
 			}
@@ -501,7 +494,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1140, height_px = 680, title = "Demo — Composite Data Widgets (10k Rows)"}) {
+	if !fw.app_init(&host, {width_px = 1140, height_px = 680, title = "Demo — Composite Data Widgets (10k Rows)", quit_on_escape = true}) {
 		fmt.eprintln("demo_data: app_init failed")
 		return
 	}

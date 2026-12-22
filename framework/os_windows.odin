@@ -15,6 +15,8 @@ WM_EVENTS_PER_FRAME_MAX :: 256
 MWMO_INPUTAVAILABLE     :: 0x0004
 WHEEL_DELTA_NOTCH       :: 120.0
 WM_CUSTOM_APP_WAKE      :: w32.WM_APP + 1
+CLIPBOARD_UNITS_MAX     :: 16 * 1024 * 1024
+CLIPBOARD_OPEN_TRY_MAX  :: 5
 
 _OS_Native_Window :: struct {
     hwnd: w32.HWND,
@@ -23,6 +25,8 @@ _OS_Native_Window :: struct {
 _OS_Window :: struct {
     hwnd:            w32.HWND,
     saved_placement: w32.WINDOWPLACEMENT,
+    default_imc:     HIMC, // Input context taken off the window while no text caret is active
+    mouse_tracked:   bool, // WM_MOUSELEAVE is armed (Windows disarms it after each delivery)
 }
 
 _OS_State :: struct {
@@ -64,6 +68,8 @@ w32_vk_to_key := [256]Key_Code{
     w32.VK_ADD       = .Plus,
     w32.VK_OEM_MINUS = .Minus,
     w32.VK_SUBTRACT  = .Minus,
+    w32.VK_OEM_2     = .Slash,
+    w32.VK_DIVIDE    = .Slash,
     w32.VK_F1 = .F1, w32.VK_F2 = .F2, w32.VK_F3 = .F3, w32.VK_F4  = .F4,  w32.VK_F5  = .F5,  w32.VK_F6 = .F6,
     w32.VK_F7 = .F7, w32.VK_F8 = .F8, w32.VK_F9 = .F9, w32.VK_F10 = .F10, w32.VK_F11 = .F11, w32.VK_F12 = .F12,
     'A' = .A, 'B' = .B, 'C' = .C, 'D' = .D, 'E' = .E, 'F' = .F, 'G' = .G,
@@ -72,7 +78,9 @@ w32_vk_to_key := [256]Key_Code{
     'V' = .V, 'W' = .W, 'X' = .X, 'Y' = .Y, 'Z' = .Z,
     '0' = .Digit_0, '1' = .Digit_1, '2' = .Digit_2, '3' = .Digit_3, '4' = .Digit_4,
     '5' = .Digit_5, '6' = .Digit_6, '7' = .Digit_7, '8' = .Digit_8, '9' = .Digit_9,
-    w32.VK_NUMPAD0 = .Digit_0,
+    w32.VK_NUMPAD0 = .Digit_0, w32.VK_NUMPAD1 = .Digit_1, w32.VK_NUMPAD2 = .Digit_2, w32.VK_NUMPAD3 = .Digit_3,
+    w32.VK_NUMPAD4 = .Digit_4, w32.VK_NUMPAD5 = .Digit_5, w32.VK_NUMPAD6 = .Digit_6, w32.VK_NUMPAD7 = .Digit_7,
+    w32.VK_NUMPAD8 = .Digit_8, w32.VK_NUMPAD9 = .Digit_9,
 }
 
 // =================================================================================================
@@ -81,6 +89,25 @@ w32_vk_to_key := [256]Key_Code{
 
 foreign import user32 "system:user32.lib"
 foreign import dwmapi "system:dwmapi.lib"
+foreign import imm32 "system:imm32.lib"
+
+HIMC :: distinct rawptr
+
+W32_COMPOSITIONFORM :: struct {
+    dwStyle:      w32.DWORD,
+    ptCurrentPos: w32.POINT,
+    rcArea:       w32.RECT,
+}
+
+W32_CANDIDATEFORM :: struct {
+    dwIndex:      w32.DWORD,
+    dwStyle:      w32.DWORD,
+    ptCurrentPos: w32.POINT,
+    rcArea:       w32.RECT,
+}
+
+W32_CFS_POINT   :: 0x0002
+W32_CFS_EXCLUDE :: 0x0080
 
 W32_DWM_MARGINS :: struct {
     cxLeftWidth:    w32.c_int,
@@ -111,6 +138,15 @@ foreign user32 {
 @(default_calling_convention = "system")
 foreign dwmapi {
     DwmExtendFrameIntoClientArea :: proc(hWnd: w32.HWND, pMarInset: ^W32_DWM_MARGINS) -> w32.HRESULT ---
+}
+
+@(default_calling_convention = "system")
+foreign imm32 {
+    ImmAssociateContext     :: proc(hWnd: w32.HWND, hIMC: HIMC) -> HIMC ---
+    ImmGetContext           :: proc(hWnd: w32.HWND) -> HIMC ---
+    ImmReleaseContext       :: proc(hWnd: w32.HWND, hIMC: HIMC) -> w32.BOOL ---
+    ImmSetCompositionWindow :: proc(hIMC: HIMC, lpCompForm: ^W32_COMPOSITIONFORM) -> w32.BOOL ---
+    ImmSetCandidateWindow   :: proc(hIMC: HIMC, lpCandidate: ^W32_CANDIDATEFORM) -> w32.BOOL ---
 }
 
 W32_SM_CXFRAME       :: 32
@@ -303,7 +339,26 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
+    case w32.WM_GETMINMAXINFO:
+        info      := cast(^w32.MINMAXINFO)uintptr(lparam)
+        client_px := win.min_size_px * win.dpi_scale
+        rect      := w32.RECT{ right = i32(client_px.x), bottom = i32(client_px.y) }
+        if .Custom_Title_Bar not_in win.flags {
+            w32.AdjustWindowRectExForDpi(&rect, w32.WS_OVERLAPPEDWINDOW, w32.FALSE, 0, u32(win.dpi_scale * DPI_BASE))
+        }
+        info.ptMinTrackSize = { x = rect.right - rect.left, y = rect.bottom - rect.top }
+
+    case w32.WM_MOUSELEAVE:
+        // Without this the last button under the mouse stays lit after the pointer left the window.
+        win.mouse_tracked = false
+        os_event_push(&os.events, OS_Event{ kind = .Mouse_Leave, window = handle })
+        os.needs_redraw = true
+
     case w32.WM_MOUSEMOVE:
+        if !win.mouse_tracked {
+            track := w32.TRACKMOUSEEVENT{ cbSize = size_of(w32.TRACKMOUSEEVENT), dwFlags = w32.TME_LEAVE, hwndTrack = hwnd }
+            win.mouse_tracked = bool(w32.TrackMouseEvent(&track))
+        }
         if win.title_bar_max_hovered {
             win.title_bar_max_hovered = false
         }
@@ -384,6 +439,11 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         is_repeat := is_down && ((lparam & (1 << 30)) != 0)
         key       := w32_vk_to_key[u8(wparam)] if wparam < len(w32_vk_to_key) else .None
 
+        // Alt + numpad digits is how Windows types a character by code: those are not shortcuts.
+        if is_down && wparam >= w32.VK_NUMPAD0 && wparam <= w32.VK_NUMPAD9 && w32.GetKeyState(w32.VK_MENU) < 0 {
+            key = .None
+        }
+
         if key != .None {
             os_event_push(&os.events, OS_Event{
                 kind      = .Key,
@@ -396,6 +456,12 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             os.needs_redraw = true
         }
         if (msg == w32.WM_SYSKEYDOWN || msg == w32.WM_SYSKEYUP) && (key == .F4 || key == .Space) {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+    case w32.WM_SYSCHAR:
+        // Default handling beeps on every Alt+letter that is not a menu key. Alt+Space keeps its menu.
+        if wparam == w32.VK_SPACE {
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
@@ -596,10 +662,14 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
     dpi_scale := f32(dpi) / DPI_BASE
 
     slot^ = OS_Window{
-        gen       = next_gen,
-        occupied  = true,
-        dpi_scale = dpi_scale,
-        flags     = { .Custom_Title_Bar } if desc.custom_title_bar else {},
+        gen         = next_gen,
+        occupied    = true,
+        dpi_scale   = dpi_scale,
+        flags       = { .Custom_Title_Bar } if desc.custom_title_bar else {},
+        min_size_px = {
+            desc.min_width_px if desc.min_width_px > 0 else OS_WINDOW_WIDTH_MIN_PX,
+            desc.min_height_px if desc.min_height_px > 0 else OS_WINDOW_HEIGHT_MIN_PX,
+        },
     }
 
     window_style := w32.WS_OVERLAPPEDWINDOW
@@ -611,13 +681,29 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         right  = i32(desc.width_px  * dpi_scale),
         bottom = i32(desc.height_px * dpi_scale),
     }
-    w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
+    // With the custom title bar the client area is the whole window: there is no frame to add.
+    if !desc.custom_title_bar {
+        w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
+    }
+
+    // Centred on the primary monitor, and never larger than its free area (taskbar excluded).
+    window_w := rect.right - rect.left
+    window_h := rect.bottom - rect.top
+    window_x := i32(10)
+    window_y := i32(10)
+    work: w32.RECT
+    if w32.SystemParametersInfoW(w32.SPI_GETWORKAREA, 0, &work, 0) {
+        window_w = min(window_w, work.right - work.left)
+        window_h = min(window_h, work.bottom - work.top)
+        window_x = work.left + (work.right - work.left - window_w) / 2
+        window_y = work.top + (work.bottom - work.top - window_h) / 2
+    }
 
     title_wstr := w32.utf8_to_wstring(desc.title)
     hwnd := w32.CreateWindowExW(
         window_ex_style,
         WINDOW_CLASS_NAME, title_wstr, window_style,
-        10, 10, rect.right - rect.left, rect.bottom - rect.top,
+        window_x, window_y, window_w, window_h,
         nil, nil, os.prog_instance, cast(w32.LPVOID)slot,
     )
     if hwnd == nil {
@@ -639,9 +725,7 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         slot.dpi_scale = f32(actual_dpi) / DPI_BASE
     }
 
-    DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
-    dark_true := w32.TRUE
-    w32.DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_true, size_of(dark_true))
+    slot.default_imc = ImmAssociateContext(hwnd, nil)
 
     if desc.custom_title_bar {
         // 1 px DWM frame extension keeps crisp Win11 rounded corners + drop shadow without glass bleed.
@@ -671,6 +755,43 @@ os_window_show :: proc(os: ^OS_State, handle: OS_Window_Handle) {
     win := os_window_get(os, handle)
     w32.ShowWindow(win.hwnd, w32.SW_SHOWNORMAL)
     w32.SetForegroundWindow(win.hwnd)
+}
+
+// Colours the system title bar and window edge to match the app theme.
+os_window_set_dark_frame :: proc(os: ^OS_State, handle: OS_Window_Handle, dark: bool) {
+    DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
+    win   := os_window_get(os, handle)
+    value := w32.TRUE if dark else w32.FALSE
+    w32.DwmSetWindowAttribute(win.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, size_of(value))
+    if dark do win.flags += { .Dark_Frame }
+    else    do win.flags -= { .Dark_Frame }
+}
+
+// Turns the input method (Chinese, Japanese, Korean... composition) on while a caret is active and
+// keeps its window next to that caret. Off otherwise, so composition never swallows shortcuts.
+os_window_set_text_input :: proc(os: ^OS_State, handle: OS_Window_Handle, active: bool, caret_px: [2]f32, caret_height_px: f32) {
+    win := os_window_get(os, handle)
+    if active != (.Text_Input in win.flags) {
+        ImmAssociateContext(win.hwnd, win.default_imc if active else nil)
+        if active do win.flags += { .Text_Input }
+        else      do win.flags -= { .Text_Input }
+    }
+    if !active do return
+
+    imc := ImmGetContext(win.hwnd)
+    if imc == nil do return
+    defer ImmReleaseContext(win.hwnd, imc)
+
+    x := i32(caret_px.x)
+    y := i32(caret_px.y)
+    composition := W32_COMPOSITIONFORM{ dwStyle = W32_CFS_POINT, ptCurrentPos = { x, y } }
+    candidate   := W32_CANDIDATEFORM{
+        dwStyle      = W32_CFS_EXCLUDE,
+        ptCurrentPos = { x, y },
+        rcArea       = { x, y, x + 1, y + i32(caret_height_px) },
+    }
+    ImmSetCompositionWindow(imc, &composition)
+    ImmSetCandidateWindow(imc, &candidate)
 }
 
 os_window_set_title :: proc(os: ^OS_State, handle: OS_Window_Handle, title: string) {
@@ -766,6 +887,15 @@ os_window_toggle_fullscreen :: proc(os: ^OS_State, handle: OS_Window_Handle) {
     }
 }
 
+// Another program can hold the clipboard for a moment (clipboard history does so after each copy).
+@(private = "file", require_results)
+w32_clipboard_open :: proc(hwnd: w32.HWND) -> bool {
+    for _ in 0 ..< CLIPBOARD_OPEN_TRY_MAX {
+        if w32.OpenClipboard(hwnd) do return true
+        w32.Sleep(2)
+    }
+    return false
+}
 
 @(require_results)
 os_clipboard_get :: proc(
@@ -774,7 +904,7 @@ os_clipboard_get :: proc(
     allocator := context.temp_allocator,
 ) -> (text: string, ok: bool) {
     win := os_window_get(os, window)
-    if !w32.OpenClipboard(win.hwnd) do return "", false
+    if !w32_clipboard_open(win.hwnd) do return "", false
     defer w32.CloseClipboard()
 
     handle := w32.GetClipboardData(w32.CF_UNICODETEXT)
@@ -784,10 +914,10 @@ os_clipboard_get :: proc(
     if ptr == nil do return "", false
     defer w32.GlobalUnlock(w32.HGLOBAL(handle))
 
-    // Bounded UTF-16 length scan (cap at 64 KB to keep clipboard reads safe).
-    CLIPBOARD_UNITS_MAX :: 32 * 1024
+    // The text ends at its zero, but a broken program may omit it: the block size is the real bound.
+    unit_cap   := min(int(w32.GlobalSize(w32.LPVOID(handle))) / size_of(u16), CLIPBOARD_UNITS_MAX)
     unit_count := 0
-    for unit_count < CLIPBOARD_UNITS_MAX && ptr[unit_count] != 0 {
+    for unit_count < unit_cap && ptr[unit_count] != 0 {
         unit_count += 1
     }
     if unit_count == 0 do return "", true
@@ -799,7 +929,7 @@ os_clipboard_get :: proc(
 
 os_clipboard_set :: proc(os: ^OS_State, window: OS_Window_Handle, text: string) -> bool {
     win := os_window_get(os, window)
-    if !w32.OpenClipboard(win.hwnd) do return false
+    if !w32_clipboard_open(win.hwnd) do return false
     defer w32.CloseClipboard()
 
     if !w32.EmptyClipboard() do return false

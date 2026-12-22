@@ -153,87 +153,10 @@ kit_icon_button :: proc(
 	icon_size_px: f32             = 14.0,
 	loc           := #caller_location,
 ) -> UI_Signal {
-	theme     := kit.theme
-	box_flags := UI_Box_Flags{ .Draw_Text }
-	if !desc.disabled {
-		box_flags += { .Clickable, .Focusable }
-	}
-
-	box_id := ui_id_from_string(kit.ui, id_str, loc)
-	signal := ui_interact(kit.ui, box_id, box_flags)
-
-	height_lp: f32 = 24.0
-	switch desc.size {
-	case .Sm: height_lp = 22.0
-	case .Md: height_lp = 26.0
-	case .Lg: height_lp = 30.0
-	}
-	width_sz := desc.width if desc.width.kind != .Fit else size_px(height_lp)
-
-	style := UI_Box_Style{
-		font_id       = .Icons,
-		font_size_px  = icon_size_px,
-		radii_px      = radii_all(5),
-		text_centered = true,
-	}
-
-	switch desc.variant {
-	case .Default:
-		box_flags += { .Draw_Background, .Draw_Border }
-		style.borders_px = borders_all(1)
-		if desc.disabled {
-			style.fill_color   = theme.face1
-			style.border_color = theme.hair
-			style.text_color   = theme.dim
-		} else if signal.active {
-			style.fill_color   = theme.key_active1
-			style.border_color = theme.lit
-			style.text_color   = theme.ink
-		} else if signal.hovered {
-			style.fill_color   = theme.face2
-			style.border_color = theme.lit
-			style.text_color   = theme.ink
-		} else {
-			style.fill_color   = theme.face1
-			style.border_color = theme.edge2
-			style.text_color   = theme.ink2
-		}
-	case .Primary:
-		box_flags += { .Draw_Background, .Draw_Border }
-		style.borders_px   = borders_all(1)
-		style.fill_color   = theme.lime
-		style.border_color = theme.key_primary_edge
-		style.text_color   = theme.on_lime
-	case .Ghost:
-		if !desc.disabled && (signal.active || signal.hovered) {
-			box_flags += { .Draw_Background }
-			style.fill_color = theme.face2 if signal.active else color_with_alpha(theme.face2, 170)
-		}
-		style.text_color = theme.dim if desc.disabled else (theme.ink if (signal.hovered || signal.active) else theme.ink2)
-	case .Danger:
-		if !desc.disabled && (signal.active || signal.hovered) {
-			box_flags += { .Draw_Background }
-			style.fill_color = theme.over if signal.active else color_with_alpha(theme.over, 210)
-			style.text_color = rgba8(255, 255, 255, 255)
-		} else {
-			style.text_color = theme.dim if desc.disabled else theme.ink2
-		}
-	}
-
-	if signal.focused && !desc.disabled {
-		box_flags += { .Draw_Border }
-		style.borders_px   = borders_all(1)
-		style.border_color = theme.lime_line
-	}
-
-	_ = ui_push_box(kit.ui, {
-		id    = box_id,
-		flags = box_flags,
-		size  = { width_sz, size_px(height_lp) },
-		style = style,
-		text  = ui_icon_str(icon),
-	})
-	return signal
+	width := desc.width if desc.width.kind != .Fit else size_px(kit.theme.control_h_px[desc.size])
+	return kit_button_box(
+		kit, ui_id_from_string(kit.ui, id_str, loc), ui_icon_str(icon), .Icons, icon_size_px, width, { 0, 0 }, desc,
+	)
 }
 
 @(test)

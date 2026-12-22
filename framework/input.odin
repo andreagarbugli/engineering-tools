@@ -46,6 +46,7 @@ Key_Code :: enum u8 {
     Super,
     Plus,
     Minus,
+    Slash,
     F1, F2, F3, F4, F5, F6, F7, F8,F9, F10, F11, F12,
     A, B, C, D, E, F, G, H, I, J, K, L, M,
     N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
@@ -61,6 +62,7 @@ OS_Event_Kind :: enum u8 {
     Mouse_Wheel,
     Key,
     Text_Char,
+    Mouse_Leave,
     Focus_Lost,
 }
 
@@ -77,6 +79,7 @@ OS_Event :: struct {
     pos_px:        [2]f32, // Window client coordinates (physical px)
     screen_pos_px: [2]f32, // Virtual desktop coordinates (for cross-window drag/dock)
     wheel_delta:   [2]f32, // x = horizontal notches (+ right), y = vertical notches (+ up)
+    ui_target:     UI_Id,  // Mouse presses: box under pos_px (filled by ui_begin_frame, nil = none)
 }
 
 // Fixed power-of-2 ring buffer (static allocation, ready to swap head/tail to atomics for SPSC).
@@ -98,6 +101,7 @@ Input_State :: struct {
     key_down:            Key_Set,
     modifiers:           Key_Modifier_Set,
     wheel_delta:         [2]f32,
+    focus_lost:          bool, // The window lost focus this frame: a drag in progress is cancelled, not dropped
 
     // Multi-click detection (1 = single, 2 = double, 3 = triple) on primary button press
     click_count:         u8,
@@ -108,6 +112,15 @@ Input_State :: struct {
 }
 
 os_event_push :: proc(queue: ^OS_Event_Queue, event: OS_Event) {
+    // A run of moves only matters by its last position. Merging them keeps a fast mouse from filling
+    // the queue during a slow frame, which would drop a button-up and leave the button stuck.
+    if event.kind == .Mouse_Move && queue.tail != queue.head {
+        last := &queue.items[(queue.tail - 1) & u32(OS_EVENT_CAPACITY - 1)]
+        if last.kind == .Mouse_Move && last.window == event.window {
+            last^ = event
+            return
+        }
+    }
     if (queue.tail - queue.head) >= OS_EVENT_CAPACITY {
         return // Drop newest on overflow; never panic inside the OS window procedure.
     }
@@ -121,6 +134,7 @@ os_event_push :: proc(queue: ^OS_Event_Queue, event: OS_Event) {
 input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
     input.prev_mouse_pos_px = input.mouse_pos_px
     input.wheel_delta       = {}
+    input.focus_lost        = false
 
     mask := u32(OS_EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
@@ -180,7 +194,11 @@ input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
 
         case .Text_Char:
 
+        case .Mouse_Leave:
+            if input.mouse_window == ev.window do input.mouse_window = {}
+
         case .Focus_Lost:
+            input.focus_lost = true
             input.mouse_down = {}
             input.key_down   = {}
             input.modifiers  = {}
@@ -259,6 +277,24 @@ input_peek_mouse_press_in_rect :: proc(
                 return true
             }
         }
+    }
+    return false
+}
+
+// Consumes a left press that landed outside `rect` (popups close on it instead of passing it on).
+@(require_results)
+input_consume_press_outside_rect :: proc(
+    queue:  ^OS_Event_Queue,
+    window: OS_Window_Handle,
+    rect:   UI_Rect,
+) -> bool {
+    mask := u32(OS_EVENT_CAPACITY - 1)
+    for idx := queue.head; idx != queue.tail; idx += 1 {
+        ev := &queue.items[idx & mask]
+        if ev.consumed || ev.kind != .Mouse_Button || !ev.is_down do continue
+        if ev.mouse_button != .Left || ev.window != window || ui_rect_contains(rect, ev.pos_px) do continue
+        ev.consumed = true
+        return true
     }
     return false
 }

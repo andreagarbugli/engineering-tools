@@ -1,6 +1,7 @@
 package framework
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:strings"
@@ -18,6 +19,7 @@ DOCK_WORKSPACE_MAX      :: 16
 DOCK_VIEW_CATALOG_MAX   :: 64
 DOCK_SPLITTER_MAX       :: 64
 DOCK_STRING_ARENA_BYTES :: 32 * 1024
+DOCK_LAYOUT_VERSION     :: 1
 
 Dock_Node_Kind :: enum u8 {
     None,
@@ -74,7 +76,8 @@ Dock_View_Info :: struct {
 
 Dock_Workspace :: struct {
     name: string,
-    tree: Dock_Tree,
+    tree: Dock_Tree, // As loaded, never edited: `dock_reset_workspace` goes back to it
+    live: Dock_Tree, // The user's layout while another workspace is shown (see `Dock_State.active_tree`)
 }
 
 Dock_Drop_Zone :: enum u8 {
@@ -119,9 +122,10 @@ Dock_State :: struct {
     template_count:      int,
 
     active_workspace:    int,
-    active_tree:         Dock_Tree,
+    active_tree:         Dock_Tree, // Layout on screen; written back to its workspace's `live` on a switch
     active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect, // Stored once (not in templates!)
     drag:                     Dock_Drag_State,
+    splitter_grab_px:         f32, // Cursor offset inside the splitter when it was grabbed (no jump on press)
     add_popup_group:          i32, // DOCK_NODE_NIL (0) = closed
     add_popup_anchor_px:      [2]f32,
     overflow_popup_group:     i32, // DOCK_NODE_NIL (0) = closed
@@ -153,7 +157,10 @@ dock_init :: proc(
     dock_load_workspaces_json(dock, workspaces_json, workspace_order, str_alloc)
 
     assert(dock.template_count > 0)
-    dock_select_workspace(dock, 0)
+    for &workspace in dock.templates[:dock.template_count] {
+        workspace.live = workspace.tree
+    }
+    dock_show_tree(dock, dock.templates[0].live)
 }
 
 dock_shutdown :: proc(dock: ^Dock_State) {
@@ -162,10 +169,23 @@ dock_shutdown :: proc(dock: ^Dock_State) {
     dock.string_mem = nil
 }
 
+// Shows another workspace the way the user left it. Selecting the current one again changes nothing.
 dock_select_workspace :: proc(dock: ^Dock_State, workspace_index: int) {
     assert(workspace_index >= 0 && workspace_index < dock.template_count)
-    dock.active_workspace     = workspace_index
-    dock.active_tree          = dock.templates[workspace_index].tree
+    if workspace_index == dock.active_workspace do return
+    dock.templates[dock.active_workspace].live = dock.active_tree
+    dock.active_workspace = workspace_index
+    dock_show_tree(dock, dock.templates[workspace_index].live)
+}
+
+// Puts the current workspace back to the layout it was loaded with.
+dock_reset_workspace :: proc(dock: ^Dock_State) {
+    dock_show_tree(dock, dock.templates[dock.active_workspace].tree)
+}
+
+@(private = "file")
+dock_show_tree :: proc(dock: ^Dock_State, tree: Dock_Tree) {
+    dock.active_tree          = tree
     dock.active_tab_rects     = {}
     dock.drag                 = {}
     dock.add_popup_group      = DOCK_NODE_NIL
@@ -235,10 +255,11 @@ dock_load_views_json :: proc(dock: ^Dock_State, raw_json: []byte, str_alloc: mem
     }
 }
 
-@(private = "file")
-dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allocator) -> Dock_Tree {
-    tree := Dock_Tree{}
-
+// Reads one workspace tree. `ok` is false for anything that is not a usable tree: a saved layout is a
+// file on the user's disk, so it can be old, cut short or edited by hand. `skip_unknown_views` drops
+// tabs of views this version no longer has; without it such an id is an error (a typo in our own JSON).
+@(private = "file", require_results)
+dock_parse_tree_non_recursive :: proc(dock: ^Dock_State, root_obj: json.Object, skip_unknown_views: bool) -> (tree: Dock_Tree, ok: bool) {
     Parse_Frame :: struct {
         obj:        json.Object,
         parent_idx: i32,
@@ -252,82 +273,79 @@ dock_parse_tree_non_recursive :: proc(root_obj: json.Object, str_alloc: mem.Allo
     for stack_count > 0 {
         stack_count -= 1
         frame := stack[stack_count]
-        assert(frame.depth <= DOCK_DEPTH_MAX, "DOCK_DEPTH_MAX exceeded")
+        if frame.depth > DOCK_DEPTH_MAX || dock_free_slot_count(&tree) == 0 do return {}, false
 
-        kind_str := frame.obj["t"].(json.String)
+        kind_str := frame.obj["t"].(json.String) or_return
         weight   := dock_json_number(frame.obj["w"], 1.0)
+        if !(weight >= 0.01 && weight <= 1e6) do weight = 1.0 // Also catches NaN
 
-        node_idx: i32 = DOCK_NODE_NIL
-        if kind_str == "s" {
-            dir_str := frame.obj["d"].(json.String)
-            axis    := Dock_Axis.Row if dir_str == "r" else Dock_Axis.Col
+        node := Dock_Node{ parent = frame.parent_idx, weight = weight }
+        switch kind_str {
+        case "s":
+            dir_str  := frame.obj["d"].(json.String) or_return
+            node.kind = .Split
+            node.axis = .Row if dir_str == "r" else .Col
 
-            node_idx = dock_alloc_node(&tree, Dock_Node{
-                kind   = .Split,
-                parent = frame.parent_idx,
-                weight = max(weight, 0.01),
-                axis   = axis,
-            })
+        case "g":
+            tabs_arr    := frame.obj["tabs"].(json.Array) or_return
+            active_id, _ := frame.obj["on"].(json.String)
+            if len(tabs_arr) > DOCK_TABS_PER_GROUP_MAX do return {}, false
 
+            node.kind = .Group
+            for tab_val in tabs_arr {
+                tab_str := tab_val.(json.String) or_return
+                view    := dock_find_view(dock, tab_str)
+                if view == nil {
+                    if skip_unknown_views do continue
+                    return {}, false
+                }
+                if tab_str == active_id do node.active_tab = node.tab_count
+                node.tabs[node.tab_count] = view.id
+                node.tab_count += 1
+            }
+
+        case:
+            return {}, false
+        }
+
+        node_idx := dock_alloc_node(&tree, node)
+        if node.kind == .Split {
             // Push children onto LIFO stack in reverse order so they attach left-to-right / top-to-bottom.
-            kids := frame.obj["k"].(json.Array)
-            assert(len(kids) <= DOCK_CHILDREN_MAX, "DOCK_CHILDREN_MAX exceeded")
-            for k := len(kids) - 1; k >= 0; k -= 1 {
-                assert(stack_count < DOCK_NODE_CAPACITY, "dock parse stack overflow")
+            kids := frame.obj["k"].(json.Array) or_return
+            if len(kids) > DOCK_CHILDREN_MAX || stack_count + len(kids) > len(stack) do return {}, false
+            #reverse for kid in kids {
                 stack[stack_count] = Parse_Frame{
-                    obj        = kids[k].(json.Object),
+                    obj        = kid.(json.Object) or_return,
                     parent_idx = node_idx,
                     depth      = frame.depth + 1,
                 }
                 stack_count += 1
             }
-        } else if kind_str == "g" {
-            tabs_arr := frame.obj["tabs"].(json.Array)
-            assert(len(tabs_arr) <= DOCK_TABS_PER_GROUP_MAX, "DOCK_TABS_PER_GROUP_MAX exceeded")
-
-            active_id := ""
-            if on_val, has_on := frame.obj["on"]; has_on {
-                if on_str, ok := on_val.(json.String); ok {
-                    active_id = on_str
-                }
-            }
-
-            group_node := Dock_Node{
-                kind   = .Group,
-                parent = frame.parent_idx,
-                weight = max(weight, 0.01),
-            }
-            for tab_val, ti in tabs_arr {
-                tab_str := tab_val.(json.String)
-                group_node.tabs[ti] = strings.clone(tab_str, str_alloc)
-                if tab_str == active_id {
-                    group_node.active_tab = ti
-                }
-            }
-            group_node.tab_count = len(tabs_arr)
-
-            node_idx = dock_alloc_node(&tree, group_node)
-            if tree.focused_group == DOCK_NODE_NIL {
-                tree.focused_group = node_idx
-            }
-        } else {
-            panic("unknown dock node type in workspaces.json")
+        } else if tree.focused_group == DOCK_NODE_NIL && node.tab_count > 0 {
+            tree.focused_group = node_idx
         }
 
         if frame.parent_idx == DOCK_NODE_NIL {
             tree.root = node_idx
         } else {
             parent := &tree.nodes[frame.parent_idx]
-            assert(parent.child_count < DOCK_CHILDREN_MAX)
             parent.children[parent.child_count] = node_idx
             parent.child_count += 1
         }
     }
 
-    assert(tree.root != DOCK_NODE_NIL)
+    if dock_total_tab_count(&tree) == 0 do return {}, false
     dock_prune_and_tidy(&tree)
-    assert(dock_validate(&tree), "invalid workspace tree in workspaces.json")
-    return tree
+    return tree, dock_validate(&tree)
+}
+
+@(private = "file")
+dock_add_template :: proc(dock: ^Dock_State, name: string, value: json.Value, str_alloc: mem.Allocator) {
+    assert(dock.template_count < DOCK_WORKSPACE_MAX, "DOCK_WORKSPACE_MAX exceeded")
+    tree, ok := dock_parse_tree_non_recursive(dock, value.(json.Object), skip_unknown_views = false)
+    assert(ok, "invalid workspace tree in workspaces.json")
+    dock.templates[dock.template_count] = Dock_Workspace{ name = strings.clone(name, str_alloc), tree = tree }
+    dock.template_count += 1
 }
 
 @(private = "file")
@@ -345,14 +363,7 @@ dock_load_workspaces_json :: proc(
 
     // Load any explicitly ordered workspaces first, then any remaining entries in the JSON map.
     for name in workspace_order {
-        if ws_val, ok := ws_map[name]; ok {
-            assert(dock.template_count < DOCK_WORKSPACE_MAX, "DOCK_WORKSPACE_MAX exceeded")
-            dock.templates[dock.template_count] = Dock_Workspace{
-                name = strings.clone(name, str_alloc),
-                tree = dock_parse_tree_non_recursive(ws_val.(json.Object), str_alloc),
-            }
-            dock.template_count += 1
-        }
+        if ws_val, ok := ws_map[name]; ok do dock_add_template(dock, name, ws_val, str_alloc)
     }
     for name, ws_val in ws_map {
         already_loaded := false
@@ -363,13 +374,87 @@ dock_load_workspaces_json :: proc(
             }
         }
         if already_loaded do continue
-        assert(dock.template_count < DOCK_WORKSPACE_MAX, "DOCK_WORKSPACE_MAX exceeded")
-        dock.templates[dock.template_count] = Dock_Workspace{
-            name = strings.clone(name, str_alloc),
-            tree = dock_parse_tree_non_recursive(ws_val.(json.Object), str_alloc),
-        }
-        dock.template_count += 1
+        dock_add_template(dock, name, ws_val, str_alloc)
     }
+}
+
+// =================================================================================================
+// Saved Layouts (the user's version of every workspace, in the same node format as workspaces.json)
+// =================================================================================================
+
+// Writes every workspace as the user left it. Goes to `allocator`; the caller stores it.
+@(require_results)
+dock_layout_to_json :: proc(dock: ^Dock_State, allocator := context.temp_allocator) -> string {
+    assert(dock != nil && dock.template_count > 0)
+    out := strings.builder_make(allocator)
+    fmt.sbprintf(&out, "{{\n \"version\": %d,\n \"active\": %q,\n \"workspaces\": {{", DOCK_LAYOUT_VERSION, dock.templates[dock.active_workspace].name)
+
+    for &workspace, ws_idx in dock.templates[:dock.template_count] {
+        tree := &dock.active_tree if ws_idx == dock.active_workspace else &workspace.live
+        if ws_idx > 0 do strings.write_byte(&out, ',')
+        fmt.sbprintf(&out, "\n  %q: ", workspace.name)
+
+        // Depth-first with an explicit stack: `next_child` is how far each open split has got.
+        Write_Frame :: struct { node: i32, next_child: int }
+        stack: [DOCK_DEPTH_MAX + 2]Write_Frame
+        stack_count := 1
+        stack[0] = { node = tree.root }
+        for stack_count > 0 {
+            frame := &stack[stack_count - 1]
+            node  := &tree.nodes[frame.node]
+            if node.kind == .Group {
+                fmt.sbprintf(&out, "{{\"t\":\"g\",\"w\":%.5f,\"on\":%q,\"tabs\":[", node.weight, node.tabs[node.active_tab])
+                for tab_id, tab_idx in node.tabs[:node.tab_count] {
+                    if tab_idx > 0 do strings.write_byte(&out, ',')
+                    fmt.sbprintf(&out, "%q", tab_id)
+                }
+                strings.write_string(&out, "]}")
+                stack_count -= 1
+                continue
+            }
+            if frame.next_child == 0 {
+                fmt.sbprintf(&out, "{{\"t\":\"s\",\"d\":%q,\"w\":%.5f,\"k\":[", "r" if node.axis == .Row else "c", node.weight)
+            }
+            if frame.next_child == node.child_count {
+                strings.write_string(&out, "]}")
+                stack_count -= 1
+                continue
+            }
+            if frame.next_child > 0 do strings.write_byte(&out, ',')
+            child := node.children[frame.next_child]
+            frame.next_child += 1
+            assert(stack_count < len(stack), "dock tree deeper than DOCK_DEPTH_MAX")
+            stack[stack_count] = { node = child }
+            stack_count += 1
+        }
+    }
+    strings.write_string(&out, "\n }\n}\n")
+    return strings.to_string(out)
+}
+
+// Restores what dock_layout_to_json wrote. A workspace that is missing or damaged in the file keeps its
+// built-in layout; `ok` is false when the file as a whole is not a layout, and then nothing changes.
+dock_layout_from_json :: proc(dock: ^Dock_State, raw_json: []byte) -> (ok: bool) {
+    assert(dock != nil && dock.template_count > 0)
+    parsed, err := json.parse(raw_json, allocator = context.temp_allocator)
+    if err != .None do return false
+
+    root_obj := parsed.(json.Object) or_return
+    if int(dock_json_number(root_obj["version"], 0)) != DOCK_LAYOUT_VERSION do return false
+    ws_map := root_obj["workspaces"].(json.Object) or_return
+
+    for &workspace in dock.templates[:dock.template_count] {
+        ws_obj, is_obj := ws_map[workspace.name].(json.Object)
+        if !is_obj do continue
+        if tree, tree_ok := dock_parse_tree_non_recursive(dock, ws_obj, skip_unknown_views = true); tree_ok do workspace.live = tree
+    }
+    if active_name, has_active := root_obj["active"].(json.String); has_active {
+        for &workspace, ws_idx in dock.templates[:dock.template_count] {
+            if workspace.name == active_name do dock.active_workspace = ws_idx
+        }
+    }
+    dock_show_tree(dock, dock.templates[dock.active_workspace].live)
+    return true
 }
 
 // =================================================================================================
@@ -566,6 +651,17 @@ dock_resize_splitter_to_cursor :: proc(
     a.weight = new_a_weight
     b.weight = new_b_weight
     return true
+}
+
+// Gives the two panes beside a splitter the same size.
+dock_equalize_splitter :: proc(tree: ^Dock_Tree, splitter_idx: int) {
+    assert(tree != nil && splitter_idx >= 0 && splitter_idx < tree.splitter_count)
+    sp    := tree.splitters[splitter_idx]
+    split := &tree.nodes[sp.split_node]
+    a     := &tree.nodes[split.children[sp.left_child_pos]]
+    b     := &tree.nodes[split.children[sp.left_child_pos + 1]]
+    a.weight = (a.weight + b.weight) * 0.5
+    b.weight = a.weight
 }
 
 dock_toggle_maximize :: proc(tree: ^Dock_Tree, group_idx: i32) {
