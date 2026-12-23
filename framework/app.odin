@@ -9,6 +9,7 @@ import "platform"
 import "gfx"
 import "font"
 import "ui"
+import "kit"
 
 APP_OCCLUDED_WAIT_MS        :: 100
 APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
@@ -40,8 +41,8 @@ App_Desc :: struct {
     options:       App_Options,
     prim_capacity: u32,             // 0 -> base.PRIM_COUNT_INTERACTIVE_MAX
     ui:            ui.Desc,         // 0 -> default
-    theme_kind:    Theme_Kind,      // Ignored if `theme` is set
-    theme:         UI_Theme,
+    theme_kind:    kit.Theme_Kind,  // Ignored if `theme` is set
+    theme:         kit.Theme,
     fonts:         [font.Id][]byte, // Empty -> the built-in font
     devtools:      Devtools_Access,
     debug_hud_key: base.Key_Code,   // .None -> .F11
@@ -68,7 +69,7 @@ App :: struct {
     text:              font.State,
     input:             base.Input_State,
     ui:                ui.State,
-    theme:             UI_Theme,
+    theme:             kit.Theme,
     window:            base.Window_Handle,
     debug_hud:         Debug_Hud_State,
     debug_hud_key:     base.Key_Code,
@@ -174,7 +175,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     if desc.theme.ground != 0 {
         app.theme = desc.theme
     } else {
-        app.theme = theme_make_dark() if desc.theme_kind == .Dark else theme_make_light()
+        app.theme = kit.theme_make_dark() if desc.theme_kind == .Dark else kit.theme_make_light()
     }
 
     ui.init(&app.ui, desc.ui, allocator)
@@ -284,8 +285,8 @@ app_wake :: proc(app: ^App) {
 }
 
 @(require_results)
-app_kit :: proc(app: ^App) -> UI_Kit {
-    return kit_make(&app.ui, &app.theme)
+app_kit :: proc(app: ^App) -> kit.Kit {
+    return kit.create(&app.ui, &app.theme)
 }
 
 app_set_live_resize :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: rawptr = nil) {
@@ -406,7 +407,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
         }
     }
 
-    kit_tooltip_show(app_kit(app))
+    kit.tooltip_show(app_kit(app))
 
     // Last: fields, popups, dialogs and drags get this Escape first.
     if .Quit_On_Escape in app.options && base.input_consume_key_press(&app.os.events, .Escape) {
@@ -420,7 +421,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     platform.window_set_text_input(
         &app.os, app.window, app.ui.text_input_active, app.ui.text_input_pos_px, app.ui.text_input_height_px,
     )
-    if is_dark := theme_is_dark(&app.theme); is_dark != (.Dark_Frame in win.flags) {
+    if is_dark := kit.theme_is_dark(&app.theme); is_dark != (.Dark_Frame in win.flags) {
         platform.window_set_dark_frame(&app.os, app.window, is_dark)
     }
     if .Custom_Title_Bar in win.flags {

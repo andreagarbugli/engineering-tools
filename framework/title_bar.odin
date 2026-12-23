@@ -3,6 +3,7 @@ package framework
 import "platform"
 import "font"
 import "ui"
+import "kit"
 
 // =================================================================================================
 // Custom Title Bar
@@ -49,12 +50,12 @@ kit_title_bar_end :: proc(app: ^App, _: f32, open: bool) {
 kit_title_bar_window_controls :: proc(app: ^App) {
 	assert(app != nil)
 	win   := platform.window_get(&app.os, app.window)
-	kit   := app_kit(app)
-	theme := kit.theme
+	k     := app_kit(app)
+	theme := k.theme
 	is_max := platform.window_is_maximized(&app.os, app.window)
 
 	if ui.row(&app.ui, { id = "__win_ctrls", gap_lp = 2, cross_align = .Center }) {
-		if kit_icon_button(kit, "__win_min", .Minus, { variant = .Ghost, size = .Md, width = ui.size_lp(32) }, 14.0).clicked {
+		if kit.icon_button(k, "__win_min", .Minus, { variant = .Ghost, size = .Md, width = ui.size_lp(32) }, 14.0).clicked {
 			platform.window_minimize(&app.os, app.window)
 		}
 
@@ -62,8 +63,8 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 		max_id    := ui.id_from_string(&app.ui, "__win_max")
 		max_sig   := ui.interact(&app.ui, max_id, { .Clickable })
 		max_hover := max_sig.hovered || win.title_bar_max_hovered
-		max_state := UI_Control_State.Hover if max_hover else .Rest
-		max_style, max_parts := kit_control_style(theme, .Ghost, max_state)
+		max_state := kit.Control_State.Hover if max_hover else .Rest
+		max_style, max_parts := kit.control_style(theme, .Ghost, max_state)
 		max_style.font_id       = .Icons
 		max_style.font_size_lp  = 13.0
 		max_style.text_centered = true
@@ -86,7 +87,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			}
 		}
 
-		if kit_icon_button(kit, "__win_close", .Close, { variant = .Danger_Quiet, size = .Md, width = ui.size_lp(32) }, 15.0).clicked {
+		if kit.icon_button(k, "__win_close", .Close, { variant = .Danger_Quiet, size = .Md, width = ui.size_lp(32) }, 15.0).clicked {
 			platform.window_close(&app.os, app.window)
 		}
 	}

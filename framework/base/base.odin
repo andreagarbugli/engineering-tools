@@ -20,7 +20,7 @@ rect_contains :: proc(rect: Rect, pos_px: [2]f32) -> bool {
            pos_px.y >= rect.y_px && pos_px.y < rect.y_px + rect.height_px
 }
 
-// UTF-8 text in a fixed buffer, for kit_text_field and kit_inspect_struct.
+// UTF-8 text in a fixed buffer, for kit.text_field and kit.inspect_struct.
 Text_Buf :: struct($N: int) {
     data: [N]u8,
     len:  int,

@@ -402,7 +402,7 @@ text_edit_step :: proc(
 	font_size_lp: f32,
 	font_id:      font.Id,
 	max_len:      int = TEXT_EDIT_CAPACITY,
-	menu_action:  Edit_Action = .None, // From kit_text_menu
+	menu_action:  Edit_Action = .None, // From kit.text_menu
 ) -> (res: Text_Edit_Result) {
 	assert(max_len > 0 && max_len <= TEXT_EDIT_CAPACITY, "text field longer than TEXT_EDIT_CAPACITY")
 	defer if res.changed || res.committed || res.cancelled {

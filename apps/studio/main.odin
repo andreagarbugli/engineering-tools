@@ -41,15 +41,20 @@
         text_edit.odin           Editing keys and single-line text editing.
         canvas.odin              Pan and zoom over a world of any size (f64), for every canvas view.
         names.odin               Opt-in label + source line per box, tree walk, and text dump (tools).
-      theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
-      devtools.odin              Panel docked at the right edge: timing, box tree, picker, box details.
-      widgets.odin               Swappable 1-arg UI_Kit core controls: buttons, switches, inputs,
+      kit/                       Package `kit`: controls and their looks. Uses `base`, `font` and `ui`.
+        widgets.odin             Kit and the core controls: buttons, switches, inputs, tooltips,
                                  draggable scrollbar overlay.
-      inspector.odin             Hybrid reflection + dynamic-rule property inspector & enum picker.
-      dock.odin                  Headless fixed-table split tree (<=64 nodes, <=32 tabs, depth <=8),
+        theme.odin               Dark / Light token palette + flat/tactile surface knobs.
+        menu.odin                Popup placement, context menus, submenus, menu bar.
+        table.odin               Lists and tables that only build the rows on screen.
+        tree.odin                Tree rows with guides, badges and keyboard.
+        code_editor.odin         Code editor: any tokenizer, undo, find.
+        inspector.odin           Hybrid reflection + dynamic-rule property inspector & enum picker.
+        dock.odin                Headless fixed-table split tree (<=64 nodes, <=32 tabs, depth <=8),
                                  JSON loader, rect solver, resize/close/place, non-recursive tidy.
-      dock_ui.odin               Dock chrome: tab groups, 0-lag splitters, animated drop preview,
+        dock_ui.odin             Dock chrome: tab groups, 0-lag splitters, animated drop preview,
                                  and '+' Add-View popover.
+      devtools.odin              Panel docked at the right edge: timing, box tree, picker, box details.
 
     apps/studio/                 Engineering studio stress-test app (`package main`)
       main.odin                  Bootstrap, Alloc_Counter (0/frame), event loop.
@@ -105,18 +110,18 @@
                  non-recursive 2-pass Flexbox, scrollable containers + draggable scrollbar thumb,
                  idle-safe exponential animations, single-line UTF-8 text/numeric fields,
                  hybrid reflection + dynamic-rule Property Inspector.
-  - [x] M3: Headless Dock_Tree (JSON templates, 0-lag splitters, close tab + non-recursive
+  - [x] M3: Headless kit.Dock_Tree (JSON templates, 0-lag splitters, close tab + non-recursive
             prune/tidy, maximize, tab reorder, animated drop preview, '+' Add-View popover,
             200-random-moves `@(test)` invariant fuzzer).
   - [x] Clean separation: `framework/` reusable package + `apps/studio/` + `apps/minimal/`.
 
   [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (COMPLETE!)]
   - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `ui.State` (~13 KB App),
-        automatic UI redraw tracking, `ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
-        `kit_*_f` formatting helpers (with explicit allocator), `kit_row/col/card/well`, `size_*`.
+        automatic UI redraw tracking, `ID_NIL`, `Text_Buf($N)`, combinatory `kit.Button_Desc`,
+        `kit.*_f` formatting helpers (with explicit allocator), `kit.row/col/card/well`, `size_*`.
   - [x] Layer 2 (Docking & Overlays): Axis-agnostic 2D `.Scroll_X`/`.Scroll_Y`, `WM_MOUSEHWHEEL`
         touchpad scroll, automatic draggable 2D scrollbars, pinned tab-strip actions, edge overflow
-        ticks, `▾` overflow popover, `<`/`>` buttons, auto-reveal, `Dock_UI_Desc` & 4 splitter styles.
+        ticks, `▾` overflow popover, `<`/`>` buttons, auto-reveal, `kit.Dock_UI_Desc` & 4 splitter styles.
   - [x] Layer 3 (UI Core & Text): 1-frame `ui.overlay()` modal/overlay hit occlusion, clipped `hit_rect`,
         click-anywhere pane focus, Clay-style 5-pass split X/Y layout + shrink, zero-alloc
         `ui.Text_Overflow` (Clip/Wrap_Word/Wrap_Char/Ellipsis/Ellipsis_Middle), word nav/select/delete
@@ -132,11 +137,11 @@
         (0-frame resize lag, exact Z-order), `ui.Debug_Flags` (overflow magenta + dup-ID amber),
         headless UI tests, pure-Odin `core:image/png` + `core:unicode` + `core:hash`, RAD `build.bat`.
   - [x] Scrollbar presentation modes (`ui.Scrollbar_Mode`: `Overlay_Auto_Hide` smooth fade, `Overlay`,
-        `Gutter` reserved 10 px track) + bottom scroll pad in `kit_table`.
+        `Gutter` reserved 10 px track) + bottom scroll pad in `kit.table()`.
   - [x] Flex Wrap (`ui.Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
         clipping & label-wrapping polish across `demo_widgets` & `demo_themes`.
   - [x] `0`-sentinel nil-slot migration for `ui.Box` (`ui.BOX_NIL = 0` magenta sentinel, root at
-        `ui.BOX_ROOT = 1`) and `Dock_Node` (`DOCK_NODE_NIL = 0`, zero-init = valid nil).
+        `ui.BOX_ROOT = 1`) and `kit.Dock_Node` (`kit.DOCK_NODE_NIL = 0`, zero-init = valid nil).
   - [x] Multi-viewport headless scene invariant tests (`480x320`, `1280x720`, `2560x1440` asserting
         `debug_overflow_count == 0` and `debug_duplicate_id_count == 0`).
   - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.
@@ -149,15 +154,15 @@
   - [x] Pure-data Project Document (`model`) + POD `App_Command` union + VCS-style flat-pool Commit
         DAG (`Undo_Tree` with branching, coalescing, deterministic before/after POD deltas, `Ctrl+Z/Y`)
         + `SPSC_Ring` + background worker with `app_wake` (`PostMessageW`) for heavy compute & I/O.
-  - [x] Virtualized Table (`kit_table`, 10k+ rows in O(visible), sticky headers, resize/sort, keyboard
-        nav + auto-scroll, POD `Kit_Table_Desc`) + non-recursive Flat Tree View (`kit_tree`, guides,
-        keyboard nav, POD `Kit_Tree_Desc`), stressed in `streams` & `project` + 4 standalone demos.
-  - [x] Tier-1 Atomic Widgets Pack: `kit_checkbox` (indeterminate), `kit_segmented`, `kit_dropdown`
-        (also powering `kit_inspect_struct` enums, Z-layered above all normal boxes), generic numeric
-        `kit_slider($T)` & `kit_drag($T)`, `kit_section`, `kit_divider`, `kit_badge`,
-        `kit_progress_bar`, `kit_tooltip` (topmost layer).
+  - [x] Virtualized Table (`kit.table()`, 10k+ rows in O(visible), sticky headers, resize/sort, keyboard
+        nav + auto-scroll, POD `kit.Table_Desc`) + non-recursive Flat Tree View (`kit.tree()`, guides,
+        keyboard nav, POD `kit.Tree_Desc`), stressed in `streams` & `project` + 4 standalone demos.
+  - [x] Tier-1 Atomic Widgets Pack: `kit.checkbox()` (indeterminate), `kit.segmented()`, `kit.dropdown()`
+        (also powering `kit.inspect_struct` enums, Z-layered above all normal boxes), generic numeric
+        `kit.slider($T)` & `kit.drag($T)`, `kit.section()`, `kit.divider()`, `kit.badge()`,
+        `kit.progress_bar`, `kit.tooltip()` (topmost layer).
   - [x] P1.3 Multi-line Text Area & Code Editor: generic `Undo_Tree($T)`, decoupled Gap `Text_Buffer`
-        6-op seam, virtualized O(visible) `kit_code_editor` (via Tier-2 `ui.Box.custom_draw`, gutter,
+        6-op seam, virtualized O(visible) `kit.code_editor` (via Tier-2 `ui.Box.custom_draw`, gutter,
         selection, Ctrl+Wheel zoom, Tab indent/unindent, pluggable per-line syntax spans, plain
         text-area mode), wired into `studio` (`script` + `log`) & `demo_data`.
         (Future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
@@ -165,7 +170,7 @@
   - [x] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `gfx.Texture_Handle` + RGBA8 SRV +
         `Primitive_Kind.Image` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
         unlocks Pattern A offscreen viewports + frosted/liquid glass effects) + embedded public-domain
-        System UIcons TTF (`font.Id.Icons`, `kit_icon`, `kit_icon_button`, The Unlicense).
+        System UIcons TTF (`font.Id.Icons`, `kit.icon()`, `kit.icon_button`, The Unlicense).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
         * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
@@ -251,6 +256,7 @@ import "../../framework/platform"
 import "../../framework/gfx"
 import "../../framework/font"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // App State
@@ -264,7 +270,7 @@ Alloc_Counter :: struct {
 }
 
 // Can be changed in the View menu.
-STUDIO_DOCK_DESC :: fw.Dock_UI_Desc {
+STUDIO_DOCK_DESC :: kit.Dock_UI_Desc {
 	tab_style      = .Underline,
 	tab_close_mode = .Active_Or_Hover,
 }
@@ -275,25 +281,25 @@ STUDIO_PRIM_COUNT_MAX :: u32(131_072)
 
 App_State :: struct {
 	host:           fw.App,
-	dock:           fw.Dock_State,
+	dock:           kit.Dock_State,
 	model:          Project_Model,
 	cmds:           Command_Queue,
 	worker:         Analysis_Worker,
-	streams_table:  fw.Kit_Table_State,
-	script_editor:  fw.Kit_Code_Editor_State,
-	notes_editor:   fw.Kit_Code_Editor_State,
+	streams_table:  kit.Table_State,
+	script_editor:  kit.Code_Editor_State,
+	notes_editor:   kit.Code_Editor_State,
 	sorted_ids:     []Stream_Id,
 	sorted_rev:     u64,
 	tree_expanded:      [5]bool, // Project root and one per TSN_Shaper_Kind
-	tree_rows:          []fw.Kit_Tree_Row,
+	tree_rows:          []kit.Tree_Row,
 	tree_row_count:     int,
 	tree_rev:           u64,
 	tree_dirty:         bool,
 	tree_root_badge:    base.Text_Buf(16),
 	tree_shaper_badges: [TSN_Shaper_Kind]base.Text_Buf(16),
-	theme_kind:     fw.Theme_Kind,
+	theme_kind:     kit.Theme_Kind,
 	flat_style:     bool,
-	dock_desc:      fw.Dock_UI_Desc,
+	dock_desc:      kit.Dock_UI_Desc,
 	title_workspace: int, // -1 = not set yet
 	picked_action:   Studio_Action, // By a button or menu, runs before the next frame
 	keys_open:       bool,
@@ -347,7 +353,7 @@ counting_allocation_proc :: proc(
 // Command Line & Entry Point
 // =================================================================================================
 
-studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
+studio_run_shot :: proc(out_path: string, theme_kind: kit.Theme_Kind) {
 	SHOT_W :: i32(1280)
 	SHOT_H :: i32(720)
 
@@ -378,7 +384,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	defer fw.app_shutdown(&app.host)
 
 	studio_dock_init(&app.dock)
-	defer fw.dock_shutdown(&app.dock)
+	defer kit.dock_shutdown(&app.dock)
 
 	ui.names_enable(&app.host.ui, true)
 
@@ -448,7 +454,7 @@ studio_run_bench :: proc(instance_count: int) {
 	defer delete(prims)
 
 	cols := max(int(BENCH_W) / 24, 1)
-	theme := fw.theme_make_dark()
+	theme := kit.theme_make_dark()
 	gfx.set_clear_color(&app.rhi, base.color_to_f32(theme.ground))
 	gfx.set_text_gamma(&app.rhi, theme.text_gamma)
 
@@ -533,7 +539,7 @@ main :: proc() {
 	if len(os.args) >= 2 {
 		if os.args[1] == "--shot" {
 			out_path := os.args[2] if len(os.args) >= 3 else "build/shot.png"
-			theme_kind := fw.Theme_Kind.Dark
+			theme_kind := kit.Theme_Kind.Dark
 			if len(os.args) >= 4 && os.args[3] == "light" {
 				theme_kind = .Light
 			}
@@ -588,7 +594,7 @@ main :: proc() {
 		defer worker_shutdown(&app.worker)
 
 		studio_dock_init(&app.dock)
-		defer fw.dock_shutdown(&app.dock)
+		defer kit.dock_shutdown(&app.dock)
 
 		studio_layout_load(&app.dock)
 		defer studio_layout_save(&app.dock)
@@ -663,23 +669,23 @@ studio_layout_path :: proc() -> (dir, path: string, ok: bool) {
 	return dir, path, true
 }
 
-studio_layout_load :: proc(dock: ^fw.Dock_State) {
+studio_layout_load :: proc(dock: ^kit.Dock_State) {
 	_, path, has_path := studio_layout_path()
 	if !has_path || !os.exists(path) do return
 	raw_json, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil || !fw.dock_layout_from_json(dock, raw_json) {
+	if err != nil || !kit.dock_layout_from_json(dock, raw_json) {
 		fmt.eprintfln("layout: cannot use %s, starting with the built-in layouts", path)
 	}
 }
 
-studio_layout_save :: proc(dock: ^fw.Dock_State) {
+studio_layout_save :: proc(dock: ^kit.Dock_State) {
 	dir, path, has_path := studio_layout_path()
 	if !has_path do return
 	_ = os.make_directory_all(dir) // A real problem shows in the write
 
 	// Written beside the old file, then moved over it: a crash cannot leave half a layout.
 	temp_path := fmt.tprintf("%s.new", path)
-	if err := os.write_entire_file(temp_path, fw.dock_layout_to_json(dock)); err != nil {
+	if err := os.write_entire_file(temp_path, kit.dock_layout_to_json(dock)); err != nil {
 		fmt.eprintfln("layout: cannot write %s: %v", temp_path, err)
 		return
 	}

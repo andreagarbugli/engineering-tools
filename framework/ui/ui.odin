@@ -377,7 +377,7 @@ State :: struct {
     frame_start_active:   base.Id,
     active_button:        base.Mouse_Button, // Holds active_id; .Left when nothing does
     active_drag_start_px: [2]f32,
-    drag_start_value:     f64,   // For kit_drag
+    drag_start_value:     f64,   // For kit.drag()
     menu:                 Menu_State, // menu.odin
     context_layer_min:    u8,    // Like pointer_layer_min, but an open menu does not count
     tooltip:              Tooltip_State,

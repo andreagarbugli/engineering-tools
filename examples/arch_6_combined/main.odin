@@ -7,6 +7,7 @@ import "core:time"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Architecture Demo 6: All 5 Patterns Combined (Layers + Commands + SoA + Schema UI + Async Worker)
@@ -19,7 +20,7 @@ Shaper_Kind :: enum u8 { Best_Effort, CBS_Qav, TAS_Qbv }
 
 Link_Handle :: struct { slot: u16, gen: u16 }
 
-// Schema-tagged POD record edited via reflection (`kit_inspect_struct`)
+// Schema-tagged POD record edited via reflection (`kit.inspect_struct`)
 Link_Spec :: struct {
 	name:      base.Text_Buf(24) `ui:"Link Name"`,
 	shaper:    Shaper_Kind     `ui:"TSN Shaper"`,
@@ -129,7 +130,7 @@ doc_reduce :: proc(doc: ^Link_Doc, cmd: Studio_Cmd, forward: bool) {
 }
 
 // Dynamic schema rule: Best_Effort links hide jitter_us!
-link_rule_proc :: proc(user_data: rawptr, field_name: string) -> fw.Kit_Field_Rule {
+link_rule_proc :: proc(user_data: rawptr, field_name: string) -> kit.Field_Rule {
 	spec := cast(^Link_Spec)user_data
 	if spec.shaper == .Best_Effort && field_name == "jitter_us" {
 		return { hidden = true }
@@ -178,21 +179,21 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 	is_outdated := st.derived.source_gen != st.doc.generation
 
 	st.queue_count = 0
-	kit      := fw.app_kit(host)
+	k        := fw.app_kit(host)
 	do_undo  := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
 	do_redo  := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 
 	// 2. Pure read-only UI projection -> emits POD commands into `st.queue`
-	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 16, 14 }, gap_lp = 10 }) {
-		if fw.kit_row(kit, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			fw.kit_heading(kit, "6. All 5 Patterns Combined — Mini Industrial Link Studio", 15.0)
-			fw.kit_spacer(kit)
-			fw.kit_badge(kit, fmt.tprintf("gen=%d | 1G=%.0f%%%s", st.doc.generation, st.derived.total_mbps * 0.1, "..." if is_outdated else ""), .Danger if st.derived.overloaded else .Success)
-			fw.kit_badge(kit, fmt.tprintf("Tight<40us: %d", st.derived.tight_warn), .Warn if st.derived.tight_warn > 0 else .Neutral)
+	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 16, 14 }, gap_lp = 10 }) {
+		if kit.row(k, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+			kit.heading(k, "6. All 5 Patterns Combined — Mini Industrial Link Studio", 15.0)
+			kit.spacer(k)
+			kit.badge(k, fmt.tprintf("gen=%d | 1G=%.0f%%%s", st.doc.generation, st.derived.total_mbps * 0.1, "..." if is_outdated else ""), .Danger if st.derived.overloaded else .Success)
+			kit.badge(k, fmt.tprintf("Tight<40us: %d", st.derived.tight_warn), .Warn if st.derived.tight_warn > 0 else .Neutral)
 		}
 
-		if fw.kit_row(kit, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
-			if fw.kit_button(kit, "+ Add Link", { variant = .Primary, size = .Sm }).clicked {
+		if kit.row(k, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+			if kit.button(k, "+ Add Link", { variant = .Primary, size = .Sm }).clicked {
 				for slot in u16(1) ..< u16(LINK_CAP) {
 					if !st.doc.alive[slot] {
 						st.doc.next_serial += 1
@@ -206,52 +207,52 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 					}
 				}
 			}
-			if fw.kit_button(kit, "Delete Active", { disabled = !doc_valid(&st.doc, st.view.active), variant = .Danger, size = .Sm }).clicked {
+			if kit.button(k, "Delete Active", { disabled = !doc_valid(&st.doc, st.view.active), variant = .Danger, size = .Sm }).clicked {
 				slot := st.view.active.slot
 				if st.queue_count < len(st.queue) {
 					st.queue[st.queue_count] = Cmd_Delete_Link{ slot = slot, spec = doc_read_spec(&st.doc, slot) }
 					st.queue_count += 1
 				}
 			}
-			if fw.kit_button(kit, "Undo", { disabled = !base.undo_tree_can_undo(&st.undo), size = .Sm }).clicked do do_undo = true
-			if fw.kit_button(kit, "Redo", { disabled = !base.undo_tree_can_redo(&st.undo), size = .Sm }).clicked do do_redo = true
-			fw.kit_switch(kit, "Enabled Only (View)", &st.view.only_enabled)
+			if kit.button(k, "Undo", { disabled = !base.undo_tree_can_undo(&st.undo), size = .Sm }).clicked do do_undo = true
+			if kit.button(k, "Redo", { disabled = !base.undo_tree_can_redo(&st.undo), size = .Sm }).clicked do do_redo = true
+			kit.toggle(k, "Enabled Only (View)", &st.view.only_enabled)
 		}
 
-		if fw.kit_row(kit, { id = "body", width = ui.size_grow(), height = ui.size_grow(), gap_lp = 12 }) {
+		if kit.row(k, { id = "body", width = ui.size_grow(), height = ui.size_grow(), gap_lp = 12 }) {
 			// Left: Generational Hot/Cold Table with View Filter & Checkboxes
-			if fw.kit_card(kit, { id = "list", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
-				fw.kit_heading(kit, "Links (Hot/Cold SoA)", 13.0)
+			if kit.card(k, { id = "list", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
+				kit.heading(k, "Links (Hot/Cold SoA)", 13.0)
 				for slot in u16(1) ..< u16(LINK_CAP) {
 					if !st.doc.alive[slot] || (st.view.only_enabled && !st.doc.enabled[slot]) do continue
 					is_act := st.view.active.slot == slot && st.view.active.gen == st.doc.gen[slot]
 					chk    := st.view.checked_gen[slot] == st.doc.gen[slot]
-					if fw.kit_row(kit, { id = fmt.tprintf("r_%d", slot), width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-						if fw.kit_checkbox(kit, fmt.tprintf("##c_%d", slot), &chk).clicked {
+					if kit.row(k, { id = fmt.tprintf("r_%d", slot), width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+						if kit.checkbox(k, fmt.tprintf("##c_%d", slot), &chk).clicked {
 							st.view.checked_gen[slot] = st.doc.gen[slot] if chk else 0
 						}
 						lbl := fmt.tprintf("%s###b_%d", base.text_buf_str(&st.doc.name[slot]), slot)
-						if fw.kit_button(kit, lbl, { variant = .Ghost, size = .Sm, selected = is_act }).clicked {
+						if kit.button(k, lbl, { variant = .Ghost, size = .Sm, selected = is_act }).clicked {
 							st.view.active = { slot = slot, gen = st.doc.gen[slot] }
 						}
-						fw.kit_spacer(kit)
-						fw.kit_mono_f(kit, "%.0fM | %v", st.doc.rate_mbps[slot], st.doc.shaper[slot], tone = .Secondary, size_lp = 11.0)
+						kit.spacer(k)
+						kit.mono_f(k, "%.0fM | %v", st.doc.rate_mbps[slot], st.doc.shaper[slot], tone = .Secondary, size_lp = 11.0)
 					}
 				}
 			}
 
 			// Right: Schema-Driven Inspector (writes POD Cmd_Edit_Link via draft)
-			if fw.kit_card(kit, { id = "insp", width = ui.size_lp(340), height = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 8 }) {
-				fw.kit_heading(kit, "Schema Inspector -> Cmd", 13.0)
+			if kit.card(k, { id = "insp", width = ui.size_lp(340), height = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 8 }) {
+				kit.heading(k, "Schema Inspector -> Cmd", 13.0)
 				if doc_valid(&st.doc, st.view.active) {
 					slot  := st.view.active.slot
 					draft := doc_read_spec(&st.doc, slot)
-					if fw.kit_inspect_struct(kit, &draft, "link", link_rule_proc, &draft) && st.queue_count < len(st.queue) {
+					if kit.inspect_struct(k, &draft, "link", link_rule_proc, &draft) && st.queue_count < len(st.queue) {
 						st.queue[st.queue_count] = Cmd_Edit_Link{ slot = slot, before = doc_read_spec(&st.doc, slot), after = draft }
 						st.queue_count += 1
 					}
 				} else {
-					fw.kit_mono(kit, "Select or add a link to inspect.", .Dim, 11.5)
+					kit.mono(k, "Select or add a link to inspect.", .Dim, 11.5)
 				}
 			}
 		}

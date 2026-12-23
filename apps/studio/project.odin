@@ -13,6 +13,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Project file: JSON with a line per stream and per line of script, so git shows what changed
@@ -132,7 +133,7 @@ project_read :: proc(data: []u8, stream_capacity: int, allocator: mem.Allocator)
 		if int(record.id) >= stream_capacity do return {}, fmt.tprintf("Stream %d is over the limit of %d.", record.id, stream_capacity)
 		if is_used[record.id]                do return {}, fmt.tprintf("Stream %d is in it twice.", record.id)
 		if len(record.name) > 64             do return {}, fmt.tprintf("The name of stream %d is too long.", record.id)
-		if label := fw.kit_field_out_of_range(stream_from_record(&record)); len(label) > 0 {
+		if label := kit.field_out_of_range(stream_from_record(&record)); len(label) > 0 {
 			return {}, fmt.tprintf("The \"%s\" of stream %d is outside its limits.", label, record.id)
 		}
 		is_used[record.id] = true
@@ -142,8 +143,8 @@ project_read :: proc(data: []u8, stream_capacity: int, allocator: mem.Allocator)
 
 project_set :: proc(app: ^App_State, file: Project_File, path: string, allocator: mem.Allocator) {
 	model_load(&app.model, file.streams)
-	fw.kit_code_editor_set_text(&app.script_editor, strings.join(file.script, "\n", allocator))
-	fw.kit_code_editor_set_text(&app.notes_editor, strings.join(file.notes, "\n", allocator))
+	kit.code_editor_set_text(&app.script_editor, strings.join(file.script, "\n", allocator))
+	kit.code_editor_set_text(&app.notes_editor, strings.join(file.notes, "\n", allocator))
 	// Not the hash of the file: git or an editor may have changed its line endings.
 	data, _ := project_write(app, allocator)
 	project_mark_saved(app, path, data)
@@ -260,7 +261,7 @@ studio_show_problem :: proc(app: ^App_State, title, text: string) {
 
 QUESTION_SIZE_LP :: [2]f32{400, 132}
 
-studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
+studio_question_panel :: proc(app: ^App_State, k: kit.Kit) {
 	has_problem := app.problem.len > 0
 	if !has_problem && app.leaving == .None do return
 	ctx, t := k.ui, k.theme
@@ -269,18 +270,18 @@ studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	text   := base.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
 
 	closes := false
-	if ui.overlay(ctx, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
-		fw.kit_heading(k, title, t.text_lp[.Body])
-		fw.kit_paragraph(k, text, .Secondary)
-		fw.kit_spacer(k)
-		if fw.kit_row(k, {id = "buttons", width = ui.size_grow(), gap_lp = 8, cross_align = .Center}) {
-			fw.kit_spacer(k)
+	if ui.overlay(ctx, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = kit.style_popover(t), flags = {.Clip_Children}}, modal = true) {
+		kit.heading(k, title, t.text_lp[.Body])
+		kit.paragraph(k, text, .Secondary)
+		kit.spacer(k)
+		if kit.row(k, {id = "buttons", width = ui.size_grow(), gap_lp = 8, cross_align = .Center}) {
+			kit.spacer(k)
 			if has_problem {
-				if fw.kit_button(k, "OK", {variant = .Primary}).clicked do closes = true
+				if kit.button(k, "OK", {variant = .Primary}).clicked do closes = true
 			} else {
-				if fw.kit_button(k, "Save", {variant = .Primary}).clicked do app.answer = .Save
-				if fw.kit_button(k, "Don't save").clicked                 do app.answer = .Discard
-				if fw.kit_button(k, "Cancel").clicked                     do closes = true
+				if kit.button(k, "Save", {variant = .Primary}).clicked do app.answer = .Save
+				if kit.button(k, "Don't save").clicked                 do app.answer = .Discard
+				if kit.button(k, "Cancel").clicked                     do closes = true
 			}
 		}
 	}

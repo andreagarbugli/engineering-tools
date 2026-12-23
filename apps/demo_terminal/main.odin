@@ -6,6 +6,7 @@ import w32 "core:sys/windows"
 
 import fw "../../framework"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Demo: a terminal
@@ -36,13 +37,13 @@ main :: proc() {
     defer if opened do terminal_close(&terminal)
 
     fw.app_run(&app, &terminal, proc(app: ^fw.App, terminal: ^Terminal) {
-        kit := fw.app_kit(app)
+        k := fw.app_kit(app)
         if terminal.screen == nil {
-            fw.kit_label(kit, "The program could not be started")
+            kit.label(k, "The program could not be started")
             return
         }
         terminal_read_output(terminal)
-        terminal_view(kit, terminal, "terminal")
+        terminal_view(k, terminal, "terminal")
         if terminal_has_exited(terminal) do fw.app_quit(app)
     })
 }

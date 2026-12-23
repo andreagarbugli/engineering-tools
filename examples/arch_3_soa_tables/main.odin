@@ -4,6 +4,7 @@ import "core:fmt"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Architecture Demo 3: Typed Generational Slot-Map + Hot/Cold SoA + Sparse Selection Bitmask
@@ -87,59 +88,59 @@ App_State :: struct {
 }
 
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
-	kit := fw.app_kit(host)
+	k := fw.app_kit(host)
 	avg_load, overloaded := table_hot_scan(&state.tbl)
 	probe_valid          := table_valid(&state.tbl, state.pinned_probe)
 
-	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 10 }) {
-		if fw.kit_row(kit, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			fw.kit_heading(kit, "3. Generational Slot-Map + Hot/Cold SoA + Bitmask Overlay", 15.0)
-			fw.kit_spacer(kit)
-			fw.kit_badge(kit, fmt.tprintf("Live %d/%d", state.tbl.live_count, NODE_CAP - 1), .Accent)
-			fw.kit_badge(kit, fmt.tprintf("Avg %.0f%% | >80%%: %d", avg_load, overloaded), .Danger if overloaded > 0 else .Neutral)
+	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 10 }) {
+		if kit.row(k, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+			kit.heading(k, "3. Generational Slot-Map + Hot/Cold SoA + Bitmask Overlay", 15.0)
+			kit.spacer(k)
+			kit.badge(k, fmt.tprintf("Live %d/%d", state.tbl.live_count, NODE_CAP - 1), .Accent)
+			kit.badge(k, fmt.tprintf("Avg %.0f%% | >80%%: %d", avg_load, overloaded), .Danger if overloaded > 0 else .Neutral)
 		}
-		fw.kit_paragraph(kit, "Select rows (u64 bitmask), delete them, then Spawn to see freed slots reused with an incremented generation — the Pinned Handle Probe catches stale references safely.", .Secondary)
+		kit.paragraph(k, "Select rows (u64 bitmask), delete them, then Spawn to see freed slots reused with an incremented generation — the Pinned Handle Probe catches stale references safely.", .Secondary)
 
 		// Action bar
-		if fw.kit_row(kit, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
-			if fw.kit_button(kit, "+ Spawn Node", { variant = .Primary, size = .Sm }).clicked {
+		if kit.row(k, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+			if kit.button(k, "+ Spawn Node", { variant = .Primary, size = .Sm }).clicked {
 				_ = table_spawn(&state.tbl, 100.0 + f32((state.tbl.next_serial * 37) % 400), 35.0 + f32((state.tbl.next_serial * 19) % 55), "Motion")
 			}
-			if fw.kit_button(kit, "Batch +10% Load (Selected)", { disabled = state.tbl.selected_mask == 0, size = .Sm }).clicked {
+			if kit.button(k, "Batch +10% Load (Selected)", { disabled = state.tbl.selected_mask == 0, size = .Sm }).clicked {
 				for slot in u16(1) ..< u16(NODE_CAP) {
 					if (state.tbl.selected_mask & (u64(1) << slot)) != 0 && state.tbl.alive[slot] {
 						state.tbl.load_pct[slot] = min(state.tbl.load_pct[slot] + 10.0, 100.0)
 					}
 				}
 			}
-			if fw.kit_button(kit, "Delete Selected", { disabled = state.tbl.selected_mask == 0, variant = .Danger, size = .Sm }).clicked {
+			if kit.button(k, "Delete Selected", { disabled = state.tbl.selected_mask == 0, variant = .Danger, size = .Sm }).clicked {
 				for slot in u16(1) ..< u16(NODE_CAP) {
 					if (state.tbl.selected_mask & (u64(1) << slot)) != 0 {
 						table_destroy_slot(&state.tbl, slot)
 					}
 				}
 			}
-			fw.kit_spacer(kit)
+			kit.spacer(k)
 			probe_str := fmt.tprintf("Pinned (slot=%d,gen=%d): %s", state.pinned_probe.slot, state.pinned_probe.gen, "VALID" if probe_valid else "STALE!")
-			fw.kit_badge(kit, probe_str, .Accent if probe_valid else .Danger)
+			kit.badge(k, probe_str, .Accent if probe_valid else .Danger)
 		}
 
 		// Dense scrollable row list reading cold strings only for visible alive slots
-		if fw.kit_card(kit, { id = "list", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
+		if kit.card(k, { id = "list", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
 			for slot in u16(1) ..< u16(NODE_CAP) {
 				if !state.tbl.alive[slot] do continue
 				sel := (state.tbl.selected_mask & (u64(1) << slot)) != 0
-				if fw.kit_row(kit, { id = fmt.tprintf("row_%d", slot), width = ui.size_grow(), gap_lp = 10, cross_align = .Center }) {
-					if fw.kit_checkbox(kit, fmt.tprintf("##sel_%d", slot), &sel).clicked {
+				if kit.row(k, { id = fmt.tprintf("row_%d", slot), width = ui.size_grow(), gap_lp = 10, cross_align = .Center }) {
+					if kit.checkbox(k, fmt.tprintf("##sel_%d", slot), &sel).clicked {
 						if sel do state.tbl.selected_mask |= (u64(1) << slot)
 						else   do state.tbl.selected_mask &= ~(u64(1) << slot)
 					}
-					fw.kit_mono_f(kit, "[s=%02d g=%d]", slot, state.tbl.gen[slot], tone = .Dim, size_lp = 11.0)
-					fw.kit_label(kit, base.text_buf_str(&state.tbl.cold[slot].name), .Primary)
-					fw.kit_badge(kit, state.tbl.cold[slot].group, .Neutral)
-					fw.kit_spacer(kit)
-					fw.kit_mono_f(kit, "%.0f Hz | %.0f%%", state.tbl.rate_hz[slot], state.tbl.load_pct[slot], tone = .Accent if state.tbl.load_pct[slot] > 80 else .Secondary, size_lp = 11.5)
-					if fw.kit_button(kit, fmt.tprintf("Pin##p_%d", slot), { size = .Sm }).clicked {
+					kit.mono_f(k, "[s=%02d g=%d]", slot, state.tbl.gen[slot], tone = .Dim, size_lp = 11.0)
+					kit.label(k, base.text_buf_str(&state.tbl.cold[slot].name), .Primary)
+					kit.badge(k, state.tbl.cold[slot].group, .Neutral)
+					kit.spacer(k)
+					kit.mono_f(k, "%.0f Hz | %.0f%%", state.tbl.rate_hz[slot], state.tbl.load_pct[slot], tone = .Accent if state.tbl.load_pct[slot] > 80 else .Secondary, size_lp = 11.5)
+					if kit.button(k, fmt.tprintf("Pin##p_%d", slot), { size = .Sm }).clicked {
 						state.pinned_probe = Node_Handle{ slot = slot, gen = state.tbl.gen[slot] }
 					}
 				}

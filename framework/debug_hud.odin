@@ -8,6 +8,7 @@ import "platform"
 import "gfx"
 import "font"
 import "ui"
+import "kit"
 
 // =================================================================================================
 // Debug HUD (F11)
@@ -41,7 +42,7 @@ Debug_Hud_State :: struct {
 @(private = "file")
 Debug_Sparkline_Ctx :: struct {
 	hud:   ^Debug_Hud_State,
-	theme: ^UI_Theme,
+	theme: ^kit.Theme,
 }
 
 @(private = "file")
@@ -135,8 +136,8 @@ debug_hud_snapshot :: proc(app: ^App) {
 
 // Shared by the floating HUD and the docked panel.
 @(private)
-debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
-	hud, ctx, theme := &app.debug_hud, &app.ui, kit.theme
+debug_hud_body :: proc(k: kit.Kit, app: ^App) {
+	hud, ctx, theme := &app.debug_hud, &app.ui, k.theme
 	has_drops       := app.prims.dropped_count > 0 || ctx.dropped_box_count > 0
 
 	cpu_ms := f32(time.duration_milliseconds(app.cpu_last_duration))
@@ -144,11 +145,11 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	eff_ms := max(max(cpu_ms, gpu_ms), 0.01)
 	eff_hz := min(1000.0 / eff_ms, 9999.0)
 
-	if kit_row(kit, { id = "__dbg_timing", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-		kit_mono_f(kit, "CPU %.2fms", cpu_ms, tone = .Accent, size_lp = theme.text_lp[.Small])
-		kit_mono_f(kit, "GPU %.2fms", gpu_ms, tone = .Primary, size_lp = theme.text_lp[.Small])
-		kit_spacer(kit)
-		kit_mono_f(kit, "%.0f fps*", eff_hz, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	if kit.row(k, { id = "__dbg_timing", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+		kit.mono_f(k, "CPU %.2fms", cpu_ms, tone = .Accent, size_lp = theme.text_lp[.Small])
+		kit.mono_f(k, "GPU %.2fms", gpu_ms, tone = .Primary, size_lp = theme.text_lp[.Small])
+		kit.spacer(k)
+		kit.mono_f(k, "%.0f fps*", eff_hz, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	}
 
 	spark_ctx := new(Debug_Sparkline_Ctx, context.temp_allocator)
@@ -167,32 +168,32 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 		custom_draw_data = spark_ctx,
 	})
 
-	kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
-	kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ctx.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
-	kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, font.GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
-	kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", font.run_cache_count(&app.text), font.RUN_CACHE_CAPACITY * 2, gfx.texture_live_count(&app.rhi), gfx.TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ctx.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, font.GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", font.run_cache_count(&app.text), font.RUN_CACHE_CAPACITY * 2, gfx.texture_live_count(&app.rhi), gfx.TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	if has_drops {
-		kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ctx.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
+		kit.mono_f(k, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ctx.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 
-	kit_divider(kit)
+	kit.divider(k)
 
-	if kit_row(kit, { id = "__dbg_toggles", width = ui.size_grow(), gap_lp = 4, flags = { .Wrap_Children } }) {
+	if kit.row(k, { id = "__dbg_toggles", width = ui.size_grow(), gap_lp = 4, flags = { .Wrap_Children } }) {
 		ovf_on := .Highlight_Overflow in ctx.debug_flags
-		if kit_button(kit, "Overflow###dbg_ovf", { variant = .Ghost, size = .Sm, selected = ovf_on }).clicked {
+		if kit.button(k, "Overflow###dbg_ovf", { variant = .Ghost, size = .Sm, selected = ovf_on }).clicked {
 			ctx.debug_flags ~= { .Highlight_Overflow }
 		}
 		dup_on := .Highlight_Duplicate_Ids in ctx.debug_flags
-		if kit_button(kit, "Dup IDs###dbg_dup", { variant = .Ghost, size = .Sm, selected = dup_on }).clicked {
+		if kit.button(k, "Dup IDs###dbg_dup", { variant = .Ghost, size = .Sm, selected = dup_on }).clicked {
 			ctx.debug_flags ~= { .Highlight_Duplicate_Ids }
 		}
-		if kit_button(kit, "60fps###dbg_60", { variant = .Ghost, size = .Sm, selected = hud.force_redraw }).clicked {
+		if kit.button(k, "60fps###dbg_60", { variant = .Ghost, size = .Sm, selected = hud.force_redraw }).clicked {
 			hud.force_redraw = !hud.force_redraw
 		}
 	}
 
 	if ctx.debug_flags != {} {
-		kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ctx.debug_overflow_count, ctx.debug_duplicate_id_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
+		kit.mono_f(k, "Diag: overflow=%d  dup_id=%d", ctx.debug_overflow_count, ctx.debug_duplicate_id_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 }
 
@@ -204,7 +205,7 @@ kit_debug_hud :: proc(app: ^App) {
 
 	ctx   := &app.ui
 	theme := &app.devtools.theme
-	kit   := kit_make(ctx, theme)
+	k     := kit.create(ctx, theme)
 	scale := max(ctx.dpi_scale, 0.25)
 
 	debug_hud_snapshot(app)
@@ -266,16 +267,16 @@ kit_debug_hud :: proc(app: ^App) {
 		}
 
 		if ui.row(ctx, { id_override = drag_id, width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
-			kit_heading(kit, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_lp[.Control])
-			kit_spacer(kit)
-			if kit_icon_button(kit, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm, tooltip = "Dock at the side" }).clicked {
+			kit.heading(k, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_lp[.Control])
+			kit.spacer(k)
+			if kit.icon_button(k, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm, tooltip = "Dock at the side" }).clicked {
 				app.devtools.floating = false
 			}
-			if kit_icon_button(kit, "dbg_close", .Close, { variant = .Ghost, size = .Sm }).clicked {
+			if kit.icon_button(k, "dbg_close", .Close, { variant = .Ghost, size = .Sm }).clicked {
 				hud.open = false
 			}
 		}
 
-		debug_hud_body(kit, app)
+		debug_hud_body(k, app)
 	}
 }

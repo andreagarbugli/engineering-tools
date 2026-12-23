@@ -11,6 +11,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/ui"
+import "../../framework/kit"
 import vt "ghostty"
 
 // =================================================================================================
@@ -158,8 +159,8 @@ terminal_on_render_hold :: proc "c" (_: vt.Terminal, user_data: rawptr, held: bo
 // Input
 // =================================================================================================
 
-terminal_view :: proc(kit: fw.UI_Kit, terminal: ^Terminal, id_text: string) {
-    ctx := kit.ui
+terminal_view :: proc(k: kit.Kit, terminal: ^Terminal, id_text: string) {
+    ctx := k.ui
     id  := ui.id_from_string(ctx, id_text)
     sig := ui.interact(ctx, id, TERMINAL_FLAGS)
     if ctx.focus_id == base.ID_NIL do ctx.focus_id = id
@@ -174,7 +175,7 @@ terminal_view :: proc(kit: fw.UI_Kit, terminal: ^Terminal, id_text: string) {
         flags            = TERMINAL_FLAGS,
         width            = ui.size_grow(),
         height           = ui.size_grow(),
-        style            = { fill_color = kit.theme.ground },
+        style            = { fill_color = k.theme.ground },
         custom_draw      = terminal_draw,
         custom_draw_data = terminal,
     }) {}

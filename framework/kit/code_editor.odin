@@ -1,4 +1,4 @@
-package framework
+package kit
 
 import "core:fmt"
 import "core:math"
@@ -7,9 +7,9 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
-import "base"
-import "font"
-import "ui"
+import "../base"
+import "../font"
+import "../ui"
 
 // =================================================================================================
 // Code Editor & Multi-Line Text Area (draws only the lines in view)
@@ -29,7 +29,7 @@ CODE_FIND_BAR_W_LP        :: f32(300.0)
 CODE_FIND_BAR_H_LP        :: f32(34.0)
 CODE_FIND_LINE_HITS_MAX   :: 64        // Per line
 
-Kit_Code_Token_Kind :: enum u8 {
+Code_Token_Kind :: enum u8 {
 	Default,
 	Keyword,
 	Type,
@@ -41,43 +41,43 @@ Kit_Code_Token_Kind :: enum u8 {
 	Error,
 }
 
-Kit_Code_Span :: struct {
+Code_Span :: struct {
 	start_byte: u32, // Within the line
 	end_byte:   u32,
-	kind:       Kit_Code_Token_Kind,
+	kind:       Code_Token_Kind,
 }
 
-// Fills `out_spans` for one line, without overlaps. nil in Kit_Code_Desc = plain text area.
-Kit_Code_Tokenizer_Proc :: #type proc(
+// Fills `out_spans` for one line, without overlaps. nil in Code_Desc = plain text area.
+Code_Tokenizer_Proc :: #type proc(
 	user_data: rawptr,
 	line_idx:  int,
 	line_text: string,
-	out_spans: []Kit_Code_Span,
+	out_spans: []Code_Span,
 ) -> (span_count: int)
 
-Kit_Code_Flag :: enum u8 {
+Code_Flag :: enum u8 {
 	Read_Only,
 	Use_Tabs,
 	Frameless, // The pane around the editor is its frame
 }
-Kit_Code_Flags :: bit_set[Kit_Code_Flag; u8]
+Code_Flags :: bit_set[Code_Flag; u8]
 
-// What the user may change. kit_inspect_struct turns it into a settings panel.
-Kit_Code_Options :: struct {
+// What the user may change. inspect_struct turns it into a settings panel.
+Code_Options :: struct {
 	font_size_lp: f32  `ui:"Font size,px,min=8,max=32,step=0.5"`, // Also Ctrl+Wheel
 	tab_spaces:   int  `ui:"Tab width,,min=1,max=8,step=1"`,
 	line_numbers: bool `ui:"Line numbers"`,
 	current_line: bool `ui:"Highlight current line"`,
 }
 
-Kit_Code_Desc :: struct {
-	flags:         Kit_Code_Flags,
-	font_id:       font.Id,                 // Default .Mono_400
-	tokenize_line: Kit_Code_Tokenizer_Proc, // nil = plain text
+Code_Desc :: struct {
+	flags:         Code_Flags,
+	font_id:       font.Id,             // Default .Mono_400
+	tokenize_line: Code_Tokenizer_Proc, // nil = plain text
 	tokenize_data: rawptr,
-	line_comment:  string,                  // "--" or "//": enables Ctrl+/
-	width:         ui.Size,                 // 0 -> ui.size_grow()
-	height:        ui.Size,                 // 0 -> ui.size_grow()
+	line_comment:  string,              // "--" or "//": enables Ctrl+/
+	width:         ui.Size,             // 0 -> ui.size_grow()
+	height:        ui.Size,             // 0 -> ui.size_grow()
 }
 
 Code_Undo_Edit :: struct {
@@ -94,7 +94,7 @@ Code_Undo_Edit :: struct {
 	mark_after:    u32,
 }
 
-Kit_Code_Editor_State :: struct {
+Code_Editor_State :: struct {
 	allocator:         mem.Allocator,
 	buf:               base.Text_Buffer,
 	undo:              base.Undo_Tree(Code_Undo_Edit),
@@ -108,7 +108,7 @@ Kit_Code_Editor_State :: struct {
 	preferred_x_px:    f32, // Column kept by Up and Down
 	has_pref_x:        bool,
 
-	options:           Kit_Code_Options,
+	options:           Code_Options,
 	max_line_width_lp: f32, // Widest line seen
 	max_line_font_lp:  f32, // Font size it was measured with
 	scroll_id:         base.Id,
@@ -121,8 +121,8 @@ Kit_Code_Editor_State :: struct {
 	find_count_rev:    u64,
 }
 
-kit_code_editor_init :: proc(
-	state:        ^Kit_Code_Editor_State,
+code_editor_init :: proc(
+	state:        ^Code_Editor_State,
 	initial_text: string = "",
 	allocator     := context.allocator,
 ) {
@@ -137,7 +137,7 @@ kit_code_editor_init :: proc(
 	base.undo_tree_init(&state.undo, base.UNDO_TREE_CAPACITY_DEFAULT, allocator)
 }
 
-kit_code_editor_shutdown :: proc(state: ^Kit_Code_Editor_State) {
+code_editor_shutdown :: proc(state: ^Code_Editor_State) {
 	assert(state != nil)
 	base.text_buffer_shutdown(&state.buf)
 	base.undo_tree_shutdown(&state.undo, state.allocator)
@@ -145,7 +145,7 @@ kit_code_editor_shutdown :: proc(state: ^Kit_Code_Editor_State) {
 	state^ = {}
 }
 
-kit_code_editor_set_text :: proc(state: ^Kit_Code_Editor_State, text: string) {
+code_editor_set_text :: proc(state: ^Code_Editor_State, text: string) {
 	assert(state != nil)
 	base.text_buffer_delete(&state.buf, 0, base.text_buffer_len(&state.buf))
 	base.text_buffer_insert(&state.buf, 0, text)
@@ -158,13 +158,13 @@ kit_code_editor_set_text :: proc(state: ^Kit_Code_Editor_State, text: string) {
 }
 
 @(private = "file")
-code_now_ms :: proc(state: ^Kit_Code_Editor_State) -> f64 {
+code_now_ms :: proc(state: ^Code_Editor_State) -> f64 {
 	return time.duration_milliseconds(time.tick_diff(state.clock_start, time.tick_now()))
 }
 
 // In one piece, so the two halves of an edit never overwrite each other.
 @(private = "file")
-code_undo_slab_reserve :: proc(state: ^Kit_Code_Editor_State, total_bytes: int) -> bool {
+code_undo_slab_reserve :: proc(state: ^Code_Editor_State, total_bytes: int) -> bool {
 	if total_bytes > len(state.undo_slab) do return false
 	if int(state.undo_slab_head) + total_bytes > len(state.undo_slab) {
 		state.undo_slab_head   = 0
@@ -175,7 +175,7 @@ code_undo_slab_reserve :: proc(state: ^Kit_Code_Editor_State, total_bytes: int) 
 
 @(private = "file")
 code_undo_slab_store :: proc(
-	state: ^Kit_Code_Editor_State,
+	state: ^Code_Editor_State,
 	data:  string,
 ) -> (offset: u32, length: u32, epoch: u32) {
 	offset = state.undo_slab_head
@@ -186,14 +186,14 @@ code_undo_slab_store :: proc(
 }
 
 @(private = "file")
-code_undo_clear :: proc(state: ^Kit_Code_Editor_State) {
+code_undo_clear :: proc(state: ^Code_Editor_State) {
 	state.undo_slab_head   = 0
 	state.undo_slab_epoch += 1
 	base.undo_tree_clear(&state.undo)
 }
 
 @(private = "file")
-code_undo_slice_valid :: proc(state: ^Kit_Code_Editor_State, offset, length, epoch: u32) -> bool {
+code_undo_slice_valid :: proc(state: ^Code_Editor_State, offset, length, epoch: u32) -> bool {
 	if length == 0 do return true
 	if int(offset + length) > len(state.undo_slab) do return false
 	if epoch == state.undo_slab_epoch do return true
@@ -203,7 +203,7 @@ code_undo_slice_valid :: proc(state: ^Kit_Code_Editor_State, offset, length, epo
 
 @(private = "file")
 code_apply_edit :: proc(
-	state:      ^Kit_Code_Editor_State,
+	state:      ^Code_Editor_State,
 	start_byte: int,
 	end_byte:   int,
 	insert_str: string,
@@ -293,7 +293,7 @@ code_apply_edit :: proc(
 }
 
 @(private = "file")
-code_undo_step :: proc(state: ^Kit_Code_Editor_State, is_redo: bool) -> bool {
+code_undo_step :: proc(state: ^Code_Editor_State, is_redo: bool) -> bool {
 	// Check before moving `undo.head`, so overwritten text fails cleanly.
 	if is_redo {
 		if !base.undo_tree_can_redo(&state.undo) do return false
@@ -346,7 +346,7 @@ code_undo_step :: proc(state: ^Kit_Code_Editor_State, is_redo: bool) -> bool {
 }
 
 @(private = "file")
-code_token_color :: proc(theme: ^UI_Theme, kind: Kit_Code_Token_Kind) -> base.Color {
+code_token_color :: proc(theme: ^Theme, kind: Code_Token_Kind) -> base.Color {
 	switch kind {
 	case .Default:      return theme.ink
 	case .Keyword:      return theme.code_keyword
@@ -391,7 +391,7 @@ code_indent_width :: proc(line_text: string) -> int {
 // One edit for the whole block, so one Ctrl+Z takes it back.
 @(private = "file")
 code_edit_lines :: proc(
-	state:        ^Kit_Code_Editor_State,
+	state:        ^Code_Editor_State,
 	op:           Code_Line_Op,
 	indent_text:  string,
 	tab_spaces:   int,
@@ -503,7 +503,7 @@ code_find_index :: proc(text, query: string, from: int) -> int {
 
 // Wraps at the ends of the document.
 @(private = "file")
-code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
+code_find_step :: proc(state: ^Code_Editor_State, direction: int) -> bool {
 	query := base.text_buf_str(&state.find_text)
 	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
 	lo    := min(state.cursor_byte, state.mark_byte)
@@ -529,7 +529,7 @@ code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
 }
 
 @(private = "file")
-code_find_recount :: proc(state: ^Kit_Code_Editor_State) {
+code_find_recount :: proc(state: ^Code_Editor_State) {
 	query := base.text_buf_str(&state.find_text)
 	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
 	state.find_count     = 0
@@ -542,7 +542,7 @@ code_find_recount :: proc(state: ^Kit_Code_Editor_State) {
 @(private = "file")
 code_move_vertical :: proc(
 	ctx:        ^ui.State,
-	state:      ^Kit_Code_Editor_State,
+	state:      ^Code_Editor_State,
 	delta_line: int,
 	extend_sel: bool,
 	font_px:    f32,
@@ -563,16 +563,16 @@ code_move_vertical :: proc(
 	state.scroll_to_caret = true
 }
 
-kit_code_editor :: proc(
-	kit:    UI_Kit,
+code_editor :: proc(
+	k:      Kit,
 	id_str: string,
-	state:  ^Kit_Code_Editor_State,
-	desc:   Kit_Code_Desc = {},
+	state:  ^Code_Editor_State,
+	desc:   Code_Desc = {},
 	loc     := #caller_location,
 ) -> (changed: bool) {
 	assert(state != nil)
-	ctx   := kit.ui
-	theme := kit.theme
+	ctx   := k.ui
+	theme := k.theme
 	scale := max(ctx.dpi_scale, 0.25)
 
 	font_id       := desc.font_id if desc.font_id != .Sans_400 || desc.tokenize_line == nil else .Mono_400
@@ -639,7 +639,7 @@ kit_code_editor :: proc(
 	scroll_x_px := scroll_offset_px.x if has_scroll else 0.0
 	scroll_y_px := scroll_offset_px.y if has_scroll else 0.0
 
-	menu_action, right_clicked := kit_text_menu(kit, editor_id, state.cursor_byte != state.mark_byte, !read_only)
+	menu_action, right_clicked := text_menu(k, editor_id, state.cursor_byte != state.mark_byte, !read_only)
 	menu_moves_caret           := right_clicked && state.cursor_byte == state.mark_byte // Else it is for the selection
 
 	// Click, double click = word, triple click = line, drag
@@ -1027,8 +1027,8 @@ kit_code_editor :: proc(
 			size = { ui.size_lp(code_content_width_lp(state, gutter_w_lp)), ui.size_lp(total_content_h_lp) },
 		})
 
-		kit_scrollbar_overlay(kit, editor_id, { .Scroll_X, .Scroll_Y })
-		if state.find_open do code_find_bar(kit, state, editor_id)
+		scrollbar_overlay(k, editor_id, { .Scroll_X, .Scroll_Y })
+		if state.find_open do code_find_bar(k, state, editor_id)
 		ui.pop_parent(ctx)
 	}
 
@@ -1036,14 +1036,14 @@ kit_code_editor :: proc(
 }
 
 @(private = "file")
-code_content_width_lp :: proc(state: ^Kit_Code_Editor_State, gutter_w_lp: f32) -> f32 {
+code_content_width_lp :: proc(state: ^Code_Editor_State, gutter_w_lp: f32) -> f32 {
 	return max(gutter_w_lp + state.max_line_width_lp + 64.0, 240.0)
 }
 
 // Find field in the top right corner (Ctrl+F).
 @(private = "file")
-code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: base.Id) {
-	ctx := kit.ui
+code_find_bar :: proc(k: Kit, state: ^Code_Editor_State, editor_id: base.Id) {
+	ctx := k.ui
 	editor_rect, has_rect := ui.last_rect(ctx, editor_id)
 	if !has_rect do return
 
@@ -1056,7 +1056,7 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: bas
 		width_px  = bar_w,
 		height_px = CODE_FIND_BAR_H_LP * scale,
 	}
-	style := style_popover(kit.theme)
+	style := style_popover(k.theme)
 	step  := 0
 	close := false
 
@@ -1082,15 +1082,15 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: bas
 			if base.input_consume_key_press(ctx.events, .Enter, { .Shift }, true) do step = -1
 			if base.input_consume_key_press(ctx.events, .Escape)                   do close = true
 		}
-		if kit_text_field(kit, "find_text", &state.find_text, "Find") {
+		if text_field(k, "find_text", &state.find_text, "Find") {
 			code_find_recount(state)
 			_ = code_find_step(state, 0)
 		}
 		if state.find_count_rev != state.buf.revision do code_find_recount(state)
-		kit_mono_f(kit, "%d", state.find_count, tone = .Dim if state.find_count > 0 else .Accent, size_lp = 11)
-		if kit_icon_button(kit, "find_prev", .Chevron_Up, { variant = .Ghost, size = .Sm, tooltip = "Previous match (Ctrl+Shift+G)" }).clicked   do step = -1
-		if kit_icon_button(kit, "find_next", .Chevron_Down, { variant = .Ghost, size = .Sm, tooltip = "Next match (Ctrl+G)" }).clicked do step = +1
-		if kit_icon_button(kit, "find_close", .Close, { variant = .Ghost, size = .Sm }).clicked       do close = true
+		mono_f(k, "%d", state.find_count, tone = .Dim if state.find_count > 0 else .Accent, size_lp = 11)
+		if icon_button(k, "find_prev", .Chevron_Up, { variant = .Ghost, size = .Sm, tooltip = "Previous match (Ctrl+Shift+G)" }).clicked   do step = -1
+		if icon_button(k, "find_next", .Chevron_Down, { variant = .Ghost, size = .Sm, tooltip = "Next match (Ctrl+G)" }).clicked do step = +1
+		if icon_button(k, "find_close", .Close, { variant = .Ghost, size = .Sm }).clicked       do close = true
 		ui.pop_parent(ctx)
 	}
 
@@ -1105,9 +1105,9 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: bas
 
 @(private = "file")
 Code_Draw_Ctx :: struct {
-	state:          ^Kit_Code_Editor_State,
-	theme:          ^UI_Theme,
-	desc:           Kit_Code_Desc,
+	state:          ^Code_Editor_State,
+	theme:          ^Theme,
+	desc:           Code_Desc,
 	editor_id:      base.Id,
 	font_id:        font.Id,
 	font_px:        f32,
@@ -1154,7 +1154,7 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 		})
 	}
 
-	visible_range := kit_list_range(ctx, draw_ctx.editor_id, draw_ctx.line_count, draw_ctx.line_height_lp, overscan_rows = 2)
+	visible_range := list_range(ctx, draw_ctx.editor_id, draw_ctx.line_count, draw_ctx.line_height_lp, overscan_rows = 2)
 	caret_line    := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 	sel_lo        := min(state.cursor_byte, state.mark_byte)
 	sel_hi        := max(state.cursor_byte, state.mark_byte)
@@ -1166,7 +1166,7 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 		ctx.text_input_height_px = draw_ctx.line_height_px
 	}
 
-	spans:         [CODE_LINE_SPANS_MAX]Kit_Code_Span
+	spans:         [CODE_LINE_SPANS_MAX]Code_Span
 	find_query    := base.text_buf_str(&state.find_text) if state.find_open else ""
 
 	for line_idx in visible_range.first_row ..< visible_range.last_row {
@@ -1281,9 +1281,9 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 
 @(test)
 test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
-	state: Kit_Code_Editor_State
-	kit_code_editor_init(&state, "")
-	defer kit_code_editor_shutdown(&state)
+	state: Code_Editor_State
+	code_editor_init(&state, "")
+	defer code_editor_shutdown(&state)
 
 	// Fast typing is one step. A space or a pause starts the next one.
 	Typed :: struct { text: string, now_ms: f64 }
@@ -1300,9 +1300,9 @@ test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
 
 @(test)
 test_code_editor_undo_stops_at_overwritten_text :: proc(t: ^testing.T) {
-	state: Kit_Code_Editor_State
-	kit_code_editor_init(&state, "ABCDEFGHIJ")
-	defer kit_code_editor_shutdown(&state)
+	state: Code_Editor_State
+	code_editor_init(&state, "ABCDEFGHIJ")
+	defer code_editor_shutdown(&state)
 	delete(state.undo_slab, state.allocator)
 	state.undo_slab = make([]u8, 24, state.allocator)
 

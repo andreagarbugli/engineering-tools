@@ -8,6 +8,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/font"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Studio: assets, demo data, views
@@ -33,9 +34,9 @@ STUDIO_WORKSPACE_ORDER := [?]string {
 STUDIO_EDITOR_VIEWS := [?]string{"script", "log"}
 
 studio_sync_theme :: proc(app: ^App_State) {
-	t := fw.theme_make_dark() if app.theme_kind == .Dark else fw.theme_make_light()
+	t := kit.theme_make_dark() if app.theme_kind == .Dark else kit.theme_make_light()
 	if app.flat_style {
-		fw.theme_apply_flat(&t)
+		kit.theme_apply_flat(&t)
 	}
 	app.host.theme = t
 }
@@ -52,9 +53,9 @@ studio_apply_commands :: proc(app: ^App_State) {
 
 // Limits that depend on other fields.
 @(private = "file")
-studio_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> fw.Kit_Field_Rule {
+studio_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> kit.Field_Rule {
 	stream := cast(^TSN_Stream)user_data
-	rule: fw.Kit_Field_Rule
+	rule: kit.Field_Rule
 
 	// At most half the period.
 	if field_name == "jitter_ms" {
@@ -74,7 +75,7 @@ studio_stream_field_rule :: proc(user_data: rawptr, field_name: string) -> fw.Ki
 @(private = "file")
 studio_draw_dock_view :: proc(
 	user_data: rawptr,
-	k: fw.UI_Kit,
+	k: kit.Kit,
 	view_id: string,
 	group_idx: i32,
 ) -> (
@@ -87,22 +88,22 @@ studio_draw_dock_view :: proc(
 
 	switch view_id {
 	case "props":
-		fw.kit_heading(k, "Stream Properties")
-		if fw.kit_row(
+		kit.heading(k, "Stream Properties")
+		if kit.row(
 			k,
 			{id = "props_bar", width = ui.size_grow(), gap_lp = 4, cross_align = .Center},
 		) {
-			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !base.undo_tree_can_undo(&app.model.history)}).clicked {
+			if kit.button(k, "Undo###cmd_undo", {size = .Sm, disabled = !base.undo_tree_can_undo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Undo{})
 			}
-			if fw.kit_button(k, "Redo###cmd_redo", {size = .Sm, disabled = !base.undo_tree_can_redo(&app.model.history)}).clicked {
+			if kit.button(k, "Redo###cmd_redo", {size = .Sm, disabled = !base.undo_tree_can_redo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Redo{})
 			}
-			fw.kit_spacer(k)
-			if fw.kit_button(k, "+ Add###cmd_add", {size = .Sm}).clicked {
+			kit.spacer(k)
+			if kit.button(k, "+ Add###cmd_add", {size = .Sm}).clicked {
 				app.picked_action = .Add_Stream
 			}
-			if fw.kit_button(k, "Del###cmd_del", {variant = .Danger, size = .Sm, disabled = .Disabled in studio_action_state(app, .Delete_Stream)}).clicked {
+			if kit.button(k, "Del###cmd_del", {variant = .Danger, size = .Sm, disabled = .Disabled in studio_action_state(app, .Delete_Stream)}).clicked {
 				app.picked_action = .Delete_Stream
 			}
 		}
@@ -111,7 +112,7 @@ studio_draw_dock_view :: proc(
 			sub := k
 			sub.font = .Mono_400
 			sub.font_size_lp = t.text_lp[.Small]
-			fw.kit_paragraph_f(
+			kit.paragraph_f(
 				sub,
 				"Stream #%d (gen %d)  ·  rev %d  ·  commits %d",
 				app.model.selected_stream.index,
@@ -125,7 +126,7 @@ studio_draw_dock_view :: proc(
 			// move over to the stream just selected.
 			edited    := cur^
 			id_prefix := fmt.tprintf("stream_%d_%d", app.model.selected_stream.index, app.model.selected_stream.gen)
-			if fw.kit_inspect_struct(k, &edited, id_prefix, studio_stream_field_rule, &edited) {
+			if kit.inspect_struct(k, &edited, id_prefix, studio_stream_field_rule, &edited) {
 				cmd_push(
 					&app.cmds,
 					Cmd_Update_Stream {
@@ -137,14 +138,14 @@ studio_draw_dock_view :: proc(
 				changed = true
 			}
 		} else {
-			fw.kit_label(k, "No stream selected.", .Dim)
+			kit.label(k, "No stream selected.", .Dim)
 		}
 		return true, changed
 
 	case "checks":
-		fw.kit_heading(k, "Live TSN Validation")
+		kit.heading(k, "Live TSN Validation")
 		if !app.worker.has_report {
-			fw.kit_mono(k, "Running background checks...", .Dim, t.text_lp[.Small])
+			kit.mono(k, "Running background checks...", .Dim, t.text_lp[.Small])
 			return true, false
 		}
 
@@ -152,7 +153,7 @@ studio_draw_dock_view :: proc(
 		sub := k
 		sub.font = .Mono_400
 		sub.font_size_lp = t.text_lp[.Small]
-		fw.kit_paragraph_f(
+		kit.paragraph_f(
 			sub,
 			"1G Util: %.1f%%  ·  Pass %d  ·  Warn %d  ·  Fail %d  ·  %.2fms",
 			rep.utilization_pct,
@@ -164,22 +165,22 @@ studio_draw_dock_view :: proc(
 		)
 
 		if rep.diag_count == 0 {
-			fw.kit_label(k, "All enabled streams pass timing checks.", .Secondary)
+			kit.label(k, "All enabled streams pass timing checks.", .Secondary)
 		} else {
 			for i in u32(0) ..< rep.diag_count {
 				d := &rep.diags[i]
 				// Red is for the few words that matter, not for whole rows.
-				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = ui.size_grow(), gap_lp = 4, cross_align = .Center}) {
-					if d.severity == .Error do fw.kit_badge(k, "ERR", .Danger)
-					else                    do fw.kit_badge(k, "WARN", .Warn)
-					if fw.kit_button_f(k, "%s###open", base.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = ui.size_grow(), align_left = true}).clicked {
+				if kit.row(k, {id = fmt.tprintf("diag_%d", i), width = ui.size_grow(), gap_lp = 4, cross_align = .Center}) {
+					if d.severity == .Error do kit.badge(k, "ERR", .Danger)
+					else                    do kit.badge(k, "WARN", .Warn)
+					if kit.button_f(k, "%s###open", base.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = ui.size_grow(), align_left = true}).clicked {
 						cmd_push(&app.cmds, Cmd_Select_Stream{id = d.stream})
 						changed = true
 					}
 				}
 			}
 			if hidden_count := rep.warn_count + rep.fail_count - rep.diag_count; hidden_count > 0 {
-				fw.kit_mono_f(k, "+%d more not listed", hidden_count, tone = .Dim)
+				kit.mono_f(k, "+%d more not listed", hidden_count, tone = .Dim)
 			}
 		}
 		return true, changed
@@ -188,16 +189,16 @@ studio_draw_dock_view :: proc(
 		studio_sync_sorted_streams(app, force_resort = false)
 		active_count := int(app.model.active_count)
 
-		if fw.kit_table(k, "streams_tbl", &app.streams_table, active_count) {
+		if kit.table(k, "streams_tbl", &app.streams_table, active_count) {
 			visible_range := app.streams_table.range
 			for row_idx in visible_range.first_row ..< visible_range.last_row {
 				stream_id := app.sorted_ids[row_idx]
 				stream := &app.model.streams[stream_id.index].data
 				is_selected := stream_id == app.model.selected_stream
 
-				if fw.kit_table_row(k, &app.streams_table, row_idx, is_selected) {
-					fw.kit_table_cell(k, &app.streams_table, 0, base.text_buf_str(&stream.name))
-					fw.kit_table_cell_f(
+				if kit.table_row(k, &app.streams_table, row_idx, is_selected) {
+					kit.table_cell(k, &app.streams_table, 0, base.text_buf_str(&stream.name))
+					kit.table_cell_f(
 						k,
 						&app.streams_table,
 						1,
@@ -206,7 +207,7 @@ studio_draw_dock_view :: proc(
 						tone = .Secondary,
 						mono = true,
 					)
-					fw.kit_table_cell_f(
+					kit.table_cell_f(
 						k,
 						&app.streams_table,
 						2,
@@ -215,7 +216,7 @@ studio_draw_dock_view :: proc(
 						tone = .Secondary,
 						mono = true,
 					)
-					fw.kit_table_cell_f(
+					kit.table_cell_f(
 						k,
 						&app.streams_table,
 						3,
@@ -224,7 +225,7 @@ studio_draw_dock_view :: proc(
 						tone = .Secondary,
 						mono = true,
 					)
-					fw.kit_table_cell_f(
+					kit.table_cell_f(
 						k,
 						&app.streams_table,
 						4,
@@ -233,14 +234,14 @@ studio_draw_dock_view :: proc(
 						tone = .Secondary,
 						mono = true,
 					)
-					fw.kit_table_cell(
+					kit.table_cell(
 						k,
 						&app.streams_table,
 						5,
 						STUDIO_SHAPER_NAMES[stream.shaper],
 						tone = .Dim,
 					)
-					fw.kit_table_cell(
+					kit.table_cell(
 						k,
 						&app.streams_table,
 						6,
@@ -269,7 +270,7 @@ studio_draw_dock_view :: proc(
 				break
 			}
 		}
-		if next_row, nav_changed := fw.kit_table_navigate(k, &app.streams_table, selected_row, active_count); nav_changed {
+		if next_row, nav_changed := kit.table_navigate(k, &app.streams_table, selected_row, active_count); nav_changed {
 			cmd_push(&app.cmds, Cmd_Select_Stream{id = app.sorted_ids[next_row]})
 			changed = true
 		}
@@ -278,7 +279,7 @@ studio_draw_dock_view :: proc(
 	case "project":
 		studio_sync_project_tree(app)
 		selected_tree_id := studio_tree_id_from_stream(app.model.selected_stream)
-		tree_result := fw.kit_tree(
+		tree_result := kit.tree(
 			k,
 			"project_tree",
 			app.tree_rows[:app.tree_row_count],
@@ -310,7 +311,7 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "script":
-		if fw.kit_code_editor(
+		if kit.code_editor(
 			k,
 			"studio_script_ed",
 			&app.script_editor,
@@ -327,7 +328,7 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "log":
-		if fw.kit_code_editor(
+		if kit.code_editor(
 			k,
 			"studio_notes_ed",
 			&app.notes_editor,
@@ -346,9 +347,9 @@ studio_draw_dock_view :: proc(
 	return false, false
 }
 
-studio_draw_editor_status :: proc(k: fw.UI_Kit, editor: ^fw.Kit_Code_Editor_State) {
+studio_draw_editor_status :: proc(k: kit.Kit, editor: ^kit.Code_Editor_State) {
 	style := ui.Box_Style{border_color = k.theme.hair, borders_px = {1, 0, 0, 0}}
-	if fw.kit_row(
+	if kit.row(
 		k,
 		{
 			id = "ed_status",
@@ -363,33 +364,33 @@ studio_draw_editor_status :: proc(k: fw.UI_Kit, editor: ^fw.Kit_Code_Editor_Stat
 		caret_line := base.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
 		line_start, _ := base.text_buffer_line_range(&editor.buf, caret_line)
 		text_lp := k.theme.text_lp[.Caption]
-		fw.kit_mono_f(k, "Line %d, Column %d", caret_line + 1, editor.cursor_byte - line_start + 1, size_lp = text_lp)
-		fw.kit_spacer(k)
-		fw.kit_mono_f(k, "%d lines", base.text_buffer_line_count(&editor.buf), size_lp = text_lp)
+		kit.mono_f(k, "Line %d, Column %d", caret_line + 1, editor.cursor_byte - line_start + 1, size_lp = text_lp)
+		kit.spacer(k)
+		kit.mono_f(k, "%d lines", base.text_buffer_line_count(&editor.buf), size_lp = text_lp)
 	}
 }
 
 // The struct is the panel: a new option needs a field, not a new widget.
 studio_draw_dock_settings :: proc(
 	user_data: rawptr,
-	k: fw.UI_Kit,
+	k: kit.Kit,
 	view_id: string,
 	group_idx: i32,
 ) -> (handled: bool, changed: bool) {
 	app := cast(^App_State)user_data
 	switch view_id {
 	case "script":
-		return true, fw.kit_inspect_struct(k, &app.script_editor.options, "script_opt", layout = .Rows)
+		return true, kit.inspect_struct(k, &app.script_editor.options, "script_opt", layout = .Rows)
 	case "log":
-		return true, fw.kit_inspect_struct(k, &app.notes_editor.options, "notes_opt", layout = .Rows)
+		return true, kit.inspect_struct(k, &app.notes_editor.options, "notes_opt", layout = .Rows)
 	}
 	return false, false
 }
 
-studio_dock_init :: proc(dock: ^fw.Dock_State) {
-	fw.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+studio_dock_init :: proc(dock: ^kit.Dock_State) {
+	kit.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
 	for view_id in STUDIO_EDITOR_VIEWS {
-		view := fw.dock_find_view(dock, view_id)
+		view := kit.dock_find_view(dock, view_id)
 		assert(view != nil, "an editor view is missing from views.json")
 		view.has_settings = true
 		view.edge_to_edge = true
@@ -409,12 +410,12 @@ studio_build_scene :: proc(app: ^App_State) {
 
 	// 1. Title bar with the workspaces
 	if fw.kit_title_bar(&app.host, TOPBAR_H_LP) {
-		fw.kit_mono(k, "haze", .Accent, 13.0)
+		kit.mono(k, "haze", .Accent, 13.0)
 		studio_menu_bar(app, k)
 
-		ws_well_style := fw.style_well(t)
+		ws_well_style := kit.style_well(t)
 		ws_well_style.radii_lp = base.radii_all(t.radius_popup_lp)
-		if fw.kit_row(
+		if kit.row(
 			k,
 			{
 				id = "ws_well",
@@ -426,21 +427,21 @@ studio_build_scene :: proc(app: ^App_State) {
 		) {
 			for wi in 0 ..< app.dock.template_count {
 				ws := &app.dock.templates[wi]
-				if fw.kit_workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
-					fw.dock_select_workspace(&app.dock, wi)
+				if kit.workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
+					kit.dock_select_workspace(&app.dock, wi)
 				}
 			}
 		}
 
-		fw.kit_spacer(k)
-		if fw.kit_icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm, tooltip = studio_action_tooltip(app, .Reset_Workspace)}, 14.0).clicked {
+		kit.spacer(k)
+		if kit.icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm, tooltip = studio_action_tooltip(app, .Reset_Workspace)}, 14.0).clicked {
 			app.picked_action = .Reset_Workspace
 		}
-		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open, tooltip = studio_action_tooltip(app, .Devtools)}, 14.0).clicked {
+		if kit.icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open, tooltip = studio_action_tooltip(app, .Devtools)}, 14.0).clicked {
 			app.host.debug_hud.open = !app.host.debug_hud.open
 		}
 		theme_icon: font.Icon = .Sun if app.theme_kind == .Dark else .Moon
-		if fw.kit_icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm, tooltip = "Light theme" if app.theme_kind == .Dark else "Dark theme"}, 14.0).clicked {
+		if kit.icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm, tooltip = "Light theme" if app.theme_kind == .Dark else "Dark theme"}, 14.0).clicked {
 			app.picked_action = .Dark_Theme
 		}
 		fw.kit_title_bar_window_controls(&app.host)
@@ -456,15 +457,15 @@ studio_build_scene :: proc(app: ^App_State) {
 		width_px  = max(ctx.viewport_size_px.x - gap_phys_px * 2, 0),
 		height_px = max(ctx.viewport_size_px.y - dock_top_px - dock_bot_px - gap_phys_px, 0),
 	}
-	fw.kit_spacer(k)
+	kit.spacer(k)
 
-	if checks := fw.dock_find_view(&app.dock, "checks"); checks != nil {
+	if checks := kit.dock_find_view(&app.dock, "checks"); checks != nil {
 		checks.badge_count = int(app.worker.latest_report.fail_count)
 	}
-	fw.kit_dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app, app.dock_desc, studio_draw_dock_settings)
+	kit.dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app, app.dock_desc, studio_draw_dock_settings)
 
 	// 3. Status bar
-	if fw.kit_row(
+	if kit.row(
 		k,
 		{
 			id = "status",
@@ -477,11 +478,11 @@ studio_build_scene :: proc(app: ^App_State) {
 	) {
 		ws_name := app.dock.templates[app.dock.active_workspace].name
 		is_changed := project_revisions(app) != app.project.saved_revisions
-		fw.kit_label_f(k, "%s%s", project_name(app), " (not saved)" if is_changed else "", tone = .Primary)
-		fw.kit_label_f(k, "Workspace: %s", ws_name, tone = .Secondary)
-		fw.kit_mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
-		fw.kit_spacer(k)
-		fw.kit_mono_f(k, "Boxes: %d", ctx.box_count)
+		kit.label_f(k, "%s%s", project_name(app), " (not saved)" if is_changed else "", tone = .Primary)
+		kit.label_f(k, "Workspace: %s", ws_name, tone = .Secondary)
+		kit.mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
+		kit.spacer(k)
+		kit.mono_f(k, "Boxes: %d", ctx.box_count)
 	}
 
 	studio_keys_panel(app, k)
@@ -512,7 +513,7 @@ studio_stream_from_tree_id :: proc(node_id: u64) -> (stream_id: Stream_Id, is_st
 }
 
 studio_views_init :: proc(app: ^App_State) {
-	columns := [?]fw.Kit_Table_Column {
+	columns := [?]kit.Table_Column {
 		{
 			title = "Stream Name",
 			width_lp = 190,
@@ -553,23 +554,23 @@ studio_views_init :: proc(app: ^App_State) {
 			resizable = true,
 		},
 	}
-	fw.kit_table_init(&app.streams_table, columns[:], row_height_lp = 24.0)
+	kit.table_init(&app.streams_table, columns[:], row_height_lp = 24.0)
 
 	capacity := len(app.model.streams)
 	app.sorted_ids = make([]Stream_Id, capacity)
-	app.tree_rows = make([]fw.Kit_Tree_Row, capacity + 16)
+	app.tree_rows = make([]kit.Tree_Row, capacity + 16)
 	app.tree_expanded[0] = true // Project root
 	app.tree_expanded[2] = true // TAS_802_1Qbv
 	app.tree_dirty = true
 
-	fw.kit_code_editor_init(&app.script_editor, STUDIO_SAMPLE_SCRIPT)
+	kit.code_editor_init(&app.script_editor, STUDIO_SAMPLE_SCRIPT)
 	app.script_editor.options.line_numbers = true
-	fw.kit_code_editor_init(&app.notes_editor, STUDIO_SAMPLE_NOTES)
+	kit.code_editor_init(&app.notes_editor, STUDIO_SAMPLE_NOTES)
 }
 
 studio_views_shutdown :: proc(app: ^App_State) {
-	fw.kit_code_editor_shutdown(&app.script_editor)
-	fw.kit_code_editor_shutdown(&app.notes_editor)
+	kit.code_editor_shutdown(&app.script_editor)
+	kit.code_editor_shutdown(&app.notes_editor)
 	delete(app.sorted_ids)
 	delete(app.tree_rows)
 	app.sorted_ids = nil
@@ -604,7 +605,7 @@ end
 `
 
 STUDIO_SAMPLE_NOTES :: `Engineering Notes (Plain Multi-Line Text Area — tokenize_line = nil)
-- Uses the exact same kit_code_editor widget without line numbers or syntax spans.
+- Uses the exact same kit.code_editor widget without line numbers or syntax spans.
 - Supports UTF-8 word navigation (Ctrl+Left/Right), double/triple click, Shift select,
   clipboard Copy/Cut/Paste, and branching Undo/Redo (Ctrl+Z / Ctrl+Y).
 `
@@ -622,7 +623,7 @@ studio_tokenize_lua_line :: proc(
 	_:         rawptr,
 	_:         int,
 	line_text: string,
-	out_spans: []fw.Kit_Code_Span,
+	out_spans: []kit.Code_Span,
 ) -> (span_count: int) {
 	line_len := len(line_text)
 	byte_idx := 0
@@ -676,7 +677,7 @@ studio_tokenize_lua_line :: proc(
 				byte_idx += 1
 			}
 			word := line_text[ident_start:byte_idx]
-			kind := fw.Kit_Code_Token_Kind.Default
+			kind := kit.Code_Token_Kind.Default
 			switch word {
 			case "local", "function", "end", "if", "then", "else", "elseif", "for", "in", "do", "return", "and", "or", "not", "true", "false", "nil":
 				kind = .Keyword
@@ -769,7 +770,7 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 
 	row_count := 0
 	app.tree_root_badge = base.text_buf_make(16, fmt.tprintf("%d", app.model.active_count))
-	app.tree_rows[row_count] = fw.Kit_Tree_Row {
+	app.tree_rows[row_count] = kit.Tree_Row {
 		id    = TREE_ID_ROOT,
 		label = "TSN Project",
 		badge = base.text_buf_str(&app.tree_root_badge),
@@ -784,7 +785,7 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 			expand_slot := 1 + int(shaper_kind)
 			is_expanded := app.tree_expanded[expand_slot]
 			app.tree_shaper_badges[shaper_kind] = base.text_buf_make(16, fmt.tprintf("%d", shaper_counts[shaper_kind]))
-			app.tree_rows[row_count] = fw.Kit_Tree_Row {
+			app.tree_rows[row_count] = kit.Tree_Row {
 				id    = TREE_ID_SHAPER_BASE + u64(shaper_kind),
 				label = STUDIO_SHAPER_NAMES[shaper_kind],
 				badge = base.text_buf_str(&app.tree_shaper_badges[shaper_kind]),
@@ -800,7 +801,7 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 					stream_id := app.model.active_ids[active_idx]
 					stream := &app.model.streams[stream_id.index].data
 					if stream.shaper != shaper_kind do continue
-					app.tree_rows[row_count] = fw.Kit_Tree_Row {
+					app.tree_rows[row_count] = kit.Tree_Row {
 						id    = studio_tree_id_from_stream(stream_id),
 						label = base.text_buf_str(&stream.name),
 						depth = 2,

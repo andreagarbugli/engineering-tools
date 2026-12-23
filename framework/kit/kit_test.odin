@@ -1,9 +1,9 @@
-package framework
+package kit
 
 import "core:fmt"
 import "core:testing"
-import "base"
-import "ui"
+import "../base"
+import "../ui"
 
 // =================================================================================================
 // UI tests without a window or a GPU: rules that are easy to break and hard to see on screen
@@ -14,7 +14,7 @@ Test_Rig :: struct {
     ui:     ui.State,
     input:  base.Input_State,
     events: base.Event_Queue,
-    theme:  UI_Theme,
+    theme:  Theme,
 }
 
 @(private = "file") TEST_WINDOW :: base.Window_Handle{ index = 1, gen = 1 } // Never opened, only compared
@@ -37,10 +37,10 @@ rig_destroy :: proc(rig: ^Test_Rig) {
 }
 
 @(private = "file")
-rig_begin :: proc(rig: ^Test_Rig) -> UI_Kit {
+rig_begin :: proc(rig: ^Test_Rig) -> Kit {
     base.input_begin_frame(&rig.input, &rig.events)
     ui.begin_frame(&rig.ui, TEST_WINDOW, &rig.input, &rig.events, TEST_W_PX, TEST_H_PX, 1.0)
-    return kit_make(&rig.ui, &rig.theme)
+    return create(&rig.ui, &rig.theme)
 }
 
 @(private = "file")
@@ -89,9 +89,9 @@ test_input_queue_keeps_the_button_up_after_many_moves :: proc(t: ^testing.T) {
 test_ui_too_many_boxes_are_skipped_and_counted :: proc(t: ^testing.T) {
     rig := rig_make({ box_capacity = 32, cache_capacity = 64 })
     defer rig_destroy(rig)
-    kit := rig_begin(rig)
+    k := rig_begin(rig)
     for i in 0 ..< 100 {
-        if kit_row(kit, { id = fmt.tprintf("row_%d", i), width = ui.size_lp(10), height = ui.size_lp(10) }) do _ = kit_button(kit, "Press")
+        if row(k, { id = fmt.tprintf("row_%d", i), width = ui.size_lp(10), height = ui.size_lp(10) }) do _ = button(k, "Press")
     }
     rig_end(rig)
     testing.expect(t, rig.ui.dropped_box_count > 0)
@@ -108,12 +108,12 @@ test_ui_layout_wraps_and_reports_mistakes :: proc(t: ^testing.T) {
     rig.ui.prims       = &prims
     rig.ui.debug_flags = { .Highlight_Overflow, .Highlight_Duplicate_Ids }
 
-    kit := rig_begin(rig)
+    k := rig_begin(rig)
     ids: [4]base.Id
-    if kit_row(kit, { id = "wrap", width = ui.size_lp(200), gap_lp = 8, flags = { .Wrap_Children } }) {
+    if row(k, { id = "wrap", width = ui.size_lp(200), gap_lp = 8, flags = { .Wrap_Children } }) {
         for &id, i in ids {
-            id = ui.id_from_int(kit.ui, "item", i)
-            _ = ui.push_box(kit.ui, { id = id, size = { ui.size_lp(80), ui.size_lp(24) } })
+            id = ui.id_from_int(k.ui, "item", i)
+            _ = ui.push_box(k.ui, { id = id, size = { ui.size_lp(80), ui.size_lp(24) } })
         }
     }
     rig_end(rig)
@@ -123,10 +123,10 @@ test_ui_layout_wraps_and_reports_mistakes :: proc(t: ^testing.T) {
     testing.expect_value(t, rig.ui.debug_overflow_count, 0)
     testing.expect_value(t, rig.ui.debug_duplicate_id_count, 0)
 
-    kit = rig_begin(rig)
-    if kit_row(kit, { id = "spill", width = ui.size_lp(100), height = ui.size_lp(40) }) {
+    k = rig_begin(rig)
+    if row(k, { id = "spill", width = ui.size_lp(100), height = ui.size_lp(40) }) {
         for width_lp in ([?]f32{ 160, 20 }) {
-            _ = ui.push_box(kit.ui, { id = ui.id_from_string(kit.ui, "same"), size = { ui.size_lp(width_lp), ui.size_lp(20) } })
+            _ = ui.push_box(k.ui, { id = ui.id_from_string(k.ui, "same"), size = { ui.size_lp(width_lp), ui.size_lp(20) } })
         }
     }
     rig_end(rig)
@@ -140,10 +140,10 @@ test_ui_pointer_goes_to_the_topmost_box :: proc(t: ^testing.T) {
     defer rig_destroy(rig)
     Clicks :: struct { below, above: int }
     frame :: proc(rig: ^Test_Rig, clicks: ^Clicks) {
-        kit := rig_begin(rig)
-        if kit_button(kit, "Below", { width = ui.size_lp(200) }).clicked do clicks.below += 1
-        if ui.overlay(kit.ui, { 0, 0, 100, 24 }, { id = "panel" }) {
-            if kit_button(kit, "Above", { width = ui.size_lp(60) }).clicked do clicks.above += 1
+        k := rig_begin(rig)
+        if button(k, "Below", { width = ui.size_lp(200) }).clicked do clicks.below += 1
+        if ui.overlay(k.ui, { 0, 0, 100, 24 }, { id = "panel" }) {
+            if button(k, "Above", { width = ui.size_lp(60) }).clicked do clicks.above += 1
         }
         rig_end(rig)
     }
@@ -165,10 +165,10 @@ test_ui_pointer_goes_to_the_topmost_box :: proc(t: ^testing.T) {
 test_field_never_loses_an_edit :: proc(t: ^testing.T) {
     Scene :: struct { number: f32, period: u32, ids: [2]base.Id }
     frame :: proc(rig: ^Test_Rig, scene: ^Scene) {
-        kit := rig_begin(rig)
-        if kit_col(kit, { id = "fields", width = ui.size_lp(300) }) {
-            _ = kit_float_field(kit, "number", &scene.number, 0, 1000)
-            _ = kit_int_field(kit, "period", &scene.period, 10, 1_000_000)
+        k := rig_begin(rig)
+        if col(k, { id = "fields", width = ui.size_lp(300) }) {
+            _ = float_field(k, "number", &scene.number, 0, 1000)
+            _ = int_field(k, "period", &scene.period, 10, 1_000_000)
         }
         count := 0
         for box in rig.ui.boxes[1:rig.ui.box_count] {
@@ -223,14 +223,14 @@ test_field_never_loses_an_edit :: proc(t: ^testing.T) {
 }
 
 @(private = "file", rodata)
-TEST_SUBMENU := [?]Kit_Menu_Item{ { id = 11, label = "Alpha" }, { id = 12, label = "Beta" }, { id = 13, label = "Gamma" } }
+TEST_SUBMENU := [?]Menu_Item{ { id = 11, label = "Alpha" }, { id = 12, label = "Beta" }, { id = 13, label = "Gamma" } }
 
 // Right click on a box of 300 x 400
 @(private = "file")
 rig_menu_frame :: proc(rig: ^Test_Rig) -> (picked: u32) {
-    kit    := rig_begin(rig)
-    box_id := ui.id_from_string(kit.ui, "target")
-    items  := [?]Kit_Menu_Item{
+    k      := rig_begin(rig)
+    box_id := ui.id_from_string(k.ui, "target")
+    items  := [?]Menu_Item{
         { id = 1, label = "Open" },
         {},
         { id = 2, label = "Off", flags = { .Disabled } },
@@ -238,8 +238,8 @@ rig_menu_frame :: proc(rig: ^Test_Rig) -> (picked: u32) {
         { id = 3, label = "Move" },
         { id = 4, label = "Quit" },
     }
-    _ = ui.push_box(kit.ui, { id = box_id, size = { ui.size_lp(300), ui.size_lp(400) } })
-    picked = kit_context_menu(kit, box_id, items[:])
+    _ = ui.push_box(k.ui, { id = box_id, size = { ui.size_lp(300), ui.size_lp(400) } })
+    picked = context_menu(k, box_id, items[:])
     rig_end(rig)
     return picked
 }
@@ -291,8 +291,8 @@ test_inspector_edits_every_number_type :: proc(t: ^testing.T) {
         a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64, i: f32, j: f64,
     }
     frame :: proc(rig: ^Test_Rig, numbers: ^Numbers) {
-        kit := rig_begin(rig)
-        if kit_col(kit, { id = "col", width = ui.size_lp(300) }) do _ = kit_inspect_struct(kit, numbers)
+        k := rig_begin(rig)
+        if col(k, { id = "col", width = ui.size_lp(300) }) do _ = inspect_struct(k, numbers)
         rig_end(rig)
     }
     rig := rig_make()

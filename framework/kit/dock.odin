@@ -1,12 +1,12 @@
-package framework
+package kit
 
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:strings"
-import "base"
-import "ui"
+import "../base"
+import "../ui"
 
 // =================================================================================================
 // Dock Tree: splits and tab groups, without any UI

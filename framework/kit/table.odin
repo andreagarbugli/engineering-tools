@@ -1,13 +1,13 @@
-package framework
+package kit
 
 import "base:runtime"
 import "core:fmt"
 import "core:testing"
-import "base"
-import "ui"
+import "../base"
+import "../ui"
 
 // =================================================================================================
-// Virtualized Lists & Table (`kit_table`)
+// Virtualized Lists & Table (`table()`)
 // =================================================================================================
 
 TABLE_COLUMN_CAPACITY          :: 16
@@ -19,7 +19,7 @@ TABLE_RESIZE_GRAB_WIDTH_LP     :: f32(6.0)
 TABLE_FALLBACK_VIEW_HEIGHT_LP  :: f32(600.0)
 TABLE_FALLBACK_PAGE_ROWS       :: 10
 
-Kit_List_Range :: struct {
+List_Range :: struct {
 	first_row:      int,
 	last_row:       int, // Exclusive
 	top_spacer_lp:  f32, // Stands in for the rows above
@@ -27,13 +27,13 @@ Kit_List_Range :: struct {
 }
 
 @(require_results)
-kit_list_range_compute :: proc(
+list_range_compute :: proc(
 	scroll_y_lp: f32,
 	view_height_lp: f32,
 	row_count: int,
 	row_height_lp: f32,
 	overscan_rows := 2,
-) -> Kit_List_Range {
+) -> List_Range {
 	if row_count <= 0 || row_height_lp <= 0 do return {}
 
 	first_row := clamp(int(scroll_y_lp / row_height_lp) - overscan_rows, 0, row_count)
@@ -43,7 +43,7 @@ kit_list_range_compute :: proc(
 		row_count,
 	)
 
-	return Kit_List_Range{
+	return List_Range{
 		first_row     = first_row,
 		last_row      = last_row,
 		top_spacer_lp = f32(first_row) * row_height_lp,
@@ -52,19 +52,19 @@ kit_list_range_compute :: proc(
 }
 
 @(require_results)
-kit_list_range :: proc(
+list_range :: proc(
 	ctx: ^ui.State,
 	scroll_id: base.Id,
 	row_count: int,
 	row_height_lp: f32,
 	overscan_rows := 2,
-) -> Kit_List_Range {
+) -> List_Range {
 	scale := max(ctx.dpi_scale, 0.25)
 	offset_px, _, view_px, has_scroll := ui.scroll_info(ctx, scroll_id)
 	scroll_y_lp := (offset_px.y / scale) if has_scroll else 0.0
 	view_height_lp := (view_px.y / scale) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_VIEW_HEIGHT_LP
 
-	return kit_list_range_compute(
+	return list_range_compute(
 		scroll_y_lp,
 		view_height_lp,
 		row_count,
@@ -73,55 +73,55 @@ kit_list_range :: proc(
 	)
 }
 
-Kit_Sort_Direction :: enum u8 {
+Sort_Direction :: enum u8 {
 	None,
 	Asc,
 	Desc,
 }
 
-Kit_Table_Align :: enum u8 {
+Table_Align :: enum u8 {
 	Left,
 	Right,
 	Center,
 }
 
-Kit_Table_Flag :: enum u8 {
+Table_Flag :: enum u8 {
 	No_Zebra,
 	Row_Borders,
 	Col_Borders,
 	Hide_Header,
 	Selection_Fill_Only, // No outline
 }
-Kit_Table_Flags :: bit_set[Kit_Table_Flag; u8]
+Table_Flags :: bit_set[Table_Flag; u8]
 
-Kit_Table_Desc :: struct {
-	flags:            Kit_Table_Flags,
+Table_Desc :: struct {
+	flags:            Table_Flags,
 	row_height_lp:    f32, // 0 -> 24
 	header_height_lp: f32, // 0 -> 26
 }
 
-Kit_Table_Column :: struct {
+Table_Column :: struct {
 	title:        string,
 	width_lp:     f32,
 	min_width_lp: f32,
-	align:        Kit_Table_Align,
+	align:        Table_Align,
 	sortable:     bool,
 	resizable:    bool,
 }
 
-Kit_Table_State :: struct {
-	columns:             [TABLE_COLUMN_CAPACITY]Kit_Table_Column,
+Table_State :: struct {
+	columns:             [TABLE_COLUMN_CAPACITY]Table_Column,
 	column_count:        int,
 	sort_column:         int, // -1 = unsorted
-	sort_direction:      Kit_Sort_Direction,
+	sort_direction:      Sort_Direction,
 	row_height_lp:       f32,
 	header_height_lp:    f32,
 
-	// Written by kit_table
-	active_flags:        Kit_Table_Flags,
+	// Written by table()
+	active_flags:        Table_Flags,
 	active_row_h_lp:     f32,
 	body_id:             base.Id,
-	range:               Kit_List_Range,
+	range:               List_Range,
 	row_width_lp:        f32,
 	sort_changed:        bool,
 	clicked_row:         int, // -1 = none
@@ -131,9 +131,9 @@ Kit_Table_State :: struct {
 	resize_start_w_lp:   f32,
 }
 
-kit_table_init :: proc(
-	state: ^Kit_Table_State,
-	columns: []Kit_Table_Column,
+table_init :: proc(
+	state: ^Table_State,
+	columns: []Table_Column,
 	row_height_lp: f32 = TABLE_DEFAULT_ROW_HEIGHT_LP,
 ) {
 	assert(state != nil && len(columns) <= TABLE_COLUMN_CAPACITY)
@@ -154,7 +154,7 @@ kit_table_init :: proc(
 }
 
 @(private = "file")
-kit_table_total_width_lp :: proc(state: ^Kit_Table_State) -> f32 {
+table_total_width_lp :: proc(state: ^Table_State) -> f32 {
 	total_width_lp := f32(0)
 	for col_idx in 0 ..< state.column_count {
 		total_width_lp += state.columns[col_idx].width_lp
@@ -163,45 +163,45 @@ kit_table_total_width_lp :: proc(state: ^Kit_Table_State) -> f32 {
 }
 
 @(private = "file")
-kit_table_pop :: proc(
-	kit: UI_Kit,
+table_pop :: proc(
+	k: Kit,
 	_: string,
-	state: ^Kit_Table_State,
+	state: ^Table_State,
 	_: int,
-	_: Kit_Table_Desc,
+	_: Table_Desc,
 	_: runtime.Source_Code_Location,
 	entered: bool,
 ) {
 	if !entered do return
-	x_scroll_pad_lp := ui.metric_table_x_scroll_pad_lp(kit.theme.metrics, kit.ui.scrollbar_mode)
+	x_scroll_pad_lp := ui.metric_table_x_scroll_pad_lp(k.theme.metrics, k.ui.scrollbar_mode)
 	bottom_pad_lp   := state.range.bot_spacer_lp + x_scroll_pad_lp
 	if bottom_pad_lp > 0 {
 		_ = ui.push_box(
-			kit.ui,
+			k.ui,
 			{
-				id   = ui.id_from_string(kit.ui, "__tbl_bot"),
+				id   = ui.id_from_string(k.ui, "__tbl_bot"),
 				size = {ui.size_lp(1), ui.size_lp(bottom_pad_lp)},
 			},
 		)
 	}
-	body_box := &kit.ui.boxes[kit.ui.parent_stack[kit.ui.parent_depth - 1]]
-	kit_scrollbar_overlay(kit, body_box.id, body_box.flags)
-	ui.pop_parent(kit.ui) // Body
-	ui.pop_parent(kit.ui) // Table
+	body_box := &k.ui.boxes[k.ui.parent_stack[k.ui.parent_depth - 1]]
+	scrollbar_overlay(k, body_box.id, body_box.flags)
+	ui.pop_parent(k.ui) // Body
+	ui.pop_parent(k.ui) // Table
 }
 
-@(deferred_in_out = kit_table_pop)
-kit_table :: proc(
-	kit: UI_Kit,
+@(deferred_in_out = table_pop)
+table :: proc(
+	k: Kit,
 	id_str: string,
-	state: ^Kit_Table_State,
+	state: ^Table_State,
 	row_count: int,
-	desc: Kit_Table_Desc = {},
+	desc: Table_Desc = {},
 	loc := #caller_location,
 ) -> bool {
 	assert(state != nil && state.column_count > 0)
-	theme := kit.theme
-	ctx   := kit.ui
+	theme := k.theme
+	ctx   := k.ui
 	scale := ctx.dpi_scale
 
 	row_h_lp    := desc.row_height_lp if desc.row_height_lp > 0 else state.row_height_lp
@@ -250,7 +250,7 @@ kit_table :: proc(
 	body_scroll_px, _, body_view_px, has_body_scroll := ui.scroll_info(ctx, body_id)
 	scroll_x_px := body_scroll_px.x if has_body_scroll else 0.0
 	body_view_width_lp := (body_view_px.x / max(scale, 0.25)) if (has_body_scroll && body_view_px.x > 0) else 0.0
-	state.row_width_lp = max(kit_table_total_width_lp(state), body_view_width_lp)
+	state.row_width_lp = max(table_total_width_lp(state), body_view_width_lp)
 
 	// 1. Header
 	if .Hide_Header not_in desc.flags {
@@ -332,7 +332,7 @@ kit_table :: proc(
 						},
 					)
 					if is_sorted {
-						kit_icon_color(kit, .Chevron_Up if state.sort_direction == .Asc else .Chevron_Down, 12.0, text_color)
+						icon_color(k, .Chevron_Up if state.sort_direction == .Asc else .Chevron_Down, 12.0, text_color)
 					}
 				}
 
@@ -379,13 +379,13 @@ kit_table :: proc(
 		},
 	)
 
-	state.range = kit_list_range(ctx, body_id, row_count, row_h_lp)
+	state.range = list_range(ctx, body_id, row_count, row_h_lp)
 	if state.range.top_spacer_lp > 0 {
 		_ = ui.push_box(
 			ctx,
 			{
 				id   = ui.id_from_string(ctx, "__tbl_top"),
-				size = {ui.size_lp(kit_table_total_width_lp(state)), ui.size_lp(state.range.top_spacer_lp)},
+				size = {ui.size_lp(table_total_width_lp(state)), ui.size_lp(state.range.top_spacer_lp)},
 			},
 		)
 	}
@@ -393,31 +393,31 @@ kit_table :: proc(
 }
 
 @(private = "file")
-kit_table_row_pop :: proc(
-	kit: UI_Kit,
-	_: ^Kit_Table_State,
+table_row_pop :: proc(
+	k: Kit,
+	_: ^Table_State,
 	_: int,
 	_: bool,
 	_: runtime.Source_Code_Location,
 	entered: bool,
 ) {
-	if entered do ui.pop_parent(kit.ui)
+	if entered do ui.pop_parent(k.ui)
 }
 
-@(deferred_in_out = kit_table_row_pop)
-kit_table_row :: proc(
-	kit: UI_Kit,
-	state: ^Kit_Table_State,
+@(deferred_in_out = table_row_pop)
+table_row :: proc(
+	k: Kit,
+	state: ^Table_State,
 	row_idx: int,
 	selected: bool,
 	loc := #caller_location,
 ) -> bool {
-	theme  := kit.theme
-	row_id := ui.id_from_int(kit.ui, "__r", row_idx)
-	signal := ui.interact(kit.ui, row_id, {.Clickable})
+	theme  := k.theme
+	row_id := ui.id_from_int(k.ui, "__r", row_idx)
+	signal := ui.interact(k.ui, row_id, {.Clickable})
 	if signal.clicked {
 		state.clicked_row = row_idx
-		kit.ui.focus_id   = state.body_id
+		k.ui.focus_id     = state.body_id
 	}
 
 	row_style := ui.Box_Style{}
@@ -438,7 +438,7 @@ kit_table_row :: proc(
 	}
 
 	return ui.push_container(
-		kit.ui,
+		k.ui,
 		.Row,
 		{
 			id_override = row_id,
@@ -452,12 +452,12 @@ kit_table_row :: proc(
 	)
 }
 
-kit_table_cell :: proc(
-	kit: UI_Kit,
-	state: ^Kit_Table_State,
+table_cell :: proc(
+	k: Kit,
+	state: ^Table_State,
 	col_idx: int,
 	text: string,
-	tone: Kit_Tone = .Primary,
+	tone: Tone = .Primary,
 	mono := false,
 	loc := #caller_location,
 ) {
@@ -466,8 +466,8 @@ kit_table_cell :: proc(
 	cell_flags := ui.Box_Flags{.Draw_Text, .Clip_Children}
 	cell_style := ui.Box_Style{
 		font_id        = .Mono_400 if mono else .Sans_400,
-		font_size_lp   = kit.theme.text_lp[.Small if mono else .Control],
-		text_color     = kit_tone_color(kit.theme, tone),
+		font_size_lp   = k.theme.text_lp[.Small if mono else .Control],
+		text_color     = tone_color(k.theme, tone),
 		text_vcentered = true,
 		text_centered  = column.align == .Center,
 		text_overflow  = .Ellipsis,
@@ -475,12 +475,12 @@ kit_table_cell :: proc(
 	if .Col_Borders in state.active_flags {
 		cell_flags             += {.Draw_Border}
 		cell_style.borders_px   = {0, 1, 0, 0}
-		cell_style.border_color = kit.theme.hair
+		cell_style.border_color = k.theme.hair
 	}
 	_ = ui.push_box(
-		kit.ui,
+		k.ui,
 		{
-			id     = ui.id_from_int(kit.ui, "__c", col_idx),
+			id     = ui.id_from_int(k.ui, "__c", col_idx),
 			flags  = cell_flags,
 			size   = {ui.size_lp(column.width_lp), ui.size_lp(state.active_row_h_lp)},
 			pad_lp = {8, 0},
@@ -490,19 +490,19 @@ kit_table_cell :: proc(
 	)
 }
 
-kit_table_cell_f :: proc(
-	kit: UI_Kit,
-	state: ^Kit_Table_State,
+table_cell_f :: proc(
+	k: Kit,
+	state: ^Table_State,
 	col_idx: int,
 	format: string,
 	args: ..any,
-	tone: Kit_Tone = .Primary,
+	tone: Tone = .Primary,
 	mono := false,
 	allocator := context.temp_allocator,
 	loc := #caller_location,
 ) {
-	kit_table_cell(
-		kit,
+	table_cell(
+		k,
 		state,
 		col_idx,
 		fmt.aprintf(format, ..args, allocator = allocator),
@@ -513,14 +513,14 @@ kit_table_cell_f :: proc(
 }
 
 @(require_results)
-kit_table_navigate :: proc(
-	kit: UI_Kit,
-	state: ^Kit_Table_State,
+table_navigate :: proc(
+	k: Kit,
+	state: ^Table_State,
 	current_row: int,
 	row_count: int,
 ) -> (new_row: int, changed: bool) {
 	new_row = current_row
-	ctx := kit.ui
+	ctx := k.ui
 	if state == nil || row_count <= 0 || state.body_id == base.ID_NIL do return new_row, false
 	if !ui.focusable(ctx, state.body_id) do return new_row, false
 
@@ -558,12 +558,12 @@ kit_table_navigate :: proc(
 
 @(test)
 test_kit_list_range :: proc(testing_ctx: ^testing.T) {
-	empty_range := kit_list_range_compute(0, 400, 0, 24)
+	empty_range := list_range_compute(0, 400, 0, 24)
 	testing.expect_value(testing_ctx, empty_range.first_row, 0)
 	testing.expect_value(testing_ctx, empty_range.last_row, 0)
 
 	// 120,000 px / 24 px = row 5000
-	mid_range := kit_list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
+	mid_range := list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
 	testing.expect_value(testing_ctx, mid_range.first_row, 4998)
 	testing.expect_value(testing_ctx, mid_range.last_row, 5013)
 	testing.expect_value(testing_ctx, mid_range.top_spacer_lp, f32(4998 * 24))

@@ -1,8 +1,8 @@
-package framework
+package kit
 
 import "core:testing"
-import "base"
-import "ui"
+import "../base"
+import "../ui"
 
 // =================================================================================================
 // Theme (tokens from odin-app-kit/spec/theme.json)
@@ -13,8 +13,8 @@ Theme_Kind :: enum u8 {
     Light,
 }
 
-// Every button, tab and menu row takes its look from UI_Theme.controls.
-UI_Control_Role :: enum u8 {
+// Every button, tab and menu row takes its look from Theme.controls.
+Control_Role :: enum u8 {
     Default,
     Primary,      // Accent
     Ghost,        // Nothing until hovered
@@ -24,7 +24,7 @@ UI_Control_Role :: enum u8 {
     Item,         // In a popup list
 }
 
-UI_Control_State :: enum u8 {
+Control_State :: enum u8 {
     Rest,
     Hover,
     Active,
@@ -33,7 +33,7 @@ UI_Control_State :: enum u8 {
 }
 
 // Alpha 0 = not drawn.
-UI_Surface :: struct {
+Surface :: struct {
     fill:     base.Color, // Top
     fill_mid: base.Color, // At THEME_KEY_GRAD_STOP
     fill_end: base.Color, // Bottom
@@ -46,7 +46,7 @@ UI_Surface :: struct {
 THEME_KEY_GRAD_STOP :: f32(0.55)
 THEME_TEXT_CONTRAST_MIN :: f32(4.5) // WCAG AA
 
-UI_Text_Role :: enum u8 {
+Text_Role :: enum u8 {
     Caption,
     Small,
     Control,
@@ -54,7 +54,7 @@ UI_Text_Role :: enum u8 {
     Title,
 }
 
-UI_Theme :: struct {
+Theme :: struct {
     // Surfaces
     ground:               base.Color,
     isle:                 base.Color,
@@ -122,11 +122,11 @@ UI_Theme :: struct {
     code_number:          base.Color,
     code_directive:       base.Color,
 
-    controls:             [UI_Control_Role][UI_Control_State]UI_Surface,
+    controls:             [Control_Role][Control_State]Surface,
 
     // Logical px
-    text_lp:              [UI_Text_Role]f32,
-    control_h_lp:         [Kit_Size]f32,
+    text_lp:              [Text_Role]f32,
+    control_h_lp:         [Control_Size]f32,
     gap_lp:               f32,
     radius_panel_lp:      f32,
     radius_popup_lp:      f32,
@@ -144,7 +144,7 @@ UI_Theme :: struct {
 }
 
 // See theme_from_palette.
-UI_Palette :: struct {
+Palette :: struct {
     kind:      Theme_Kind, // Base for shadows, highlights and status colors
     ground:    base.Color,
     isle:      base.Color,
@@ -161,13 +161,13 @@ UI_Palette :: struct {
 }
 
 @(private = "file")
-theme_key :: proc(top, mid, bottom, border, inset, shadow, text: base.Color) -> UI_Surface {
-    return UI_Surface{ fill = top, fill_mid = mid, fill_end = bottom, border = border, inset = inset, shadow = shadow, text = text }
+theme_key :: proc(top, mid, bottom, border, inset, shadow, text: base.Color) -> Surface {
+    return Surface{ fill = top, fill_mid = mid, fill_end = bottom, border = border, inset = inset, shadow = shadow, text = text }
 }
 
 // Only as far as needed to read on `fill`, so it keeps its hue.
 @(private = "file", require_results)
-theme_readable_text :: proc(theme: ^UI_Theme, text, fill: base.Color) -> base.Color {
+theme_readable_text :: proc(theme: ^Theme, text, fill: base.Color) -> base.Color {
     STEP_COUNT :: 10
     for step in 0 ..< STEP_COUNT {
         candidate := base.color_mix(text, theme.ink, f32(step) / STEP_COUNT)
@@ -177,10 +177,9 @@ theme_readable_text :: proc(theme: ^UI_Theme, text, fill: base.Color) -> base.Co
 }
 
 // What follows from the tokens in every theme, and every .Disabled state.
-@(private)
-theme_derive_controls :: proc(theme: ^UI_Theme) {
-    plain :: proc(fill, border, text: base.Color) -> UI_Surface {
-        return UI_Surface{ fill = fill, fill_mid = fill, fill_end = fill, border = border, text = text }
+theme_derive_controls :: proc(theme: ^Theme) {
+    plain :: proc(fill, border, text: base.Color) -> Surface {
+        return Surface{ fill = fill, fill_mid = fill, fill_end = fill, border = border, text = text }
     }
     shadow := theme.controls[.Default][.Rest].shadow
     pushed := theme.controls[.Default][.Active].inset
@@ -238,8 +237,8 @@ theme_derive_controls :: proc(theme: ^UI_Theme) {
 }
 
 @(require_results)
-theme_make_dark :: proc() -> UI_Theme {
-    theme := UI_Theme{
+theme_make_dark :: proc() -> Theme {
+    theme := Theme{
         ground              = base.hex_rgba(0x0e0e10),
         isle                = base.hex_rgba(0x141416),
         sheet               = base.hex_rgba(0x19191c),
@@ -333,7 +332,7 @@ theme_make_dark :: proc() -> UI_Theme {
 }
 
 @(require_results)
-theme_make_light :: proc() -> UI_Theme {
+theme_make_light :: proc() -> Theme {
     theme := theme_make_dark()
     theme.ground         = base.hex_rgba(0xe4e4e1)
     theme.isle           = base.hex_rgba(0xf1f1ef)
@@ -409,7 +408,7 @@ theme_make_light :: proc() -> UI_Theme {
 
 // A dozen colors; the rest comes from the built-in theme of the same kind.
 @(require_results)
-theme_from_palette :: proc(palette: UI_Palette) -> UI_Theme {
+theme_from_palette :: proc(palette: Palette) -> Theme {
     theme := theme_make_dark() if palette.kind == .Dark else theme_make_light()
     theme.ground      = palette.ground
     theme.isle        = palette.isle
@@ -472,14 +471,14 @@ theme_from_palette :: proc(palette: UI_Palette) -> UI_Theme {
 }
 
 @(require_results)
-theme_is_dark :: proc(theme: ^UI_Theme) -> bool {
+theme_is_dark :: proc(theme: ^Theme) -> bool {
     WHITE :: base.Color(0xFFFF_FFFF)
     BLACK :: base.Color(0xFF00_0000)
     return base.color_more_readable(theme.ground, WHITE, BLACK) == WHITE
 }
 
 // One number for all corners keeps them in proportion.
-theme_set_radius :: proc(theme: ^UI_Theme, radius_lp: f32) {
+theme_set_radius :: proc(theme: ^Theme, radius_lp: f32) {
     theme.radius_key_lp   = radius_lp
     theme.radius_well_lp  = radius_lp
     theme.radius_item_lp  = max(radius_lp - 1.0, 0)
@@ -489,12 +488,12 @@ theme_set_radius :: proc(theme: ^UI_Theme, radius_lp: f32) {
 
 // Fully round (switch, badge), unless the theme is square.
 @(require_results)
-theme_round_lp :: proc(theme: ^UI_Theme, height_lp: f32) -> f32 {
+theme_round_lp :: proc(theme: ^Theme, height_lp: f32) -> f32 {
     return height_lp * 0.5 if theme.radius_key_lp > 0 else 0
 }
 
 // No gradient, shadow or inset line, tight corners.
-theme_apply_flat :: proc(theme: ^UI_Theme) {
+theme_apply_flat :: proc(theme: ^Theme) {
     for &states in theme.controls {
         for &surface in states {
             surface.fill     = surface.fill_mid
@@ -513,7 +512,7 @@ theme_apply_flat :: proc(theme: ^UI_Theme) {
 // WCAG AA for every enabled control.
 @(test)
 test_theme_control_text_contrast :: proc(testing_ctx: ^testing.T) {
-    themes := [2]UI_Theme{ theme_make_dark(), theme_make_light() }
+    themes := [2]Theme{ theme_make_dark(), theme_make_light() }
     for &theme in themes {
         for states, role in theme.controls {
             for surface, state in states {

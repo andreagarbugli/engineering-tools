@@ -4,6 +4,7 @@ import "core:fmt"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Demo: 7 themes, made by the app
@@ -43,12 +44,12 @@ Theme_Demo_State :: struct {
 
 // The framework derives hover, pressed, selected and disabled.
 make_custom_theme :: proc(
-	kind: fw.Theme_Kind,
+	kind: kit.Theme_Kind,
 	ground_hex, isle_hex, sheet_hex, well_hex, face_hex, edge_hex: u32,
 	ink_hex, ink2_hex, dim_hex: u32,
 	accent_hex, on_accent_hex, danger_hex: u32,
-) -> fw.UI_Theme {
-	return fw.theme_from_palette({
+) -> kit.Theme {
+	return kit.theme_from_palette({
 		kind      = kind,
 		ground    = base.hex_rgba(ground_hex),
 		isle      = base.hex_rgba(isle_hex),
@@ -65,13 +66,13 @@ make_custom_theme :: proc(
 	})
 }
 
-build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
-	theme: fw.UI_Theme
+build_preset_theme :: proc(state: ^Theme_Demo_State) -> kit.Theme {
+	theme: kit.Theme
 	switch state.preset {
 	case .Default_Dark:
-		theme = fw.theme_make_dark()
+		theme = kit.theme_make_dark()
 	case .Default_Light:
-		theme = fw.theme_make_light()
+		theme = kit.theme_make_light()
 	case .Solarized_Dark:
 		theme = make_custom_theme(
 			.Dark,
@@ -110,31 +111,31 @@ build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
 	}
 
 	if state.flat_mode {
-		fw.theme_apply_flat(&theme)
+		kit.theme_apply_flat(&theme)
 	}
 	is_retro := state.preset == .Retro_Win95
-	fw.theme_set_radius(&theme, 0 if is_retro else state.radius_lp)
+	kit.theme_set_radius(&theme, 0 if is_retro else state.radius_lp)
 	theme.key_shadow_blur_lp = 0 if is_retro || state.flat_mode else state.shadow_blur_lp
 	return theme
 }
 
-draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: base.Color) {
-	if fw.kit_row(kit, {id = label, gap_lp = 6, cross_align = .Center}) {
+draw_swatch :: proc(k: kit.Kit, label: string, color: base.Color) {
+	if kit.row(k, {id = label, gap_lp = 6, cross_align = .Center}) {
 		_ = ui.push_box(
-			kit.ui,
+			k.ui,
 			{
-				id    = ui.id_from_string(kit.ui, "__sw"),
+				id    = ui.id_from_string(k.ui, "__sw"),
 				flags = {.Draw_Background, .Draw_Border},
 				size  = {ui.size_lp(18), ui.size_lp(18)},
 				style = ui.Box_Style{
 					fill_color   = color,
-					border_color = kit.theme.edge2,
+					border_color = k.theme.edge2,
 					borders_px   = base.borders_all(1),
 					radii_lp     = base.radii_all(4),
 				},
 			},
 		)
-		fw.kit_mono(kit, label, .Secondary, 11.0)
+		kit.mono(k, label, .Secondary, 11.0)
 	}
 }
 
@@ -148,83 +149,83 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 	}
 
 	host.theme = build_preset_theme(state)
-	kit := fw.app_kit(host)
+	k := fw.app_kit(host)
 
-	if fw.kit_scroll_col(kit, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {20, 18}, gap_lp = 14}) {
-		fw.kit_heading(kit, "User-Space Theme Studio", 18.0)
-		fw.kit_paragraph(
-			kit,
-			"Every preset below is a dozen colors in user code: fw.theme_from_palette derives hover, pressed, selected and disabled from them.",
+	if kit.scroll_col(k, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {20, 18}, gap_lp = 14}) {
+		kit.heading(k, "User-Space Theme Studio", 18.0)
+		kit.paragraph(
+			k,
+			"Every preset below is a dozen colors in user code: kit.theme_from_palette derives hover, pressed, selected and disabled from them.",
 			.Secondary,
 		)
 
-		if fw.kit_card(kit, {id = "presets", width = ui.size_grow(), pad_lp = {12, 10}, gap_lp = 10}) {
-			fw.kit_heading(kit, "Theme Presets", 13.0)
-			if fw.kit_row(kit, {id = "preset_row", width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+		if kit.card(k, {id = "presets", width = ui.size_grow(), pad_lp = {12, 10}, gap_lp = 10}) {
+			kit.heading(k, "Theme Presets", 13.0)
+			if kit.row(k, {id = "preset_row", width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 				for preset in Theme_Preset {
 					is_selected := state.preset == preset
-					if fw.kit_button(kit, THEME_PRESET_NAMES[preset], {size = .Sm, selected = is_selected}).clicked {
+					if kit.button(k, THEME_PRESET_NAMES[preset], {size = .Sm, selected = is_selected}).clicked {
 						state.preset = preset
 					}
 				}
 			}
-			if fw.kit_row(kit, {id = "knobs_row", width = ui.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
-				fw.kit_switch(kit, "Flat Surface Mode", &state.flat_mode)
-				if fw.kit_row(kit, {id = "rad_grp", gap_lp = 8, cross_align = .Center}) {
-					fw.kit_label(kit, "Radius", .Dim)
-					_ = fw.kit_slider(kit, "rad_slider", &state.radius_lp, f32(0.0), f32(12.0), "%.0fpx", ui.size_lp(150))
+			if kit.row(k, {id = "knobs_row", width = ui.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
+				kit.toggle(k, "Flat Surface Mode", &state.flat_mode)
+				if kit.row(k, {id = "rad_grp", gap_lp = 8, cross_align = .Center}) {
+					kit.label(k, "Radius", .Dim)
+					_ = kit.slider(k, "rad_slider", &state.radius_lp, f32(0.0), f32(12.0), "%.0fpx", ui.size_lp(150))
 				}
-				if fw.kit_row(kit, {id = "shd_grp", gap_lp = 8, cross_align = .Center}) {
-					fw.kit_label(kit, "Shadow", .Dim)
-					_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_lp, f32(0.0), f32(16.0), "%.0fpx", ui.size_lp(150))
+				if kit.row(k, {id = "shd_grp", gap_lp = 8, cross_align = .Center}) {
+					kit.label(k, "Shadow", .Dim)
+					_ = kit.slider(k, "shd_slider", &state.shadow_blur_lp, f32(0.0), f32(16.0), "%.0fpx", ui.size_lp(150))
 				}
 			}
 		}
 
-		if fw.kit_row(kit, {id = "preview_split", width = ui.size_grow(), gap_lp = 14}) {
-			if fw.kit_card(kit, {id = "controls_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
-				fw.kit_heading(kit, "Live Controls Preview", 13.0)
-				if fw.kit_row(kit, {id = "btn_row", width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
-					if fw.kit_button_f(kit, "Primary (%d)", state.click_count, desc = {variant = .Primary}).clicked {
+		if kit.row(k, {id = "preview_split", width = ui.size_grow(), gap_lp = 14}) {
+			if kit.card(k, {id = "controls_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+				kit.heading(k, "Live Controls Preview", 13.0)
+				if kit.row(k, {id = "btn_row", width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+					if kit.button_f(k, "Primary (%d)", state.click_count, desc = {variant = .Primary}).clicked {
 						state.click_count += 1
 					}
-					_ = fw.kit_button(kit, "Default", {variant = .Default})
-					_ = fw.kit_button(kit, "Ghost", {variant = .Ghost})
-					_ = fw.kit_button(kit, "Danger", {variant = .Danger})
-					_ = fw.kit_button(kit, "Disabled", {disabled = true})
+					_ = kit.button(k, "Default", {variant = .Default})
+					_ = kit.button(k, "Ghost", {variant = .Ghost})
+					_ = kit.button(k, "Danger", {variant = .Danger})
+					_ = kit.button(k, "Disabled", {disabled = true})
 				}
 
-				fw.kit_label(kit, "Endpoint Name", .Secondary)
-				_ = fw.kit_text_field(kit, "ep_name", &state.sample_name)
+				kit.label(k, "Endpoint Name", .Secondary)
+				_ = kit.text_field(k, "ep_name", &state.sample_name)
 
-				if fw.kit_row(kit, {id = "port_row", width = ui.size_grow(), gap_lp = 10, cross_align = .Center}) {
-					fw.kit_label(kit, "TCP Port", .Secondary)
-					_ = fw.kit_int_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", ui.size_grow())
-					fw.kit_switch(kit, "Active", &state.sample_enabled)
+				if kit.row(k, {id = "port_row", width = ui.size_grow(), gap_lp = 10, cross_align = .Center}) {
+					kit.label(k, "TCP Port", .Secondary)
+					_ = kit.int_field(k, "ep_port", &state.sample_port, 1, 65535, "port", ui.size_grow())
+					kit.toggle(k, "Active", &state.sample_enabled)
 				}
 
-				if fw.kit_well(kit, {id = "well_sample", width = ui.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
-					fw.kit_mono_f(kit, "Active Theme: %s", THEME_PRESET_NAMES[state.preset], tone = .Accent)
-					fw.kit_mono_f(
-						kit,
+				if kit.well(k, {id = "well_sample", width = ui.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
+					kit.mono_f(k, "Active Theme: %s", THEME_PRESET_NAMES[state.preset], tone = .Accent)
+					kit.mono_f(
+						k,
 						"radius=%.0fpx  shadow=%.0fpx  inset=%.0fpx",
-						kit.theme.radius_key_lp, kit.theme.key_shadow_blur_lp, kit.theme.key_inset_lp,
+						k.theme.radius_key_lp, k.theme.key_shadow_blur_lp, k.theme.key_inset_lp,
 						tone = .Dim,
 					)
 				}
 			}
 
-			if fw.kit_card(kit, {id = "swatch_card", width = ui.size_lp(240), pad_lp = {14, 12}, gap_lp = 8}) {
-				fw.kit_heading(kit, "Token Swatches", 13.0)
-				draw_swatch(kit, "ground", kit.theme.ground)
-				draw_swatch(kit, "isle", kit.theme.isle)
-				draw_swatch(kit, "sheet", kit.theme.sheet)
-				draw_swatch(kit, "well", kit.theme.well)
-				draw_swatch(kit, "face1", kit.theme.face1)
-				draw_swatch(kit, "edge", kit.theme.edge)
-				draw_swatch(kit, "ink", kit.theme.ink)
-				draw_swatch(kit, "lime (accent)", kit.theme.lime)
-				draw_swatch(kit, "over (danger)", kit.theme.over)
+			if kit.card(k, {id = "swatch_card", width = ui.size_lp(240), pad_lp = {14, 12}, gap_lp = 8}) {
+				kit.heading(k, "Token Swatches", 13.0)
+				draw_swatch(k, "ground", k.theme.ground)
+				draw_swatch(k, "isle", k.theme.isle)
+				draw_swatch(k, "sheet", k.theme.sheet)
+				draw_swatch(k, "well", k.theme.well)
+				draw_swatch(k, "face1", k.theme.face1)
+				draw_swatch(k, "edge", k.theme.edge)
+				draw_swatch(k, "ink", k.theme.ink)
+				draw_swatch(k, "lime (accent)", k.theme.lime)
+				draw_swatch(k, "over (danger)", k.theme.over)
 			}
 		}
 	}

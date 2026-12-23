@@ -6,6 +6,7 @@ import "core:strings"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Demo: 10k-row table, tree and code editor
@@ -54,7 +55,7 @@ compute_summary :: proc(loads: []f32) -> Worker_Stats {
 
 DEMO_SAMPLE_PLAIN_TEXT :: `Plain Multi-Line Text Area Mode (tokenize_line = nil)
 
-This uses the exact same fw.kit_code_editor widget with:
+This uses the exact same kit.code_editor widget with:
 - Normal text font (.Sans_400), proportional if the app gives one
 - No line-number gutter
 - No syntax highlighter callback
@@ -94,7 +95,7 @@ Data_Demo_State :: struct {
 	sorted_indices:    []u32,
 	selected_id:       u32,
 
-	table_state:       fw.Kit_Table_State,
+	table_state:       kit.Table_State,
 	table_zebra:       bool,
 	table_row_lines:   bool,
 	table_col_lines:   bool,
@@ -102,7 +103,7 @@ Data_Demo_State :: struct {
 	table_fill_sel:    bool,
 
 	tree_expanded:     [5]bool, // Root and 4 categories
-	tree_rows:         []fw.Kit_Tree_Row,
+	tree_rows:         []kit.Tree_Row,
 	tree_row_count:    int,
 	tree_dirty:        bool,
 	tree_guides:       bool,
@@ -110,8 +111,8 @@ Data_Demo_State :: struct {
 	root_badge:        base.Text_Buf(16),
 	cat_badges:        [Record_Category]base.Text_Buf(16),
 
-	code_editor:       fw.Kit_Code_Editor_State,
-	plain_editor:      fw.Kit_Code_Editor_State,
+	code_editor:       kit.Code_Editor_State,
+	plain_editor:      kit.Code_Editor_State,
 	code_read_only:    bool,
 }
 
@@ -134,7 +135,7 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 
 	state.records        = make([]Demo_Record, RECORD_COUNT)
 	state.sorted_indices = make([]u32, RECORD_COUNT)
-	state.tree_rows      = make([]fw.Kit_Tree_Row, RECORD_COUNT + 16)
+	state.tree_rows      = make([]kit.Tree_Row, RECORD_COUNT + 16)
 
 	categories := [?]Record_Category{.Core, .Network, .Storage, .Telemetry}
 	for idx in u32(0) ..< RECORD_COUNT {
@@ -154,7 +155,7 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 	state.tree_expanded[1] = true
 	state.tree_dirty       = true
 
-	columns := [?]fw.Kit_Table_Column{
+	columns := [?]kit.Table_Column{
 		{title = "ID",           width_lp = 68,  min_width_lp = 48, align = .Center, sortable = true, resizable = true},
 		{title = "Worker Name",  width_lp = 200, min_width_lp = 90, sortable = true, resizable = true},
 		{title = "Category",     width_lp = 100, min_width_lp = 60, sortable = true, resizable = true},
@@ -162,16 +163,16 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 		{title = "Load (%)",     width_lp = 85,  min_width_lp = 60, sortable = true, resizable = true},
 		{title = "Active",       width_lp = 70,  min_width_lp = 50, align = .Center, sortable = true, resizable = true},
 	}
-	fw.kit_table_init(&state.table_state, columns[:], row_height_lp = 24.0)
+	kit.table_init(&state.table_state, columns[:], row_height_lp = 24.0)
 
-	fw.kit_code_editor_init(&state.code_editor, DEMO_SAMPLE_ODIN_CODE)
+	kit.code_editor_init(&state.code_editor, DEMO_SAMPLE_ODIN_CODE)
 	state.code_editor.options.line_numbers = true
-	fw.kit_code_editor_init(&state.plain_editor, DEMO_SAMPLE_PLAIN_TEXT)
+	kit.code_editor_init(&state.plain_editor, DEMO_SAMPLE_PLAIN_TEXT)
 }
 
 demo_data_shutdown :: proc(state: ^Data_Demo_State) {
-	fw.kit_code_editor_shutdown(&state.code_editor)
-	fw.kit_code_editor_shutdown(&state.plain_editor)
+	kit.code_editor_shutdown(&state.code_editor)
+	kit.code_editor_shutdown(&state.plain_editor)
 	delete(state.records)
 	delete(state.sorted_indices)
 	delete(state.tree_rows)
@@ -190,7 +191,7 @@ demo_tokenize_odin_line :: proc(
 	_:         rawptr,
 	_:         int,
 	line_text: string,
-	out_spans: []fw.Kit_Code_Span,
+	out_spans: []kit.Code_Span,
 ) -> (span_count: int) {
 	line_len := len(line_text)
 	byte_idx := 0
@@ -238,7 +239,7 @@ demo_tokenize_odin_line :: proc(
 				byte_idx += 1
 			}
 			word := line_text[ident_start:byte_idx]
-			kind := fw.Kit_Code_Token_Kind.Default
+			kind := kit.Code_Token_Kind.Default
 			switch word {
 			case "package", "import", "proc", "struct", "for", "in", "return", "if", "else", "defer", "switch", "case", "true", "false":
 				kind = .Keyword
@@ -299,7 +300,7 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 
 	row_count := 0
 	state.root_badge = base.text_buf_make(16, fmt.tprintf("%d", len(state.records)))
-	state.tree_rows[row_count] = fw.Kit_Tree_Row{
+	state.tree_rows[row_count] = kit.Tree_Row{
 		id    = TREE_ROOT_ID,
 		label = "All Workers",
 		badge = base.text_buf_str(&state.root_badge),
@@ -312,7 +313,7 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 		for category in Record_Category {
 			expanded := state.tree_expanded[1 + int(category)]
 			state.cat_badges[category] = base.text_buf_make(16, fmt.tprintf("%d", counts[category]))
-			state.tree_rows[row_count] = fw.Kit_Tree_Row{
+			state.tree_rows[row_count] = kit.Tree_Row{
 				id    = TREE_CAT_BASE + u64(category),
 				label = CATEGORY_NAMES[category],
 				badge = base.text_buf_str(&state.cat_badges[category]),
@@ -324,7 +325,7 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 			if expanded {
 				for &record in state.records {
 					if record.category != category do continue
-					state.tree_rows[row_count] = fw.Kit_Tree_Row{
+					state.tree_rows[row_count] = kit.Tree_Row{
 						id    = TREE_REC_BIT | u64(record.id),
 						label = base.text_buf_str(&record.name),
 						depth = 2,
@@ -340,43 +341,43 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 }
 
 demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
-	host.theme = fw.theme_make_dark() if state.dark_theme else fw.theme_make_light()
-	kit := fw.app_kit(host)
+	host.theme = kit.theme_make_dark() if state.dark_theme else kit.theme_make_light()
+	k := fw.app_kit(host)
 
-	if fw.kit_col(kit, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
-		if fw.kit_row(kit, {id = "top_controls", width = ui.size_grow(), gap_lp = 12, cross_align = .Center}) {
-			_ = fw.kit_segmented(kit, "mode_seg", DEMO_VIEW_MODE_LABELS[:], &state.view_mode)
-			fw.kit_spacer(kit)
+	if kit.col(k, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+		if kit.row(k, {id = "top_controls", width = ui.size_grow(), gap_lp = 12, cross_align = .Center}) {
+			_ = kit.segmented(k, "mode_seg", DEMO_VIEW_MODE_LABELS[:], &state.view_mode)
+			kit.spacer(k)
 			if Demo_View_Mode(state.view_mode) == .Tree_And_Table {
-				fw.kit_switch(kit, "Zebra", &state.table_zebra)
-				fw.kit_switch(kit, "Row Lines", &state.table_row_lines)
-				fw.kit_switch(kit, "Col Lines", &state.table_col_lines)
-				fw.kit_switch(kit, "Header", &state.table_header)
-				fw.kit_switch(kit, "Fill Sel", &state.table_fill_sel)
-				fw.kit_switch(kit, "Tree Guides", &state.tree_guides)
+				kit.toggle(k, "Zebra", &state.table_zebra)
+				kit.toggle(k, "Row Lines", &state.table_row_lines)
+				kit.toggle(k, "Col Lines", &state.table_col_lines)
+				kit.toggle(k, "Header", &state.table_header)
+				kit.toggle(k, "Fill Sel", &state.table_fill_sel)
+				kit.toggle(k, "Tree Guides", &state.tree_guides)
 			} else {
 				is_code := Demo_View_Mode(state.view_mode) == .Code_Editor
 				options := &state.code_editor.options if is_code else &state.plain_editor.options
-				if is_code do fw.kit_switch(kit, "Line Numbers", &options.line_numbers)
-				fw.kit_switch(kit, "Highlight Line", &options.current_line)
-				fw.kit_switch(kit, "Read-Only", &state.code_read_only)
+				if is_code do kit.toggle(k, "Line Numbers", &options.line_numbers)
+				kit.toggle(k, "Highlight Line", &options.current_line)
+				kit.toggle(k, "Read-Only", &state.code_read_only)
 			}
-			fw.kit_switch(kit, "Dark", &state.dark_theme)
+			kit.toggle(k, "Dark", &state.dark_theme)
 		}
 
 		switch Demo_View_Mode(state.view_mode) {
 		case .Tree_And_Table:
-		if fw.kit_row(kit, {id = "split", width = ui.size_grow(), height = ui.size_grow(), gap_lp = 12}) {
-			if fw.kit_card(kit, {id = "tree_pane", width = ui.size_lp(260), height = ui.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
-				fw.kit_heading(kit, "Flat Tree View", 13.0)
+		if kit.row(k, {id = "split", width = ui.size_grow(), height = ui.size_grow(), gap_lp = 12}) {
+			if kit.card(k, {id = "tree_pane", width = ui.size_lp(260), height = ui.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
+				kit.heading(k, "Flat Tree View", 13.0)
 				demo_data_rebuild_tree(state)
 
-				tree_desc: fw.Kit_Tree_Desc
+				tree_desc: kit.Tree_Desc
 				if !state.tree_guides     do tree_desc.flags += {.Hide_Guides}
 				if state.tree_full_toggle do tree_desc.flags += {.Full_Row_Toggle}
 
 				selected_node := TREE_REC_BIT | u64(state.selected_id)
-				tree_res := fw.kit_tree(kit, "demo_tree", state.tree_rows[:state.tree_row_count], selected_node, tree_desc)
+				tree_res := kit.tree(k, "demo_tree", state.tree_rows[:state.tree_row_count], selected_node, tree_desc)
 
 				if tree_res.toggled_id == TREE_ROOT_ID {
 					state.tree_expanded[0] = !state.tree_expanded[0]
@@ -390,32 +391,32 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				}
 			}
 
-			if fw.kit_card(kit, {id = "table_pane", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
-				if fw.kit_row(kit, {id = "tbl_hdr_bar", width = ui.size_grow(), cross_align = .Center}) {
-					fw.kit_heading(kit, "Virtualized Table", 13.0)
-					fw.kit_spacer(kit)
-					fw.kit_mono_f(kit, "Selected #%d  ·  UI Boxes: %d", state.selected_id, kit.ui.box_count, tone = .Dim)
+			if kit.card(k, {id = "table_pane", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
+				if kit.row(k, {id = "tbl_hdr_bar", width = ui.size_grow(), cross_align = .Center}) {
+					kit.heading(k, "Virtualized Table", 13.0)
+					kit.spacer(k)
+					kit.mono_f(k, "Selected #%d  ·  UI Boxes: %d", state.selected_id, k.ui.box_count, tone = .Dim)
 				}
 
-				table_desc: fw.Kit_Table_Desc
+				table_desc: kit.Table_Desc
 				if !state.table_zebra     do table_desc.flags += {.No_Zebra}
 				if state.table_row_lines  do table_desc.flags += {.Row_Borders}
 				if state.table_col_lines  do table_desc.flags += {.Col_Borders}
 				if !state.table_header    do table_desc.flags += {.Hide_Header}
 				if state.table_fill_sel   do table_desc.flags += {.Selection_Fill_Only}
 
-				if fw.kit_table(kit, "demo_table", &state.table_state, RECORD_COUNT, table_desc) {
+				if kit.table(k, "demo_table", &state.table_state, RECORD_COUNT, table_desc) {
 					visible_range := state.table_state.range
 					for row_idx in visible_range.first_row ..< visible_range.last_row {
 						record      := &state.records[state.sorted_indices[row_idx]]
 						is_selected := record.id == state.selected_id
-						if fw.kit_table_row(kit, &state.table_state, row_idx, is_selected) {
-							fw.kit_table_cell_f(kit, &state.table_state, 0, "%d", record.id, tone = .Dim, mono = true)
-							fw.kit_table_cell(kit, &state.table_state, 1, base.text_buf_str(&record.name))
-							fw.kit_table_cell(kit, &state.table_state, 2, CATEGORY_NAMES[record.category], tone = .Secondary)
-							fw.kit_table_cell_f(kit, &state.table_state, 3, "%d", record.latency_us, tone = .Secondary, mono = true)
-							fw.kit_table_cell_f(kit, &state.table_state, 4, "%.1f%%", record.load_pct, tone = .Secondary, mono = true)
-							fw.kit_table_cell(kit, &state.table_state, 5, "YES" if record.active else "NO", tone = .Accent if record.active else .Dim, mono = true)
+						if kit.table_row(k, &state.table_state, row_idx, is_selected) {
+							kit.table_cell_f(k, &state.table_state, 0, "%d", record.id, tone = .Dim, mono = true)
+							kit.table_cell(k, &state.table_state, 1, base.text_buf_str(&record.name))
+							kit.table_cell(k, &state.table_state, 2, CATEGORY_NAMES[record.category], tone = .Secondary)
+							kit.table_cell_f(k, &state.table_state, 3, "%d", record.latency_us, tone = .Secondary, mono = true)
+							kit.table_cell_f(k, &state.table_state, 4, "%.1f%%", record.load_pct, tone = .Secondary, mono = true)
+							kit.table_cell(k, &state.table_state, 5, "YES" if record.active else "NO", tone = .Accent if record.active else .Dim, mono = true)
 						}
 					}
 				}
@@ -432,7 +433,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 						break
 					}
 				}
-				if next_row, nav_changed := fw.kit_table_navigate(kit, &state.table_state, selected_row, RECORD_COUNT); nav_changed {
+				if next_row, nav_changed := kit.table_navigate(k, &state.table_state, selected_row, RECORD_COUNT); nav_changed {
 					state.selected_id = state.records[state.sorted_indices[next_row]].id
 				}
 			}
@@ -442,14 +443,14 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 			is_code := Demo_View_Mode(state.view_mode) == .Code_Editor
 			editor  := &state.code_editor if is_code else &state.plain_editor
 
-			if fw.kit_card(kit, {id = "editor_pane", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {12, 10}, gap_lp = 8}) {
-				if fw.kit_row(kit, {id = "ed_hdr_bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center}) {
-					fw.kit_heading(kit, "Virtualized Code Editor" if is_code else "Plain Multi-Line Text Area", 13.0)
-					fw.kit_spacer(kit)
+			if kit.card(k, {id = "editor_pane", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {12, 10}, gap_lp = 8}) {
+				if kit.row(k, {id = "ed_hdr_bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center}) {
+					kit.heading(k, "Virtualized Code Editor" if is_code else "Plain Multi-Line Text Area", 13.0)
+					kit.spacer(k)
 					caret_line := base.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
 					line_start, _ := base.text_buffer_line_range(&editor.buf, caret_line)
-					fw.kit_mono_f(
-						kit,
+					kit.mono_f(
+						k,
 						"Ln %d, Col %d  ·  %d lines  ·  %.1fpx  ·  undo %d",
 						caret_line + 1,
 						editor.cursor_byte - line_start + 1,
@@ -458,16 +459,16 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 						editor.undo.count - 1,
 						tone = .Dim,
 					)
-					if fw.kit_button(kit, "Reset", {size = .Sm}).clicked {
-						fw.kit_code_editor_set_text(editor, DEMO_SAMPLE_ODIN_CODE if is_code else DEMO_SAMPLE_PLAIN_TEXT)
+					if kit.button(k, "Reset", {size = .Sm}).clicked {
+						kit.code_editor_set_text(editor, DEMO_SAMPLE_ODIN_CODE if is_code else DEMO_SAMPLE_PLAIN_TEXT)
 					}
 				}
 
-				code_flags: fw.Kit_Code_Flags
+				code_flags: kit.Code_Flags
 				if state.code_read_only do code_flags += {.Read_Only}
 
-				_ = fw.kit_code_editor(
-					kit,
+				_ = kit.code_editor(
+					k,
 					"demo_code_ed" if is_code else "demo_plain_ed",
 					editor,
 					{

@@ -6,6 +6,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Demo: image viewer
@@ -147,8 +148,8 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 		viewer_load_textures(&host.rhi, state) // The GPU was reset
 	}
 
-	kit := fw.app_kit(host)
-	ctx := kit.ui
+	k := fw.app_kit(host)
+	ctx := k.ui
 	if state.active_idx != state.prev_idx {
 		state.prev_idx   = state.active_idx
 		state.view.moved = false // Fit the new image
@@ -159,23 +160,23 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 	size_texels  := [2]f64{ f64(tex_w), f64(tex_h) }
 	cursor_texel := [2]i32{ -1, -1 }
 
-	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 8 }) {
+	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 8 }) {
 		view_id      := ui.id_from_string(ctx, "viewport")
 		view_rect, _ := ui.last_rect(ctx, view_id)
 
-		if fw.kit_row(kit, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
-			fw.kit_heading(kit, "Image Viewer", 14.0)
-			_ = fw.kit_segmented(kit, "img_pick", state.names[:], &state.active_idx)
-			if fw.kit_button(kit, "Fit", { size = .Sm }).clicked {
+		if kit.row(k, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+			kit.heading(k, "Image Viewer", 14.0)
+			_ = kit.segmented(k, "img_pick", state.names[:], &state.active_idx)
+			if kit.button(k, "Fit", { size = .Sm }).clicked {
 				state.view.moved = false
 			}
-			if fw.kit_button(kit, "1:1", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 1)
-			if fw.kit_button(kit, "4x",  { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 4)
-			if fw.kit_button(kit, "16x", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 16)
-			fw.kit_switch(kit, "Pixel Grid >=4x", &state.auto_nearest)
-			fw.kit_switch(kit, "Alpha Grid", &state.show_checker)
-			fw.kit_spacer(kit)
-			if fw.kit_button(kit, "DevTools (F11)", { variant = .Ghost, size = .Sm, selected = host.debug_hud.open }).clicked {
+			if kit.button(k, "1:1", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 1)
+			if kit.button(k, "4x",  { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 4)
+			if kit.button(k, "16x", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 16)
+			kit.toggle(k, "Pixel Grid >=4x", &state.auto_nearest)
+			kit.toggle(k, "Alpha Grid", &state.show_checker)
+			kit.spacer(k)
+			if kit.button(k, "DevTools (F11)", { variant = .Ghost, size = .Sm, selected = host.debug_hud.open }).clicked {
 				host.debug_hud.open = !host.debug_hud.open
 			}
 		}
@@ -213,7 +214,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			checker_slot = checker_slot,
 			use_nearest  = use_nearest,
 			show_checker = state.show_checker,
-			border_color = kit.theme.edge2,
+			border_color = k.theme.edge2,
 		}
 
 		if ui.box(ctx, .Row, {
@@ -221,19 +222,19 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			flags            = ui.CANVAS_FLAGS,
 			width            = ui.size_grow(),
 			height           = ui.size_grow(),
-			style            = fw.style_well(kit.theme),
+			style            = kit.style_well(k.theme),
 			custom_draw      = viewport_draw_callback if is_ready else nil,
 			custom_draw_data = draw_ctx,
 		}) {}
 
-		if fw.kit_row(kit, { id = "status", width = ui.size_grow(), gap_lp = 12, cross_align = .Center }) {
+		if kit.row(k, { id = "status", width = ui.size_grow(), gap_lp = 12, cross_align = .Center }) {
 			filter_str := "Nearest (Pixel Grid)" if use_nearest else "Bilinear"
-			fw.kit_mono_f(kit, "%s  |  %dx%d  |  Zoom %.0f%%  |  %s", state.names[state.active_idx], tex_w, tex_h, px_per_texel * 100.0, filter_str, tone = .Secondary, size_lp = 11.0)
-			fw.kit_spacer(kit)
+			kit.mono_f(k, "%s  |  %dx%d  |  Zoom %.0f%%  |  %s", state.names[state.active_idx], tex_w, tex_h, px_per_texel * 100.0, filter_str, tone = .Secondary, size_lp = 11.0)
+			kit.spacer(k)
 			if cursor_texel.x >= 0 {
-				fw.kit_mono_f(kit, "Texel (%d, %d)", cursor_texel.x, cursor_texel.y, tone = .Accent, size_lp = 11.0)
+				kit.mono_f(k, "Texel (%d, %d)", cursor_texel.x, cursor_texel.y, tone = .Accent, size_lp = 11.0)
 			} else {
-				fw.kit_mono(kit, "Wheel = zoom to cursor  |  Drag = pan  |  F11 = DevTools", .Dim, 11.0)
+				kit.mono(k, "Wheel = zoom to cursor  |  Drag = pan  |  F11 = DevTools", .Dim, 11.0)
 			}
 		}
 	}

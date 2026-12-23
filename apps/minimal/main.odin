@@ -3,6 +3,7 @@ package main
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // The smallest app: no docking, no JSON
@@ -37,11 +38,11 @@ main :: proc() {
 
 
 minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
-	app.theme = fw.theme_make_dark() if state.dark_mode else fw.theme_make_light()
+	app.theme = kit.theme_make_dark() if state.dark_mode else kit.theme_make_light()
 
 	k := fw.app_kit(app)
 
-	if fw.kit_col(
+	if kit.col(
 		k,
 		{
 			id     = "root",
@@ -52,22 +53,22 @@ minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
 			flags  = {.Scroll_Y, .Scroll_X},
 		},
 	) {
-		fw.kit_heading(k, "Minimal Framework Example", 16.0)
-		fw.kit_paragraph(
+		kit.heading(k, "Minimal Framework Example", 16.0)
+		kit.paragraph(
 			k,
 			"Standalone native GPU UI with zero docking or app assets. Resize the window narrower to see live Clay-style multi-pass text wrapping.",
 			.Secondary,
 		)
 
-		if fw.kit_card(k, {id = "card", width = ui.size_lp(360), pad_lp = {16, 14}, gap_lp = 10}) {
-			fw.kit_label(k, "Your Name", .Secondary)
-			fw.kit_text_field(k, "name", &state.name, "Type something...")
+		if kit.card(k, {id = "card", width = ui.size_lp(360), pad_lp = {16, 14}, gap_lp = 10}) {
+			kit.label(k, "Your Name", .Secondary)
+			kit.text_field(k, "name", &state.name, "Type something...")
 
-			if fw.kit_row(k, {id = "actions", gap_lp = 10, cross_align = .Center}) {
-				if fw.kit_button_f(k, "Clicked %d###btn", state.clicks, desc = {variant = .Primary}).clicked {
+			if kit.row(k, {id = "actions", gap_lp = 10, cross_align = .Center}) {
+				if kit.button_f(k, "Clicked %d###btn", state.clicks, desc = {variant = .Primary}).clicked {
 					state.clicks += 1
 				}
-				fw.kit_switch(k, "Dark Theme###dark_sw", &state.dark_mode)
+				kit.toggle(k, "Dark Theme###dark_sw", &state.dark_mode)
 			}
 		}
 	}

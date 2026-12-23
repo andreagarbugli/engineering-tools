@@ -10,6 +10,7 @@ import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/font"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Canvas Benchmark (`--bench canvas`): made-up data with the load of the heavy views.
@@ -42,7 +43,7 @@ Bench_Scene :: enum {
 Bench_Canvas :: struct {
 	scene: Bench_Scene,
 	view:  ui.Canvas_View,
-	theme: fw.UI_Theme,
+	theme: kit.Theme,
 }
 
 @(rodata)
@@ -159,7 +160,7 @@ studio_run_bench_canvas :: proc() {
 
 	bench := new(Bench_Canvas)
 	defer free(bench)
-	bench.theme = fw.theme_make_dark()
+	bench.theme = kit.theme_make_dark()
 	gfx.set_clear_color(&app.rhi, base.color_to_f32(bench.theme.ground))
 	gfx.set_text_gamma(&app.rhi, bench.theme.text_gamma)
 	when ODIN_DEBUG do fmt.println("bench: debug build, so there is no verdict. Use build.bat release studio.")

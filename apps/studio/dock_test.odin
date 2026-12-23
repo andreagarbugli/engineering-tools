@@ -3,15 +3,15 @@ package main
 import "core:strings"
 import "core:testing"
 
-import fw "../../framework"
+import "../../framework/kit"
 
 // 200 random moves in every workspace, always the same ones.
 @(test)
 test_dock_fuzz_invariants :: proc(t: ^testing.T) {
-    dock := new(fw.Dock_State)
+    dock := new(kit.Dock_State)
     defer free(dock)
-    fw.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
-    defer fw.dock_shutdown(dock)
+    kit.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+    defer kit.dock_shutdown(dock)
 
     testing.expect(t, dock.template_count > 0, "expected workspace templates")
     testing.expect(t, dock.view_count > 0, "expected view catalog entries")
@@ -26,21 +26,21 @@ test_dock_fuzz_invariants :: proc(t: ^testing.T) {
         return x
     }
 
-    zones := [?]fw.Dock_Drop_Zone{
+    zones := [?]kit.Dock_Drop_Zone{
         .Tab_Insert, .Center, .Left, .Right, .Top, .Bottom,
         .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom,
     }
 
-    tree := new(fw.Dock_Tree, context.temp_allocator)
-    groups: [fw.DOCK_NODE_CAPACITY]i32
+    tree := new(kit.Dock_Tree, context.temp_allocator)
+    groups: [kit.DOCK_NODE_CAPACITY]i32
 
     for wi in 0 ..< dock.template_count {
         tree^ = dock.templates[wi].tree
-        testing.expect(t, fw.dock_validate(tree), "workspace template failed dock_validate")
+        testing.expect(t, kit.dock_validate(tree), "workspace template failed dock_validate")
 
         for _ in 0 ..< 200 {
             group_count := 0
-            for i in 0 ..< fw.DOCK_NODE_CAPACITY {
+            for i in 0 ..< kit.DOCK_NODE_CAPACITY {
                 if tree.nodes[i].kind == .Group {
                     groups[group_count] = i32(i)
                     group_count += 1
@@ -53,27 +53,27 @@ test_dock_fuzz_invariants :: proc(t: ^testing.T) {
             src_t  := int(next_u64(&rng) % u64(tree.nodes[src_g].tab_count))
 
             if action == 0 {
-                _ = fw.dock_close_tab(tree, src_g, src_t)
+                _ = kit.dock_close_tab(tree, src_g, src_t)
             } else if action == 1 {
                 v := dock.views[int(next_u64(&rng) % u64(dock.view_count))].id
-                _ = fw.dock_add_tab(tree, src_g, v)
+                _ = kit.dock_add_tab(tree, src_g, v)
             } else {
                 dst_g := groups[int(next_u64(&rng) % u64(group_count))]
                 zone  := zones[int(next_u64(&rng) % u64(len(zones)))]
                 ins   := int(next_u64(&rng) % u64(tree.nodes[dst_g].tab_count + 1))
-                _ = fw.dock_place(tree, src_g, src_t, dst_g, zone, ins)
+                _ = kit.dock_place(tree, src_g, src_t, dst_g, zone, ins)
             }
 
-            fw.dock_solve_rects(tree, { 0, 0, 1440, 900 }, 6)
-            testing.expect(t, fw.dock_validate(tree), "dock fuzz test violated tree invariant")
+            kit.dock_solve_rects(tree, { 0, 0, 1440, 900 }, 6)
+            testing.expect(t, kit.dock_validate(tree), "dock fuzz test violated tree invariant")
         }
     }
 }
 
 @(private = "file")
-dock_trees_equal :: proc(a, b: ^fw.Dock_Tree) -> bool {
+dock_trees_equal :: proc(a, b: ^kit.Dock_Tree) -> bool {
     Pair :: struct { a, b: i32 }
-    stack: [fw.DOCK_NODE_CAPACITY]Pair
+    stack: [kit.DOCK_NODE_CAPACITY]Pair
     stack_count := 1
     stack[0] = { a.root, b.root }
     for stack_count > 0 {
@@ -96,57 +96,57 @@ dock_trees_equal :: proc(a, b: ^fw.Dock_Tree) -> bool {
 }
 
 @(private = "file")
-first_group :: proc(tree: ^fw.Dock_Tree) -> i32 {
+first_group :: proc(tree: ^kit.Dock_Tree) -> i32 {
     for node, node_idx in tree.nodes do if node.kind == .Group do return i32(node_idx)
     return 0
 }
 
 @(test)
 test_dock_layout_survives_save_and_load :: proc(t: ^testing.T) {
-    saved, loaded := new(fw.Dock_State), new(fw.Dock_State)
+    saved, loaded := new(kit.Dock_State), new(kit.Dock_State)
     defer free(saved)
     defer free(loaded)
-    fw.dock_init(saved, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
-    defer fw.dock_shutdown(saved)
-    fw.dock_init(loaded, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
-    defer fw.dock_shutdown(loaded)
+    kit.dock_init(saved, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+    defer kit.dock_shutdown(saved)
+    kit.dock_init(loaded, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+    defer kit.dock_shutdown(loaded)
 
     // Two workspaces change; the first is not on screen when the file is written.
     group := first_group(&saved.active_tree)
-    testing.expect(t, fw.dock_close_tab(&saved.active_tree, group, 0))
-    fw.dock_select_workspace(saved, 2)
+    testing.expect(t, kit.dock_close_tab(&saved.active_tree, group, 0))
+    kit.dock_select_workspace(saved, 2)
     group = first_group(&saved.active_tree)
-    testing.expect(t, fw.dock_place(&saved.active_tree, group, 0, saved.active_tree.root, .Outer_Bottom, 0))
+    testing.expect(t, kit.dock_place(&saved.active_tree, group, 0, saved.active_tree.root, .Outer_Bottom, 0))
 
-    text := fw.dock_layout_to_json(saved)
-    testing.expect(t, fw.dock_layout_from_json(loaded, transmute([]byte)text))
+    text := kit.dock_layout_to_json(saved)
+    testing.expect(t, kit.dock_layout_from_json(loaded, transmute([]byte)text))
     testing.expect_value(t, loaded.active_workspace, 2)
     for ws_idx in 0 ..< saved.template_count {
-        fw.dock_select_workspace(saved, ws_idx)
-        fw.dock_select_workspace(loaded, ws_idx)
+        kit.dock_select_workspace(saved, ws_idx)
+        kit.dock_select_workspace(loaded, ws_idx)
         testing.expectf(t, dock_trees_equal(&saved.active_tree, &loaded.active_tree), "workspace %d differs after loading", ws_idx)
     }
 
     // Reset goes to the built-in layout, not to the loaded one.
-    fw.dock_select_workspace(loaded, 0)
-    fw.dock_reset_workspace(loaded)
+    kit.dock_select_workspace(loaded, 0)
+    kit.dock_reset_workspace(loaded)
     testing.expect(t, dock_trees_equal(&loaded.active_tree, &loaded.templates[0].tree))
 }
 
 @(test)
 test_dock_bad_layout_files_are_refused :: proc(t: ^testing.T) {
-    dock := new(fw.Dock_State)
+    dock := new(kit.Dock_State)
     defer free(dock)
-    fw.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
-    defer fw.dock_shutdown(dock)
-    good := fw.dock_layout_to_json(dock)
+    kit.dock_init(dock, STUDIO_VIEWS_JSON, STUDIO_WORKSPACES_JSON, STUDIO_WORKSPACE_ORDER[:])
+    defer kit.dock_shutdown(dock)
+    good := kit.dock_layout_to_json(dock)
 
     // Cut short: refused as a whole.
     for cut := 0; cut < len(good) - 4; cut += 97 {
-        testing.expectf(t, !fw.dock_layout_from_json(dock, transmute([]byte)good[:cut]), "accepted a file cut at %d bytes", cut)
+        testing.expectf(t, !kit.dock_layout_from_json(dock, transmute([]byte)good[:cut]), "accepted a file cut at %d bytes", cut)
     }
-    testing.expect(t, !fw.dock_layout_from_json(dock, transmute([]byte)string("[]")))
-    testing.expect(t, !fw.dock_layout_from_json(dock, transmute([]byte)string(`{"version": 99, "workspaces": {}}`)))
+    testing.expect(t, !kit.dock_layout_from_json(dock, transmute([]byte)string("[]")))
+    testing.expect(t, !kit.dock_layout_from_json(dock, transmute([]byte)string(`{"version": 99, "workspaces": {}}`)))
 
     // A damaged workspace, or one full of unknown views, keeps its built-in layout.
     name      := dock.templates[0].name
@@ -162,8 +162,8 @@ test_dock_bad_layout_files_are_refused :: proc(t: ^testing.T) {
     }
     for bad_tree in bad_trees {
         text := strings.concatenate({ `{"version": 1, "active": "`, name, `", "workspaces": {"`, name, `": `, bad_tree, `}}` }, context.temp_allocator)
-        testing.expectf(t, fw.dock_layout_from_json(dock, transmute([]byte)text), "refused the whole file for %s", bad_tree)
-        testing.expect(t, fw.dock_validate(&dock.active_tree))
+        testing.expectf(t, kit.dock_layout_from_json(dock, transmute([]byte)text), "refused the whole file for %s", bad_tree)
+        testing.expect(t, kit.dock_validate(&dock.active_tree))
         testing.expectf(t, dock_trees_equal(&dock.active_tree, &dock.templates[0].tree), "took over the tree %s", bad_tree)
     }
 }

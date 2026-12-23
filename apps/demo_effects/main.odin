@@ -6,6 +6,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Demo: frosted and liquid glass
@@ -234,10 +235,10 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 	if state.dark_glass != state.prev_dark_glass {
 		state.prev_dark_glass = state.dark_glass
-		host.theme = fw.theme_make_dark() if state.dark_glass else fw.theme_make_light()
+		host.theme = kit.theme_make_dark() if state.dark_glass else kit.theme_make_light()
 	}
 
-	kit   := fw.app_kit(host)
+	k     := fw.app_kit(host)
 	scale := max(host.ui.dpi_scale, 0.25)
 
 	Backdrop_Ctx :: struct { host: ^fw.App, state: ^Effects_Demo_State }
@@ -293,39 +294,39 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 			host.ui.desired_cursor = .Hand
 		}
 		if ui.row(&host.ui, { id_override = hdr_id, width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
-			fw.kit_heading(kit, "Frosted Acrylic & Liquid Glass", 13.5)
-			fw.kit_spacer(kit)
-			fw.kit_badge(kit, "DRAG", .Accent)
+			kit.heading(k, "Frosted Acrylic & Liquid Glass", 13.5)
+			kit.spacer(k)
+			kit.badge(k, "DRAG", .Accent)
 		}
 
 		bg_modes := [?]string{ "Photo", "Aurora", "Grid" }
-		_ = fw.kit_segmented(kit, "bg_mode", bg_modes[:], &state.backdrop_mode)
+		_ = kit.segmented(k, "bg_mode", bg_modes[:], &state.backdrop_mode)
 
-		fw.kit_label(kit, "Frost Blur Radius (px)", .Secondary)
-		_ = fw.kit_slider(kit, "s_blur", &state.frost_blur_lp, f32(0.0), f32(22.0), "%.1f px")
+		kit.label(k, "Frost Blur Radius (px)", .Secondary)
+		_ = kit.slider(k, "s_blur", &state.frost_blur_lp, f32(0.0), f32(22.0), "%.1f px")
 
-		fw.kit_label(kit, "Liquid Rim Refraction & Prism", .Secondary)
-		_ = fw.kit_slider(kit, "s_refract", &state.liquid_refract, f32(0.0), f32(2.2), "%.2fx")
+		kit.label(k, "Liquid Rim Refraction & Prism", .Secondary)
+		_ = kit.slider(k, "s_refract", &state.liquid_refract, f32(0.0), f32(2.2), "%.2fx")
 
-		fw.kit_label(kit, "Glass Tint Wash Opacity", .Secondary)
-		_ = fw.kit_slider(kit, "s_tint", &state.glass_tint_a, f32(0.0), f32(0.75), "%.2f")
+		kit.label(k, "Glass Tint Wash Opacity", .Secondary)
+		_ = kit.slider(k, "s_tint", &state.glass_tint_a, f32(0.0), f32(0.75), "%.2f")
 
-		fw.kit_label(kit, "Fresnel Specular Rim", .Secondary)
-		_ = fw.kit_slider(kit, "s_spec", &state.specular_a, f32(0.0), f32(1.0), "%.2f")
+		kit.label(k, "Fresnel Specular Rim", .Secondary)
+		_ = kit.slider(k, "s_spec", &state.specular_a, f32(0.0), f32(1.0), "%.2f")
 
-		fw.kit_label(kit, "Corner Radius", .Secondary)
-		_ = fw.kit_slider(kit, "s_rad", &state.corner_radius, f32(4.0), f32(36.0), "%.0f px")
+		kit.label(k, "Corner Radius", .Secondary)
+		_ = kit.slider(k, "s_rad", &state.corner_radius, f32(4.0), f32(36.0), "%.0f px")
 
-		if fw.kit_row(kit, { id = "toggles", width = ui.size_grow(), gap_lp = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
-			fw.kit_switch(kit, "Dark Glass", &state.dark_glass)
-			fw.kit_switch(kit, "Animate BG", &state.animate_bg)
+		if kit.row(k, { id = "toggles", width = ui.size_grow(), gap_lp = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
+			kit.toggle(k, "Dark Glass", &state.dark_glass)
+			kit.toggle(k, "Animate BG", &state.animate_bg)
 		}
-		if fw.kit_row(kit, { id = "hud_row", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			if fw.kit_button(kit, "DevTools (F11)", { size = .Sm, selected = host.debug_hud.open }).clicked {
+		if kit.row(k, { id = "hud_row", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+			if kit.button(k, "DevTools (F11)", { size = .Sm, selected = host.debug_hud.open }).clicked {
 				host.debug_hud.open = !host.debug_hud.open
 			}
-			fw.kit_spacer(kit)
-			fw.kit_mono(kit, fmt.tprintf("%d scene copies", host.rhi.frame_scene_copies), .Dim, 10.5)
+			kit.spacer(k)
+			kit.mono(k, fmt.tprintf("%d scene copies", host.rhi.frame_scene_copies), .Dim, 10.5)
 		}
 	}
 
@@ -342,10 +343,10 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	if ui.floating_col(&host.ui, lens_rect, { id_override = lens_id, pad_lp = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		lens_tint := base.rgba8(255, 255, 255, 18)
 		attach_glass_backdrop(&host.ui, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, base.rgba8(255, 255, 255, 85), 28.0)
-		fw.kit_spacer(kit)
-		fw.kit_heading(kit, "Liquid Glass Lens", 13.0)
-		fw.kit_mono(kit, "Drag over photo / grid", .Primary, 10.5)
-		fw.kit_spacer(kit)
+		kit.spacer(k)
+		kit.heading(k, "Liquid Glass Lens", 13.0)
+		kit.mono(k, "Drag over photo / grid", .Primary, 10.5)
+		kit.spacer(k)
 	}
 
 	// 3. Bottom bar
@@ -361,15 +362,15 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	if ui.floating_col(&host.ui, pill_rect, { id_override = pill_id, pad_lp = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		pill_tint := base.rgba8(18, 22, 32, 85) if state.dark_glass else base.rgba8(255, 255, 255, 70)
 		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_lp * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, base.rgba8(255, 255, 255, 80), 22.0)
-		if fw.kit_row(kit, { id = "dock_btns", width = ui.size_grow(), height = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			fw.kit_badge(kit, "LIQUID", .Accent)
-			if fw.kit_button(kit, "Photo", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 0 }).clicked {
+		if kit.row(k, { id = "dock_btns", width = ui.size_grow(), height = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+			kit.badge(k, "LIQUID", .Accent)
+			if kit.button(k, "Photo", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 0 }).clicked {
 				state.backdrop_mode = 0
 			}
-			if fw.kit_button(kit, "Aurora", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 1 }).clicked {
+			if kit.button(k, "Aurora", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 1 }).clicked {
 				state.backdrop_mode = 1
 			}
-			if fw.kit_button(kit, "Grid", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 2 }).clicked {
+			if kit.button(k, "Grid", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 2 }).clicked {
 				state.backdrop_mode = 2
 			}
 		}

@@ -8,6 +8,7 @@ import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/font"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Actions: what a key, a menu item or a button starts. One row each, so they cannot disagree.
@@ -50,7 +51,7 @@ Studio_Action :: enum u32 {
 	Close_Tab,
 	Show_Keys,
 }
-#assert(int(Studio_Action.Tabs_Folder) - int(Studio_Action.Tabs_Underline) + 1 == len(fw.Dock_Tab_Style))
+#assert(int(Studio_Action.Tabs_Folder) - int(Studio_Action.Tabs_Underline) + 1 == len(kit.Dock_Tab_Style))
 
 Studio_Menu :: enum u8 {
 	File,
@@ -158,7 +159,7 @@ studio_is_editing_text :: proc(app: ^App_State) -> bool {
 }
 
 // Greyed out or checked, right now.
-studio_action_state :: proc(app: ^App_State, action: Studio_Action) -> fw.Kit_Menu_Item_Flags {
+studio_action_state :: proc(app: ^App_State, action: Studio_Action) -> kit.Menu_Item_Flags {
 	tree    := &app.dock.active_tree
 	enabled := true
 	checked := false
@@ -169,7 +170,7 @@ studio_action_state :: proc(app: ^App_State, action: Studio_Action) -> fw.Kit_Me
 	case .Dark_Theme:     checked = app.theme_kind == .Dark
 	case .Flat_Style:     checked = app.flat_style
 	case .Devtools:       checked = app.host.debug_hud.open
-	case .Maximize_Group: checked = tree.maximized_group != fw.DOCK_NODE_NIL
+	case .Maximize_Group: checked = tree.maximized_group != kit.DOCK_NODE_NIL
 	case .Tabs_Underline ..= .Tabs_Folder:
 		checked = int(action) - int(Studio_Action.Tabs_Underline) == int(app.dock_desc.tab_style)
 	case .Workspace_1 ..= .Workspace_9:
@@ -229,16 +230,16 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 	case .Dark_Theme:      app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
 	case .Flat_Style:      app.flat_style = !app.flat_style
 	case .Full_Screen:     platform.window_toggle_fullscreen(&host.os, host.window)
-	case .Reset_Workspace: fw.dock_reset_workspace(&app.dock)
+	case .Reset_Workspace: kit.dock_reset_workspace(&app.dock)
 	case .Maximize_Group:
 		tree := &app.dock.active_tree
-		fw.dock_toggle_maximize(tree, tree.maximized_group if tree.maximized_group != fw.DOCK_NODE_NIL else tree.focused_group)
+		kit.dock_toggle_maximize(tree, tree.maximized_group if tree.maximized_group != kit.DOCK_NODE_NIL else tree.focused_group)
 	case .Show_Keys:       app.keys_open = !app.keys_open
 	case .Tabs_Underline, .Tabs_Pill, .Tabs_Folder:
-		app.dock_desc.tab_style = fw.Dock_Tab_Style(int(action) - int(Studio_Action.Tabs_Underline))
+		app.dock_desc.tab_style = kit.Dock_Tab_Style(int(action) - int(Studio_Action.Tabs_Underline))
 	case .Workspace_1, .Workspace_2, .Workspace_3, .Workspace_4, .Workspace_5, .Workspace_6, .Workspace_7, .Workspace_8, .Workspace_9:
 		if len(studio_action_label(app, action)) > 0 {
-			fw.dock_select_workspace(&app.dock, int(action) - int(Studio_Action.Workspace_1))
+			kit.dock_select_workspace(&app.dock, int(action) - int(Studio_Action.Workspace_1))
 		}
 	}
 }
@@ -259,14 +260,14 @@ studio_handle_keys :: proc(app: ^App_State) {
 	}
 }
 
-studio_menu_bar :: proc(app: ^App_State, k: fw.UI_Kit) {
+studio_menu_bar :: proc(app: ^App_State, k: kit.Kit) {
 	// As long as the frame, like the boxes made from it. Room for a line above each.
-	items := new([Studio_Menu][dynamic; 2 * len(Studio_Action)]fw.Kit_Menu_Item, context.temp_allocator)
+	items := new([Studio_Menu][dynamic; 2 * len(Studio_Action)]kit.Menu_Item, context.temp_allocator)
 	for &info, action in STUDIO_ACTIONS {
 		label := studio_action_label(app, action)
 		if len(label) == 0 do continue
-		if .Line_Above in info.flags do append(&items[info.menu], fw.Kit_Menu_Item{})
-		append(&items[info.menu], fw.Kit_Menu_Item {
+		if .Line_Above in info.flags do append(&items[info.menu], kit.Menu_Item{})
+		append(&items[info.menu], kit.Menu_Item {
 			id       = u32(action),
 			label    = label,
 			shortcut = studio_key_text(info.keys[0]),
@@ -274,9 +275,9 @@ studio_menu_bar :: proc(app: ^App_State, k: fw.UI_Kit) {
 			flags    = studio_action_state(app, action),
 		})
 	}
-	menus: [Studio_Menu]fw.Kit_Menu
+	menus: [Studio_Menu]kit.Menu
 	for &menu, kind in menus do menu = {title = fmt.tprint(kind), items = items[kind][:]}
-	if picked := fw.kit_menu_bar(k, "menu_bar", slice.enumerated_array(&menus)); picked != 0 {
+	if picked := kit.menu_bar(k, "menu_bar", slice.enumerated_array(&menus)); picked != 0 {
 		app.picked_action = Studio_Action(picked)
 	}
 }
@@ -291,7 +292,7 @@ KEYS_PANEL_W_LP      :: f32(340)
 KEYS_PANEL_ROW_H_LP  :: f32(22)
 KEYS_PANEL_HEAD_H_LP :: f32(38)
 
-studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
+studio_keys_panel :: proc(app: ^App_State, k: kit.Kit) {
 	if !app.keys_open do return
 	ctx, t := k.ui, k.theme
 	margin := t.gap_lp * 2
@@ -302,24 +303,24 @@ studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	rect    := studio_centered_rect(ctx, {KEYS_PANEL_W_LP, min(KEYS_PANEL_HEAD_H_LP + f32(row_count) * KEYS_PANEL_ROW_H_LP + margin, room_lp)})
 
 	closes := false
-	if ui.overlay(ctx, rect, {id = "keys_panel", style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
-		if fw.kit_row(k, {id = "head", width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_HEAD_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
-			fw.kit_heading(k, "Keyboard shortcuts", t.text_lp[.Control])
-			fw.kit_spacer(k)
-			closes = fw.kit_icon_button(k, "close", .Close, {variant = .Ghost, size = .Sm}).clicked
+	if ui.overlay(ctx, rect, {id = "keys_panel", style = kit.style_popover(t), flags = {.Clip_Children}}, modal = true) {
+		if kit.row(k, {id = "head", width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_HEAD_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
+			kit.heading(k, "Keyboard shortcuts", t.text_lp[.Control])
+			kit.spacer(k)
+			closes = kit.icon_button(k, "close", .Close, {variant = .Ghost, size = .Sm}).clicked
 		}
-		if fw.kit_scroll_col(k, {id = "keys", width = ui.size_grow(), height = ui.size_grow()}) {
+		if kit.scroll_col(k, {id = "keys", width = ui.size_grow(), height = ui.size_grow()}) {
 			for &info, action in STUDIO_ACTIONS {
 				if info.keys[0].key == .None do continue
-				if fw.kit_row(k, {id = fmt.tprint(action), width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_ROW_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
-					fw.kit_label(k, studio_action_label(app, action), .Secondary)
-					fw.kit_spacer(k)
-					fw.kit_mono(k, studio_key_text(info.keys[0]), .Primary, t.text_lp[.Small])
+				if kit.row(k, {id = fmt.tprint(action), width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_ROW_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
+					kit.label(k, studio_action_label(app, action), .Secondary)
+					kit.spacer(k)
+					kit.mono(k, studio_key_text(info.keys[0]), .Primary, t.text_lp[.Small])
 				}
 			}
 		}
 	}
-	if fw.ui_popup_closes(ctx, rect) || closes {
+	if kit.popup_closes(ctx, rect) || closes {
 		app.keys_open = false
 		ui.request_redraw(ctx)
 	}

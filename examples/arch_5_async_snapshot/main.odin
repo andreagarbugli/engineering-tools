@@ -8,6 +8,7 @@ import "core:time"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Architecture Demo 5: Lock-Free Generation-Stamped Snapshot Worker + SPSC_Ring + app_wake
@@ -110,39 +111,39 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		state.active          = res // Results come in the order of the jobs
 	}
 
-	kit   := fw.app_kit(host)
+	k     := fw.app_kit(host)
 	busy  := state.active.source_gen != state.doc_gen
 
-	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
-		if fw.kit_row(kit, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			fw.kit_heading(kit, "5. Lock-Free Snapshot Worker + SPSC_Ring + app_wake", 15.0)
-			fw.kit_spacer(kit)
-			fw.kit_badge(kit, "SOLVING..." if busy else "SYNCED", .Warn if busy else .Success)
-			fw.kit_badge(kit, fmt.tprintf("doc=%d shown=%d", state.doc_gen, state.active.source_gen), .Neutral)
+	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
+		if kit.row(k, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+			kit.heading(k, "5. Lock-Free Snapshot Worker + SPSC_Ring + app_wake", 15.0)
+			kit.spacer(k)
+			kit.badge(k, "SOLVING..." if busy else "SYNCED", .Warn if busy else .Success)
+			kit.badge(k, fmt.tprintf("doc=%d shown=%d", state.doc_gen, state.active.source_gen), .Neutral)
 		}
-		fw.kit_paragraph(kit, "Drag sliders aggressively — even with a heavy 6M-iteration worker pass, the UI stays 100% responsive with zero mutexes. Worker coalesces bursts, tags results with `source_gen` (an older one shows as outdated until the next arrives), and wakes the idle UI via PostMessageW.", .Secondary)
+		kit.paragraph(k, "Drag sliders aggressively — even with a heavy 6M-iteration worker pass, the UI stays 100% responsive with zero mutexes. Worker coalesces bursts, tags results with `source_gen` (an older one shows as outdated until the next arrives), and wakes the idle UI via PostMessageW.", .Secondary)
 
-		if fw.kit_row(kit, { id = "cols", width = ui.size_grow(), gap_lp = 12 }) {
-			if fw.kit_card(kit, { id = "inputs", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
-				fw.kit_heading(kit, "Document Inputs (Push Snapshot on Edit)", 13.0)
-				if fw.kit_slider(kit, "iters", &state.iterations, u32(500_000), u32(8_000_000), "%d iters") {
+		if kit.row(k, { id = "cols", width = ui.size_grow(), gap_lp = 12 }) {
+			if kit.card(k, { id = "inputs", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
+				kit.heading(k, "Document Inputs (Push Snapshot on Edit)", 13.0)
+				if kit.slider(k, "iters", &state.iterations, u32(500_000), u32(8_000_000), "%d iters") {
 					state.doc_gen += 1
 				}
-				if fw.kit_slider(kit, "seed", &state.seed, u32(1), u32(100), "Seed #%d") {
+				if kit.slider(k, "seed", &state.seed, u32(1), u32(100), "Seed #%d") {
 					state.doc_gen += 1
 				}
-				if fw.kit_slider(kit, "load", &state.target_load, f32(0.2), f32(1.4), "Load %.2fx") {
+				if kit.slider(k, "load", &state.target_load, f32(0.2), f32(1.4), "Load %.2fx") {
 					state.doc_gen += 1
 				}
-				fw.kit_mono_f(kit, "Worker last solve: %.1f ms  |  Completed: %d", state.active.elapsed_ms, state.jobs_completed, tone = .Dim, size_lp = 11.5)
+				kit.mono_f(k, "Worker last solve: %.1f ms  |  Completed: %d", state.active.elapsed_ms, state.jobs_completed, tone = .Dim, size_lp = 11.5)
 			}
 
-			if fw.kit_card(kit, { id = "out", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
-				fw.kit_heading(kit, "Active Swapped Result (Zero Locks)", 13.0)
-				fw.kit_mono_f(kit, "Avg %.0f%%  |  Peak %.0f%%  |  From gen #%d%s", state.active.avg_bucket * 100, state.active.peak_bucket * 100, state.active.source_gen, " (outdated)" if busy else "", tone = .Dim if busy else .Accent, size_lp = 11.5)
+			if kit.card(k, { id = "out", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
+				kit.heading(k, "Active Swapped Result (Zero Locks)", 13.0)
+				kit.mono_f(k, "Avg %.0f%%  |  Peak %.0f%%  |  From gen #%d%s", state.active.avg_bucket * 100, state.active.peak_bucket * 100, state.active.source_gen, " (outdated)" if busy else "", tone = .Dim if busy else .Accent, size_lp = 11.5)
 				for val, idx in state.active.bucket_loads {
-					if fw.kit_row(kit, { id = fmt.tprintf("bk_%d", idx), width = ui.size_grow() }) {
-						fw.kit_progress_bar(kit, val, fmt.tprintf("Lane %d: %.0f%%", idx, val * 100))
+					if kit.row(k, { id = fmt.tprintf("bk_%d", idx), width = ui.size_grow() }) {
+						kit.progress_bar(k, val, fmt.tprintf("Lane %d: %.0f%%", idx, val * 100))
 					}
 				}
 			}

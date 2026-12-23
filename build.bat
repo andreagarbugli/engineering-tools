@@ -78,8 +78,8 @@ if "%test%"=="1" (
     odin test framework\font -out:build\test_font.exe -vet || exit /b 1
     echo [test] framework\ui
     odin test framework\ui -out:build\test_ui.exe -vet || exit /b 1
-    echo [test] framework
-    odin test framework -out:build\test_framework.exe -vet || exit /b 1
+    echo [test] framework\kit
+    odin test framework\kit -out:build\test_kit.exe -vet || exit /b 1
     echo [test] apps\studio
     odin test apps\studio -out:build\test_studio.exe -vet || exit /b 1
 )

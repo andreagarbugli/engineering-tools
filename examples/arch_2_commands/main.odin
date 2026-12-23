@@ -5,6 +5,7 @@ import "core:time"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 // =================================================================================================
 // Architecture Demo 2: Unidirectional Data Flow + POD Command Queue + Branching Undo_Tree
@@ -117,55 +118,55 @@ log_push :: proc(state: ^App_State, text: string) {
 }
 
 // Read-only UI projection: widgets NEVER mutate `doc`; they only enqueue POD commands!
-draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^base.Undo_Tree(Link_Cmd), state: ^App_State) -> (want_undo, want_redo: bool) {
-	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
-		if fw.kit_row(kit, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			fw.kit_heading(kit, "2. Unidirectional Data Flow + POD Command Queue + Undo Tree", 15.0)
-			fw.kit_spacer(kit)
-			fw.kit_badge(kit, fmt.tprintf("gen=%d", doc.generation), .Accent)
-			fw.kit_badge(kit, fmt.tprintf("commits=%d head=%d", undo.count - 1, undo.head), .Neutral)
+draw_ui :: proc(k: kit.Kit, doc: ^Link_Doc, undo: ^base.Undo_Tree(Link_Cmd), state: ^App_State) -> (want_undo, want_redo: bool) {
+	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
+		if kit.row(k, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
+			kit.heading(k, "2. Unidirectional Data Flow + POD Command Queue + Undo Tree", 15.0)
+			kit.spacer(k)
+			kit.badge(k, fmt.tprintf("gen=%d", doc.generation), .Accent)
+			kit.badge(k, fmt.tprintf("commits=%d head=%d", undo.count - 1, undo.head), .Neutral)
 		}
-		fw.kit_paragraph(kit, "UI treats Document as read-only and only pushes POD commands. Try editing, hitting Undo (Ctrl+Z), then editing again: the old branch stays in the Undo_Tree. A slider drag is one step. Only when all 256 steps are used, the oldest ones and the other branches go.", .Secondary)
+		kit.paragraph(k, "UI treats Document as read-only and only pushes POD commands. Try editing, hitting Undo (Ctrl+Z), then editing again: the old branch stays in the Undo_Tree. A slider drag is one step. Only when all 256 steps are used, the oldest ones and the other branches go.", .Secondary)
 
-		if fw.kit_row(kit, { id = "toolbar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
-			want_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = !base.undo_tree_can_undo(undo), size = .Sm }).clicked
-			want_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = !base.undo_tree_can_redo(undo), size = .Sm }).clicked
-			if fw.kit_button(kit, "Preset: Fast 1G", { variant = .Primary, size = .Sm }).clicked {
+		if kit.row(k, { id = "toolbar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+			want_undo = kit.button(k, "Undo (Ctrl+Z)", { disabled = !base.undo_tree_can_undo(undo), size = .Sm }).clicked
+			want_redo = kit.button(k, "Redo (Ctrl+Y)", { disabled = !base.undo_tree_can_redo(undo), size = .Sm }).clicked
+			if kit.button(k, "Preset: Fast 1G", { variant = .Primary, size = .Sm }).clicked {
 				cmd_push(&state.queue, Cmd_Apply_Preset{ before = doc^, after = { mtu_bytes = 1500, bandwidth_mb = 1000, jitter_us = 25, redundancy_on = true }, label = "Fast 1G" })
 			}
-			if fw.kit_button(kit, "Preset: Low-Power", { size = .Sm }).clicked {
+			if kit.button(k, "Preset: Low-Power", { size = .Sm }).clicked {
 				cmd_push(&state.queue, Cmd_Apply_Preset{ before = doc^, after = { mtu_bytes = 512, bandwidth_mb = 100, jitter_us = 400, redundancy_on = false }, label = "Low-Power" })
 			}
 		}
 
-		if fw.kit_row(kit, { id = "body", width = ui.size_grow(), gap_lp = 12 }) {
-			if fw.kit_card(kit, { id = "editor", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
-				fw.kit_heading(kit, "Read-Only Projection -> Command Queue", 13.0)
+		if kit.row(k, { id = "body", width = ui.size_grow(), gap_lp = 12 }) {
+			if kit.card(k, { id = "editor", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
+				kit.heading(k, "Read-Only Projection -> Command Queue", 13.0)
 				mtu := doc.mtu_bytes
-				if fw.kit_slider(kit, "mtu", &mtu, u32(256), u32(9000), "MTU %d B") {
+				if kit.slider(k, "mtu", &mtu, u32(256), u32(9000), "MTU %d B") {
 					cmd_push(&state.queue, Cmd_Set_Mtu{ before = doc.mtu_bytes, after = mtu })
 				}
 				bw := doc.bandwidth_mb
-				if fw.kit_slider(kit, "bw", &bw, u32(10), u32(10000), "BW %d Mbps") {
+				if kit.slider(k, "bw", &bw, u32(10), u32(10000), "BW %d Mbps") {
 					cmd_push(&state.queue, Cmd_Set_Bandwidth{ before = doc.bandwidth_mb, after = bw })
 				}
 				jit := doc.jitter_us
-				if fw.kit_slider(kit, "jit", &jit, u32(5), u32(1000), "Jitter %d us") {
+				if kit.slider(k, "jit", &jit, u32(5), u32(1000), "Jitter %d us") {
 					cmd_push(&state.queue, Cmd_Set_Jitter{ before = doc.jitter_us, after = jit })
 				}
 				red := doc.redundancy_on
-				if fw.kit_switch(kit, "802.1CB Frame Replication (Redundancy)", &red).clicked {
+				if kit.toggle(k, "802.1CB Frame Replication (Redundancy)", &red).clicked {
 					cmd_push(&state.queue, Cmd_Set_Redundancy{ before = doc.redundancy_on, after = red })
 				}
 			}
 
-			if fw.kit_card(kit, { id = "log", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
-				fw.kit_heading(kit, "Recent Reducer Events (Deterministic)", 13.0)
+			if kit.card(k, { id = "log", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
+				kit.heading(k, "Recent Reducer Events (Deterministic)", 13.0)
 				if state.log_count == 0 {
-					fw.kit_mono(kit, "(no commands yet — drag a slider or click a preset)", .Dim, 11.5)
+					kit.mono(k, "(no commands yet — drag a slider or click a preset)", .Dim, 11.5)
 				}
 				for idx in 0 ..< state.log_count {
-					fw.kit_mono(kit, base.text_buf_str(&state.log_ring[idx]), .Secondary, 11.5)
+					kit.mono(k, base.text_buf_str(&state.log_ring[idx]), .Secondary, 11.5)
 				}
 			}
 		}

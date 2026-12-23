@@ -875,7 +875,7 @@ submit_offscreen :: proc(rhi: ^State, prims: []base.Primitive_Instance, width_px
     render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
 }
 
-// Renders into a texture made with `render_target`, to show with kit_image.
+// Renders into a texture made with `render_target`, to show with kit.image().
 submit_to_texture :: proc(
     rhi:        ^State,
     handle:     Texture_Handle,

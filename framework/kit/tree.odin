@@ -1,9 +1,9 @@
-package framework
+package kit
 
 import "core:math"
-import "base"
-import "font"
-import "ui"
+import "../base"
+import "../font"
+import "../ui"
 
 // =================================================================================================
 // Tree View (virtualized)
@@ -14,33 +14,33 @@ TREE_GAP_LP        :: f32(4)
 TREE_CHEVRON_W_LP  :: f32(16)
 TREE_BADGE_ROOM_LP :: f32(180) // In a narrower tree the labels get the room of the badges
 
-Kit_Tree_Row_Flag :: enum u8 {
+Tree_Row_Flag :: enum u8 {
 	HasChildren,
 	Expanded,
 }
-Kit_Tree_Row_Flags :: bit_set[Kit_Tree_Row_Flag;u8]
+Tree_Row_Flags :: bit_set[Tree_Row_Flag;u8]
 
-Kit_Tree_Row :: struct {
+Tree_Row :: struct {
 	id:    u64,
 	label: string,
 	badge: string,
 	depth: u16,
-	flags: Kit_Tree_Row_Flags,
+	flags: Tree_Row_Flags,
 }
 
-Kit_Tree_Flag :: enum u8 {
+Tree_Flag :: enum u8 {
 	Hide_Guides,
 	Full_Row_Toggle, // Not only the chevron
 }
-Kit_Tree_Flags :: bit_set[Kit_Tree_Flag; u8]
+Tree_Flags :: bit_set[Tree_Flag; u8]
 
-Kit_Tree_Desc :: struct {
-	flags:          Kit_Tree_Flags,
+Tree_Desc :: struct {
+	flags:          Tree_Flags,
 	row_height_lp:  f32,    // 0 -> 22
 	indent_step_lp: f32,    // 0 -> 14
 }
 
-Kit_Tree_Result :: struct {
+Tree_Result :: struct {
 	clicked_id: u64,
 	toggled_id: u64,
 	hovered_id: u64,
@@ -74,7 +74,7 @@ tree_guides_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
 
 // The visible rows below the selected row's parent, and that parent's level (-1 = none).
 @(private = "file", require_results)
-tree_selected_group :: proc(rows: []Kit_Tree_Row, range: Kit_List_Range, selected_id: u64) -> (first, last: int, level: i32) {
+tree_selected_group :: proc(rows: []Tree_Row, range: List_Range, selected_id: u64) -> (first, last: int, level: i32) {
 	if selected_id == 0 do return 0, 0, -1
 	for idx in range.first_row ..< range.last_row {
 		if rows[idx].id != selected_id do continue
@@ -88,25 +88,25 @@ tree_selected_group :: proc(rows: []Kit_Tree_Row, range: Kit_List_Range, selecte
 	return 0, 0, -1
 }
 
-kit_tree :: proc(
-	kit: UI_Kit,
+tree :: proc(
+	k: Kit,
 	id_str: string,
-	rows: []Kit_Tree_Row,
+	rows: []Tree_Row,
 	selected_id: u64 = 0,
-	desc: Kit_Tree_Desc = {},
+	desc: Tree_Desc = {},
 	loc := #caller_location,
 ) -> (
-	result: Kit_Tree_Result,
+	result: Tree_Result,
 ) {
-	theme          := kit.theme
-	ctx            := kit.ui
+	theme          := k.theme
+	ctx            := k.ui
 	scale          := ctx.dpi_scale
 	row_height_lp  := desc.row_height_lp if desc.row_height_lp > 0 else 22.0
 	indent_step_lp := desc.indent_step_lp if desc.indent_step_lp > 0 else 14.0
 
-	if kit_scroll_col(kit, {id = id_str, width = ui.size_grow(), height = ui.size_grow()}, loc) {
+	if scroll_col(k, {id = id_str, width = ui.size_grow(), height = ui.size_grow()}, loc) {
 		scroll_id := ctx.boxes[ctx.parent_stack[ctx.parent_depth - 1]].id
-		visible_range := kit_list_range(ctx, scroll_id, len(rows), row_height_lp)
+		visible_range := list_range(ctx, scroll_id, len(rows), row_height_lp)
 		has_focus     := len(rows) > 0 && ui.focusable(ctx, scroll_id)
 
 		_, _, tree_px, _ := ui.scroll_info(ctx, scroll_id)
@@ -238,7 +238,7 @@ kit_tree :: proc(
 				)
 
 				if len(row.badge) > 0 && has_badge_room {
-					kit_mono(kit, row.badge, .Dim, theme.text_lp[.Caption])
+					mono(k, row.badge, .Dim, theme.text_lp[.Caption])
 				}
 				// Room for the scrollbar, or it covers the badges.
 				if ctx.scrollbar_mode != .Gutter {

@@ -5,6 +5,7 @@ import "core:math"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
+import "../../framework/kit"
 
 GRID_STEP       :: f64(24)
 GRID_MAJOR      :: 4
@@ -46,8 +47,8 @@ main :: proc() {
 		defer fw.app_shutdown(&app)
 
 		fw.app_run(&app, &state, proc(app: ^fw.App, state: ^State) {
-			kit := fw.app_kit(app)
-			ctx := kit.ui
+			k := fw.app_kit(app)
+			ctx := k.ui
 
 
 			id := ui.id_from_string(ctx, "canvas")
@@ -62,19 +63,19 @@ main :: proc() {
 					height = ui.size_grow(),
 					pad_lp = {12, 10},
 					gap_lp = 4,
-					style = {fill_color = kit.theme.well},
+					style = {fill_color = k.theme.well},
 				},
 			) {
 				m := ui.canvas_map(state.canvas_view, sig.prev_rect, ctx.dpi_scale)
 				mouse := ui.canvas_to_world(m, ctx.input.mouse_pos_px)
-				fw.kit_mono_f(kit, "mouse:  (%.1f, %.1f)", mouse.x, mouse.y)
-				fw.kit_mono_f(
-					kit,
+				kit.mono_f(k, "mouse:  (%.1f, %.1f)", mouse.x, mouse.y)
+				kit.mono_f(
+					k,
 					"origin: (%.1f, %.1f)",
 					state.canvas_view.origin.x,
 					state.canvas_view.origin.y,
 				)
-				fw.kit_mono_f(kit, "zoom:   %.1f %%", state.canvas_view.lp_per_unit.x * 100)
+				kit.mono_f(k, "zoom:   %.1f %%", state.canvas_view.lp_per_unit.x * 100)
 			}
 		})
 	}
