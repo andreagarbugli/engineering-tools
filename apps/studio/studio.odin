@@ -5,6 +5,7 @@ import "core:strings"
 import "core:slice"
 
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Studio: assets, demo data, views
@@ -89,10 +90,10 @@ studio_draw_dock_view :: proc(
 			k,
 			{id = "props_bar", width = fw.size_grow(), gap_lp = 4, cross_align = .Center},
 		) {
-			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !fw.undo_tree_can_undo(&app.model.history)}).clicked {
+			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !base.undo_tree_can_undo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Undo{})
 			}
-			if fw.kit_button(k, "Redo###cmd_redo", {size = .Sm, disabled = !fw.undo_tree_can_redo(&app.model.history)}).clicked {
+			if fw.kit_button(k, "Redo###cmd_redo", {size = .Sm, disabled = !base.undo_tree_can_redo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Redo{})
 			}
 			fw.kit_spacer(k)
@@ -169,7 +170,7 @@ studio_draw_dock_view :: proc(
 				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = fw.size_grow(), gap_lp = 4, cross_align = .Center}) {
 					if d.severity == .Error do fw.kit_badge(k, "ERR", .Danger)
 					else                    do fw.kit_badge(k, "WARN", .Warn)
-					if fw.kit_button_f(k, "%s###open", fw.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = fw.size_grow(), align_left = true}).clicked {
+					if fw.kit_button_f(k, "%s###open", base.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = fw.size_grow(), align_left = true}).clicked {
 						cmd_push(&app.cmds, Cmd_Select_Stream{id = d.stream})
 						changed = true
 					}
@@ -193,7 +194,7 @@ studio_draw_dock_view :: proc(
 				is_selected := stream_id == app.model.selected_stream
 
 				if fw.kit_table_row(k, &app.streams_table, row_idx, is_selected) {
-					fw.kit_table_cell(k, &app.streams_table, 0, fw.text_buf_str(&stream.name))
+					fw.kit_table_cell(k, &app.streams_table, 0, base.text_buf_str(&stream.name))
 					fw.kit_table_cell_f(
 						k,
 						&app.streams_table,
@@ -357,12 +358,12 @@ studio_draw_editor_status :: proc(k: fw.UI_Kit, editor: ^fw.Kit_Code_Editor_Stat
 			style = style,
 		},
 	) {
-		caret_line := fw.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
-		line_start, _ := fw.text_buffer_line_range(&editor.buf, caret_line)
+		caret_line := base.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
+		line_start, _ := base.text_buffer_line_range(&editor.buf, caret_line)
 		text_lp := k.theme.text_lp[.Caption]
 		fw.kit_mono_f(k, "Line %d, Column %d", caret_line + 1, editor.cursor_byte - line_start + 1, size_lp = text_lp)
 		fw.kit_spacer(k)
-		fw.kit_mono_f(k, "%d lines", fw.text_buffer_line_count(&editor.buf), size_lp = text_lp)
+		fw.kit_mono_f(k, "%d lines", base.text_buffer_line_count(&editor.buf), size_lp = text_lp)
 	}
 }
 
@@ -410,7 +411,7 @@ studio_build_scene :: proc(app: ^App_State) {
 		studio_menu_bar(app, k)
 
 		ws_well_style := fw.style_well(t)
-		ws_well_style.radii_lp = fw.radii_all(t.radius_popup_lp)
+		ws_well_style.radii_lp = base.radii_all(t.radius_popup_lp)
 		if fw.kit_row(
 			k,
 			{
@@ -447,7 +448,7 @@ studio_build_scene :: proc(app: ^App_State) {
 	gap_phys_px := t.gap_lp * scale
 	dock_top_px := TOPBAR_H_LP * scale
 	dock_bot_px := STATUSBAR_H_LP * scale
-	dock_bounds := fw.UI_Rect {
+	dock_bounds := base.Rect {
 		x_px      = gap_phys_px,
 		y_px      = dock_top_px,
 		width_px  = max(ui.viewport_size_px.x - gap_phys_px * 2, 0),
@@ -724,8 +725,8 @@ studio_sync_sorted_streams :: proc(app: ^App_State, force_resort: bool) {
 				switch ctx.column {
 				case 0:
 					cmp = strings.compare(
-						fw.text_buf_str(&left.name),
-						fw.text_buf_str(&right.name),
+						base.text_buf_str(&left.name),
+						base.text_buf_str(&right.name),
 					)
 				case 1:
 					cmp = int(left.period_us) - int(right.period_us)
@@ -765,11 +766,11 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 	}
 
 	row_count := 0
-	app.tree_root_badge = fw.text_buf_make(16, fmt.tprintf("%d", app.model.active_count))
+	app.tree_root_badge = base.text_buf_make(16, fmt.tprintf("%d", app.model.active_count))
 	app.tree_rows[row_count] = fw.Kit_Tree_Row {
 		id    = TREE_ID_ROOT,
 		label = "TSN Project",
-		badge = fw.text_buf_str(&app.tree_root_badge),
+		badge = base.text_buf_str(&app.tree_root_badge),
 		depth = 0,
 		flags = {.HasChildren},
 	}
@@ -780,11 +781,11 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 		for shaper_kind in TSN_Shaper_Kind {
 			expand_slot := 1 + int(shaper_kind)
 			is_expanded := app.tree_expanded[expand_slot]
-			app.tree_shaper_badges[shaper_kind] = fw.text_buf_make(16, fmt.tprintf("%d", shaper_counts[shaper_kind]))
+			app.tree_shaper_badges[shaper_kind] = base.text_buf_make(16, fmt.tprintf("%d", shaper_counts[shaper_kind]))
 			app.tree_rows[row_count] = fw.Kit_Tree_Row {
 				id    = TREE_ID_SHAPER_BASE + u64(shaper_kind),
 				label = STUDIO_SHAPER_NAMES[shaper_kind],
-				badge = fw.text_buf_str(&app.tree_shaper_badges[shaper_kind]),
+				badge = base.text_buf_str(&app.tree_shaper_badges[shaper_kind]),
 				depth = 1,
 			}
 			if shaper_counts[shaper_kind] > 0 do app.tree_rows[row_count].flags += {.HasChildren}
@@ -799,7 +800,7 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 					if stream.shaper != shaper_kind do continue
 					app.tree_rows[row_count] = fw.Kit_Tree_Row {
 						id    = studio_tree_id_from_stream(stream_id),
-						label = fw.text_buf_str(&stream.name),
+						label = base.text_buf_str(&stream.name),
 						depth = 2,
 					}
 					row_count += 1

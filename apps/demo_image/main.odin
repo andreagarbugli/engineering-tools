@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Demo: image viewer
@@ -55,7 +56,7 @@ Viewport_Draw_Ctx :: struct {
 	checker_slot:  u16,
 	use_nearest:   bool,
 	show_checker:  bool,
-	border_color:  fw.Color_Rgba8_Packed,
+	border_color:  base.Color,
 }
 
 viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr) {
@@ -68,7 +69,7 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 	m      := fw.canvas_map(ctx.view, box.rect, ui.dpi_scale)
 	min_px := fw.canvas_to_px(m, {})
 	max_px := fw.canvas_to_px(m, ctx.size_texels)
-	img_rect := fw.UI_Rect{ // Whole pixels, so 1:1 is exact
+	img_rect := base.Rect{ // Whole pixels, so 1:1 is exact
 		x_px      = math.round(min_px.x),
 		y_px      = math.round(min_px.y),
 		width_px  = math.round(max_px.x - min_px.x),
@@ -90,12 +91,12 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 			tile_budget := 0
 			for ty := y_start; ty < img_clip.w && tile_budget < 256; ty += tile {
 				for tx := x_start; tx < img_clip.z && tile_budget < 256; tx += tile {
-					fw.ui_push_primitive(ui, fw.Primitive_Instance{
+					fw.ui_push_primitive(ui, base.Primitive_Instance{
 						pos_px     = { tx, ty },
 						size_px    = { tile, tile },
 						clip_px    = img_clip,
 						uv_rect    = { 0, 0, 1, 1 },
-						fill_color = fw.rgba8(255, 255, 255, 255),
+						fill_color = base.rgba8(255, 255, 255, 255),
 						kind       = .Image,
 						flags      = { .Nearest },
 						tex_slot   = ctx.checker_slot,
@@ -106,13 +107,13 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 		}
 	}
 
-	fw.ui_push_primitive(ui, fw.Primitive_Instance{
+	fw.ui_push_primitive(ui, base.Primitive_Instance{
 		pos_px       = { img_rect.x_px, img_rect.y_px },
 		size_px      = { img_rect.width_px, img_rect.height_px },
-		borders_px   = fw.borders_all(1.0),
+		borders_px   = base.borders_all(1.0),
 		clip_px      = clip,
 		uv_rect      = { 0, 0, 1, 1 },
-		fill_color   = fw.rgba8(255, 255, 255, 255),
+		fill_color   = base.rgba8(255, 255, 255, 255),
 		border_color = ctx.border_color,
 		kind         = .Image,
 		flags        = { .Nearest } if ctx.use_nearest else {},
@@ -129,7 +130,7 @@ viewer_load_textures :: proc(rhi: ^fw.RHI_State, state: ^Image_Viewer_State) {
 }
 
 // `px_per_texel` counts screen pixels. The middle of the view stays in place.
-viewer_zoom_to :: proc(view: ^fw.Canvas_View, rect: fw.UI_Rect, dpi_scale: f32, px_per_texel: f64) {
+viewer_zoom_to :: proc(view: ^fw.Canvas_View, rect: base.Rect, dpi_scale: f32, px_per_texel: f64) {
 	if rect.width_px <= 0 || rect.height_px <= 0 do return
 	middle_px := [2]f32{ rect.x_px + rect.width_px * 0.5, rect.y_px + rect.height_px * 0.5 }
 	middle    := fw.canvas_to_world(fw.canvas_map(view^, rect, dpi_scale), middle_px)

@@ -3,6 +3,7 @@ package framework
 import "core:mem"
 import "core:unicode"
 import "core:unicode/utf8"
+import "base"
 
 // =================================================================================================
 // Editing Keys & Single-Line Text Editing (parts also used by code_editor.odin)
@@ -47,12 +48,12 @@ UI_Edit_Action :: enum u8 {
 
 UI_Edit_Action_Mapper_Proc :: #type proc(
 	user_data:       rawptr,
-	events:          ^OS_Event_Queue,
+	events:          ^base.Event_Queue,
 	allow_multiline: bool,
 ) -> (action: UI_Edit_Action, extend_selection: bool)
 
 UI_Text_Edit_State :: struct {
-	id:          UI_Id, // 0 = nothing is edited
+	id:          base.Id, // 0 = nothing is edited
 	buf:         [UI_TEXT_EDIT_CAPACITY]u8,
 	len:         int,
 	max_len:     int, // Typing stops here
@@ -82,7 +83,7 @@ UI_Edit_Input :: struct {
 }
 
 @(require_results)
-ui_primary_modifier :: proc() -> Key_Modifier {
+ui_primary_modifier :: proc() -> base.Key_Modifier {
 	when ODIN_OS == .Darwin {
 		return .Super
 	} else {
@@ -93,15 +94,15 @@ ui_primary_modifier :: proc() -> Key_Modifier {
 @(require_results)
 ui_default_edit_action_mapper :: proc(
 	_:               rawptr,
-	events:          ^OS_Event_Queue,
+	events:          ^base.Event_Queue,
 	allow_multiline: bool,
 ) -> (action: UI_Edit_Action, extend_selection: bool) {
 	if events == nil do return .None, false
 
-	primary       := Key_Modifier_Set{ui_primary_modifier()}
-	shift         := Key_Modifier_Set{.Shift}
+	primary       := base.Key_Modifier_Set{ui_primary_modifier()}
+	shift         := base.Key_Modifier_Set{.Shift}
 	primary_shift := primary | shift
-	mask          := u32(OS_EVENT_CAPACITY - 1)
+	mask          := u32(base.EVENT_CAPACITY - 1)
 
 	// One pass over the queue keeps the order of the keys.
 	for event_idx := events.head; event_idx != events.tail; event_idx += 1 {
@@ -250,7 +251,7 @@ ui_consume_edit_input :: proc(
 		events.tail = saved_tail
 	}
 
-	mask     := u32(OS_EVENT_CAPACITY - 1)
+	mask     := u32(base.EVENT_CAPACITY - 1)
 	char_idx := last
 	for event_idx := first; event_idx != last; event_idx += 1 {
 		event := &events.items[event_idx & mask]
@@ -400,7 +401,7 @@ ui_text_edit_string :: proc(edit: ^UI_Text_Edit_State) -> string {
 // `initial_text` is loaded when the field gets the focus. Read `res.text` when it changed, committed or cancelled.
 ui_text_edit_step :: proc(
 	ui:           ^UI_State,
-	id:           UI_Id,
+	id:           base.Id,
 	sig:          UI_Signal,
 	initial_text: string,
 	pad_x_lp:     f32,
@@ -425,14 +426,14 @@ ui_text_edit_step :: proc(
 
 	if !owned {
 		if !sig.focused do return res
-		if edit.id != UI_ID_NIL {
+		if edit.id != base.ID_NIL {
 			// The previous owner still has to commit its text this frame: start on the next one.
 			ui.needs_redraw = true
 			return res
 		}
 
 		init_len := min(len(initial_text), max_len)
-		by_mouse  = !ui.focus_by_keyboard && ui_rect_contains(sig.prev_rect, ui.active_drag_start_px)
+		by_mouse  = !ui.focus_by_keyboard && base.rect_contains(sig.prev_rect, ui.active_drag_start_px)
 		edit^ = UI_Text_Edit_State{
 			id        = id,
 			len       = init_len,
@@ -479,7 +480,7 @@ ui_text_edit_step :: proc(
 	// In the order they were pressed.
 	accepts_keys := (sig.focused && ui.menu.id != id) || (owned && tabbed)
 	from_menu    := menu_action
-	for _ in 0 ..< OS_EVENT_CAPACITY {
+	for _ in 0 ..< base.EVENT_CAPACITY {
 		input := UI_Edit_Input{ action = from_menu }
 		if from_menu == .None {
 			if !accepts_keys do break
@@ -623,7 +624,7 @@ ui_text_edit_step :: proc(
 		} else {
 			res.editing = false
 			res.text    = ui_text_edit_string(edit)
-			edit.id     = UI_ID_NIL
+			edit.id     = base.ID_NIL
 		}
 		return res
 	}
@@ -648,10 +649,10 @@ ui_text_edit_step :: proc(
 
 // Tab goes on from here, not from the top (see `focus_anchor_id`).
 @(private = "file")
-ui_text_edit_release :: proc(ui: ^UI_State, id: UI_Id, res: ^UI_Text_Edit_Result) {
+ui_text_edit_release :: proc(ui: ^UI_State, id: base.Id, res: ^UI_Text_Edit_Result) {
 	res.editing        = false
 	res.text           = ui_text_edit_string(&ui.text_edit)
-	ui.text_edit.id    = UI_ID_NIL
-	ui.focus_id        = UI_ID_NIL
+	ui.text_edit.id    = base.ID_NIL
+	ui.focus_id        = base.ID_NIL
 	ui.focus_anchor_id = id
 }

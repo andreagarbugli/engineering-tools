@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:math"
 import "core:reflect"
 import "core:strings"
+import "base"
+import "platform"
 
 // =================================================================================================
 // DevTools: docked to the right edge, with the box tree and the selected box or system facts.
@@ -29,11 +31,11 @@ Devtools_State :: struct {
     owns_names:    bool, // Names were off before the panel
     width_lp:      f32,  // 0 -> default
     width_px:      f32,  // 0 = not docked
-    grip_id:       UI_Id,
+    grip_id:       base.Id,
     grab_px:       f32,
-    selected_id:   UI_Id,
-    hovered_id:    UI_Id,
-    flipped:       [DEVTOOLS_FLIPPED_CAPACITY]UI_Id,
+    selected_id:   base.Id,
+    hovered_id:    base.Id,
+    flipped:       [DEVTOOLS_FLIPPED_CAPACITY]base.Id,
     flipped_count: int,
 }
 
@@ -41,25 +43,25 @@ Devtools_State :: struct {
 @(private = "file", require_results)
 devtools_theme_make :: proc() -> UI_Theme {
     theme := theme_make_dark()
-    theme.isle       = hex_rgba(0x1b2532)
-    theme.menu       = hex_rgba(0x1b2532)
-    theme.edge       = hex_rgba(0x3a5270)
-    theme.menu_edge  = hex_rgba(0x3a5270)
-    theme.edge2      = hex_rgba(0x3a5270)
-    theme.hair       = hex_rgba(0x2b3a4d)
-    theme.lit        = hex_rgba(0x54749b)
-    theme.ink        = hex_rgba(0xe6edf5)
-    theme.ink2       = hex_rgba(0xb9c7d6)
-    theme.dim        = hex_rgba(0x93a5b8)
-    theme.well       = hex_rgba(0x131b25)
-    theme.sel1       = hex_rgba(0x2a4058)
-    theme.face2      = hex_rgba(0x2a4058)
-    theme.hover      = hex_rgba(0x233243)
-    theme.menu_hover = hex_rgba(0x2a3b4f)
-    theme.bar        = hex_rgba(0x54749b)
-    theme.lime       = hex_rgba(0x6cb2ff)
-    theme.lime_line  = hex_rgba(0x6cb2ff)
-    theme.ok         = hex_rgba(0x5fd0b4)
+    theme.isle       = base.hex_rgba(0x1b2532)
+    theme.menu       = base.hex_rgba(0x1b2532)
+    theme.edge       = base.hex_rgba(0x3a5270)
+    theme.menu_edge  = base.hex_rgba(0x3a5270)
+    theme.edge2      = base.hex_rgba(0x3a5270)
+    theme.hair       = base.hex_rgba(0x2b3a4d)
+    theme.lit        = base.hex_rgba(0x54749b)
+    theme.ink        = base.hex_rgba(0xe6edf5)
+    theme.ink2       = base.hex_rgba(0xb9c7d6)
+    theme.dim        = base.hex_rgba(0x93a5b8)
+    theme.well       = base.hex_rgba(0x131b25)
+    theme.sel1       = base.hex_rgba(0x2a4058)
+    theme.face2      = base.hex_rgba(0x2a4058)
+    theme.hover      = base.hex_rgba(0x233243)
+    theme.menu_hover = base.hex_rgba(0x2a3b4f)
+    theme.bar        = base.hex_rgba(0x54749b)
+    theme.lime       = base.hex_rgba(0x6cb2ff)
+    theme.lime_line  = base.hex_rgba(0x6cb2ff)
+    theme.ok         = base.hex_rgba(0x5fd0b4)
     theme_derive_controls(&theme)
     return theme
 }
@@ -80,14 +82,14 @@ devtools_begin_frame :: proc(app: ^App, client_width_px: i32, scale: f32) -> i32
     dt.width_px = 0
     if docked {
         // Read here and not when the panel is built, so the edge stays under the mouse.
-        if ui.active_id != UI_ID_NIL && ui.active_id == dt.grip_id {
+        if ui.active_id != base.ID_NIL && ui.active_id == dt.grip_id {
             width_lp   := (client_w_px - app.input.mouse_pos_px.x + dt.grab_px) / scale
             dt.width_lp = clamp(width_lp, DEVTOOLS_WIDTH_MIN_LP, room_lp)
         }
         dt.width_px = math.round(min(dt.width_lp, room_lp) * scale)
     }
 
-    if !docked || (dt.picking && input_consume_key_press(&app.os.events, .Escape)) do dt.picking = false
+    if !docked || (dt.picking && base.input_consume_key_press(&app.os.events, .Escape)) do dt.picking = false
     ui.pointer_floor_layer = UI_LAYER_COUNT - 1 if dt.picking else 0
     if docked && ui.names == nil {
         ui_names_enable(ui, true)
@@ -100,7 +102,7 @@ devtools_begin_frame :: proc(app: ^App, client_width_px: i32, scale: f32) -> i32
 }
 
 @(private = "file")
-devtools_is_open :: proc(dt: ^Devtools_State, id: UI_Id, depth: int) -> bool {
+devtools_is_open :: proc(dt: ^Devtools_State, id: base.Id, depth: int) -> bool {
     open := depth < DEVTOOLS_OPEN_DEPTH
     for flipped_id in dt.flipped[:min(dt.flipped_count, DEVTOOLS_FLIPPED_CAPACITY)] {
         if flipped_id == id do return !open
@@ -109,7 +111,7 @@ devtools_is_open :: proc(dt: ^Devtools_State, id: UI_Id, depth: int) -> bool {
 }
 
 @(private = "file")
-devtools_flip :: proc(dt: ^Devtools_State, id: UI_Id) {
+devtools_flip :: proc(dt: ^Devtools_State, id: base.Id) {
     count := min(dt.flipped_count, DEVTOOLS_FLIPPED_CAPACITY)
     for flipped_id, flipped_idx in dt.flipped[:count] {
         if flipped_id != id do continue
@@ -123,12 +125,12 @@ devtools_flip :: proc(dt: ^Devtools_State, id: UI_Id) {
 
 // The highest layer, and on it the box drawn last.
 @(private = "file")
-devtools_box_at :: proc(ui: ^UI_State, pos_px: [2]f32) -> UI_Id {
-    found, found_layer := UI_ID_NIL, -1
+devtools_box_at :: proc(ui: ^UI_State, pos_px: [2]f32) -> base.Id {
+    found, found_layer := base.ID_NIL, -1
     for box_idx := ui.box_count - 1; box_idx > int(UI_BOX_ROOT); box_idx -= 1 {
         box := &ui.boxes[box_idx]
         if int(box.layer) <= found_layer do continue
-        if hit_rect, ok := ui_last_hit_rect(ui, box.id); ok && ui_rect_contains(hit_rect, pos_px) {
+        if hit_rect, ok := ui_last_hit_rect(ui, box.id); ok && base.rect_contains(hit_rect, pos_px) {
             found, found_layer = box.id, int(box.layer)
         }
     }
@@ -136,8 +138,8 @@ devtools_box_at :: proc(ui: ^UI_State, pos_px: [2]f32) -> UI_Id {
 }
 
 @(private = "file")
-devtools_find_box :: proc(ui: ^UI_State, box_count: int, id: UI_Id) -> i32 {
-    if id == UI_ID_NIL do return UI_BOX_NIL
+devtools_find_box :: proc(ui: ^UI_State, box_count: int, id: base.Id) -> i32 {
+    if id == base.ID_NIL do return UI_BOX_NIL
     for box_idx in int(UI_BOX_ROOT) + 1 ..< box_count {
         if ui.boxes[box_idx].id == id do return i32(box_idx)
     }
@@ -145,19 +147,19 @@ devtools_find_box :: proc(ui: ^UI_State, box_count: int, id: UI_Id) -> i32 {
 }
 
 @(private = "file")
-devtools_color_name :: proc(theme: ^UI_Theme, color: Color_Rgba8_Packed) -> string {
+devtools_color_name :: proc(theme: ^UI_Theme, color: base.Color) -> string {
     bytes := transmute([4]u8)color
     for field in reflect.struct_fields_zipped(UI_Theme) {
-        if field.type.id != Color_Rgba8_Packed do continue
-        token := (cast(^Color_Rgba8_Packed)(uintptr(theme) + field.offset))^
+        if field.type.id != base.Color do continue
+        token := (cast(^base.Color)(uintptr(theme) + field.offset))^
         if token == color do return fmt.tprintf("%s #%02x%02x%02x", field.name, bytes.r, bytes.g, bytes.b)
     }
     return fmt.tprintf("#%02x%02x%02x %d%%", bytes.r, bytes.g, bytes.b, int(bytes.a) * 100 / 255)
 }
 
 @(private = "file")
-devtools_color :: proc(kit: UI_Kit, app_theme: ^UI_Theme, label: string, color: Color_Rgba8_Packed) {
-    if color_alpha(color) == 0 do return
+devtools_color :: proc(kit: UI_Kit, app_theme: ^UI_Theme, label: string, color: base.Color) {
+    if base.color_alpha(color) == 0 do return
     small := kit.theme.text_lp[.Caption]
     // The row scopes the ids: the same source line runs once per colour.
     if kit_row(kit, { id = label, gap_lp = 5, cross_align = .Center }) {
@@ -166,7 +168,7 @@ devtools_color :: proc(kit: UI_Kit, app_theme: ^UI_Theme, label: string, color: 
             id    = ui_id_from_string(kit.ui, "swatch"),
             flags = { .Draw_Background, .Draw_Border },
             size  = { size_lp(10), size_lp(10) },
-            style = { fill_color = color, border_color = kit.theme.lit, borders_px = borders_all(1), radii_lp = radii_all(2) },
+            style = { fill_color = color, border_color = kit.theme.lit, borders_px = base.borders_all(1), radii_lp = base.radii_all(2) },
         })
         kit_mono(kit, devtools_color_name(app_theme, color), .Secondary, small)
     }
@@ -242,7 +244,7 @@ devtools_fact :: proc(kit: UI_Kit, label, value: string) {
 devtools_system :: proc(kit: UI_Kit, app: ^App) {
     MB :: 1.0 / f64(1024 * 1024)
     gpu     := rhi_info(&app.rhi)
-    process := os_process_info()
+    process := platform.process_info()
 
     devtools_fact(kit, "Graphics", gpu.backend)
     devtools_fact(kit, "GPU",      "none, the CPU draws" if app.rhi.is_software else gpu.adapter)
@@ -261,15 +263,15 @@ kit_devtools :: proc(app: ^App) {
     kit           := kit_make(ui, theme)
     scale         := ui.dpi_scale
     app_size_px   := ui.viewport_size_px
-    top_px        := f32(os_window_get(&app.os, app.window).title_bar_height_px)
-    panel_rect    := UI_Rect{ app_size_px.x, top_px, dt.width_px, app_size_px.y - top_px }
+    top_px        := f32(platform.window_get(&app.os, app.window).title_bar_height_px)
+    panel_rect    := base.Rect{ app_size_px.x, top_px, dt.width_px, app_size_px.y - top_px }
     app_box_count := ui.box_count
-    dt.hovered_id  = UI_ID_NIL
+    dt.hovered_id  = base.ID_NIL
     debug_hud_snapshot(app)
 
-    if dt.picking && ui.input.mouse_window == ui.window && !ui_rect_contains(panel_rect, ui.input.mouse_pos_px) {
+    if dt.picking && ui.input.mouse_window == ui.window && !base.rect_contains(panel_rect, ui.input.mouse_pos_px) {
         dt.hovered_id = devtools_box_at(ui, ui.input.mouse_pos_px)
-        if input_consume_press_outside_rect(ui.events, ui.window, panel_rect, UI_LAYER_COUNT) {
+        if base.input_consume_press_outside_rect(ui.events, ui.window, panel_rect, UI_LAYER_COUNT) {
             dt.selected_id = dt.hovered_id
             dt.picking     = false
             dt.reveal      = true
@@ -363,16 +365,16 @@ kit_devtools :: proc(app: ^App) {
                 label := strings.builder_make(context.temp_allocator)
                 ui_write_box_label(ui, &label, row_boxes[row_idx])
                 rows[row_idx].label = strings.to_string(label)
-                if rect, ok := ui_last_rect(ui, UI_Id(rows[row_idx].id)); ok {
+                if rect, ok := ui_last_rect(ui, base.Id(rows[row_idx].id)); ok {
                     rows[row_idx].badge = fmt.tprintf("%.0fx%.0f", rect.width_px / scale, rect.height_px / scale)
                 }
             }
             tree := kit_tree(kit, "dt_tree", rows[:row_count], u64(dt.selected_id), {
                 flags = { .Hide_Guides }, row_height_lp = DEVTOOLS_ROW_H_LP, indent_step_lp = 10,
             })
-            if tree.toggled_id != 0 do devtools_flip(dt, UI_Id(tree.toggled_id))
-            if tree.clicked_id != 0 do dt.selected_id = UI_Id(tree.clicked_id)
-            if tree.hovered_id != 0 do dt.hovered_id = UI_Id(tree.hovered_id)
+            if tree.toggled_id != 0 do devtools_flip(dt, base.Id(tree.toggled_id))
+            if tree.clicked_id != 0 do dt.selected_id = base.Id(tree.clicked_id)
+            if tree.hovered_id != 0 do dt.hovered_id = base.Id(tree.hovered_id)
         }
         kit_divider(kit)
         if kit_row(kit, { id = "dt_details_head", width = size_grow(), height = size_lp(DEVTOOLS_ROW_H_LP), cross_align = .Center }) {
@@ -381,7 +383,7 @@ kit_devtools :: proc(app: ^App) {
             if selected_box == UI_BOX_NIL {
                 kit_mono(kit, "select a row to see its box", .Dim, theme.text_lp[.Caption])
             } else if kit_icon_button(kit, "dt_deselect", .Close, { variant = .Ghost, size = .Sm }).clicked {
-                dt.selected_id = UI_ID_NIL
+                dt.selected_id = base.ID_NIL
             }
         }
         if kit_col(kit, { id = "dt_details", width = size_grow(), height = size_lp(DEVTOOLS_DETAILS_H_LP), gap_lp = 3, flags = { .Scroll_Y } }) {
@@ -391,7 +393,7 @@ kit_devtools :: proc(app: ^App) {
     }
 
     // Marks in the app: hovered box filled, selected box outlined.
-    marks    := [?]struct{ id: UI_Id, fill_alpha: u8, name: string }{
+    marks    := [?]struct{ id: base.Id, fill_alpha: u8, name: string }{
         { dt.selected_id, 0,  "__dt_mark_selected" },
         { dt.hovered_id,  46, "__dt_mark_hovered" },
     }
@@ -405,9 +407,9 @@ kit_devtools :: proc(app: ^App) {
             layer         = UI_LAYER_COUNT - 1,
             floating_rect = rect,
             style         = {
-                fill_color   = color_with_alpha(theme.lime, mark.fill_alpha),
+                fill_color   = base.color_with_alpha(theme.lime, mark.fill_alpha),
                 border_color = theme.lime,
-                borders_px   = borders_all(max(math.round(1.5 * scale), 1.0)),
+                borders_px   = base.borders_all(max(math.round(1.5 * scale), 1.0)),
             },
         })
     }

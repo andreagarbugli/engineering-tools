@@ -6,6 +6,7 @@ import "core:slice"
 import "core:time"
 
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Canvas Benchmark (`--bench canvas`): made-up data with the load of the heavy views.
@@ -59,7 +60,7 @@ bench_draw_timeline :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, bench: ^Bench_Can
 	m        := fw.canvas_map(bench.view, box.rect, ui.dpi_scale)
 	clip_px  := fw.canvas_clip_px(box)
 	bar_w_px := f32(1) if bench.scene == .Timeline_Columns else 8
-	colors   := [4]fw.Color_Rgba8_Packed{bench.theme.lime, bench.theme.face2, bench.theme.amber, bench.theme.lit}
+	colors   := [4]base.Color{bench.theme.lime, bench.theme.face2, bench.theme.amber, bench.theme.lit}
 	for lane in 0 ..< BENCH_LANE_COUNT {
 		top_px, bottom_px, in_view := fw.canvas_span_px(m, .Col, f64(lane) * BENCH_LANE_H_LP + 2, f64(lane + 1) * BENCH_LANE_H_LP - 2)
 		if !in_view do continue
@@ -115,13 +116,13 @@ bench_draw_nodes :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, bench: ^Bench_Canvas
 		size_px := [2]f32{f32(BENCH_NODE_SIZE.x), f32(BENCH_NODE_SIZE.y)} * zoom
 		if pos_px.x + size_px.x < clip_px.x || pos_px.x > clip_px.z || pos_px.y + size_px.y < clip_px.y || pos_px.y > clip_px.w do continue
 		fw.ui_push_primitive(ui, {
-			pos_px = pos_px, size_px = size_px, radii_px = fw.radii_all(6 * zoom), borders_px = fw.borders_all(1), clip_px = clip_px,
+			pos_px = pos_px, size_px = size_px, radii_px = base.radii_all(6 * zoom), borders_px = base.borders_all(1), clip_px = clip_px,
 			fill_color = theme.isle, border_color = theme.edge, shadow_color = theme.pop_shadow, shadow_blur_px = 10 * zoom, kind = .Rect,
 		})
 		fw.ui_push_primitive(ui, {pos_px = pos_px, size_px = {size_px.x, 24 * zoom}, radii_px = {6 * zoom, 6 * zoom, 0, 0}, clip_px = clip_px, fill_color = theme.face2, kind = .Rect})
 		for pin_idx in 0 ..< 6 {
 			pin_px := pos_px + {-4 * zoom if pin_idx < 3 else size_px.x - 4 * zoom, (36 + f32(pin_idx % 3) * 22) * zoom}
-			fw.ui_push_primitive(ui, {pos_px = pin_px, size_px = 8 * zoom, radii_px = fw.radii_all(4 * zoom), clip_px = clip_px, fill_color = theme.lime, kind = .Rect})
+			fw.ui_push_primitive(ui, {pos_px = pin_px, size_px = 8 * zoom, radii_px = base.radii_all(4 * zoom), clip_px = clip_px, fill_color = theme.lime, kind = .Rect})
 		}
 		if font_px >= 5 {
 			_ = fw.ui_draw_text(ui, pos_px + {8, 5} * zoom, font_px, theme.ink, fmt.tprintf("Gate control %d", node_idx), clip_px)
@@ -136,12 +137,12 @@ bench_push_input :: proc(app: ^fw.App, frame: int) {
 	angle  := f32(frame) * 0.05
 	pos_px := [2]f32{f32(BENCH_CANVAS_W), f32(BENCH_CANVAS_H)} * 0.5 + [2]f32{math.cos(angle), math.sin(angle)} * 200
 	events := &app.os.events
-	fw.os_event_push(events, {kind = .Mouse_Move, window = app.window, pos_px = pos_px})
+	base.event_push(events, {kind = .Mouse_Move, window = app.window, pos_px = pos_px})
 	if frame == 0 || frame == 2 { // Frame 0 ends the drag of the scene before
-		fw.os_event_push(events, {kind = .Mouse_Button, window = app.window, mouse_button = .Middle, is_down = frame == 2, pos_px = pos_px})
+		base.event_push(events, {kind = .Mouse_Button, window = app.window, mouse_button = .Middle, is_down = frame == 2, pos_px = pos_px})
 	}
 	notches := f32(1) if (frame / 12) % 2 == 0 else -1
-	fw.os_event_push(events, {kind = .Mouse_Wheel, window = app.window, pos_px = pos_px, wheel_delta = {0, notches}, modifiers = {.Ctrl}})
+	base.event_push(events, {kind = .Mouse_Wheel, window = app.window, pos_px = pos_px, wheel_delta = {0, notches}, modifiers = {.Ctrl}})
 }
 
 studio_run_bench_canvas :: proc() {
@@ -156,7 +157,7 @@ studio_run_bench_canvas :: proc() {
 	bench := new(Bench_Canvas)
 	defer free(bench)
 	bench.theme = fw.theme_make_dark()
-	fw.rhi_set_clear_color(&app.rhi, fw.color_to_f32(bench.theme.ground))
+	fw.rhi_set_clear_color(&app.rhi, base.color_to_f32(bench.theme.ground))
 	fw.rhi_set_text_gamma(&app.rhi, bench.theme.text_gamma)
 	when ODIN_DEBUG do fmt.println("bench: debug build, so there is no verdict. Use build.bat release studio.")
 
@@ -177,9 +178,9 @@ studio_run_bench_canvas :: proc() {
 
 			start := time.tick_now()
 			ui    := &app.ui
-			fw.input_begin_frame(&app.input, &app.os.events)
+			base.input_begin_frame(&app.input, &app.os.events)
 			fw.text_begin_frame(&app.text)
-			fw.prim_reset(&app.prims)
+			base.prim_reset(&app.prims)
 			fw.ui_begin_frame(ui, app.window, &app.input, &app.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
 			_ = fw.canvas_input(ui, fw.ui_id_from_string(ui, "canvas"), &bench.view, canvas_desc)
 			if fw.ui_box(ui, .Row, {
@@ -195,9 +196,9 @@ studio_run_bench_canvas :: proc() {
 				},
 			}) {}
 			_ = fw.ui_end_frame(ui)
-			fw.rhi_submit_offscreen(&app.rhi, fw.prim_slice(&app.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
+			fw.rhi_submit_offscreen(&app.rhi, base.prim_slice(&app.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
 			elapsed := time.tick_since(start)
-			fw.input_end_frame(&app.os.events)
+			base.input_end_frame(&app.os.events)
 
 			gpu_frame_ms, has_gpu := fw.rhi_gpu_wait_last_ms(&app.rhi)
 			if frame < BENCH_CANVAS_WARMUP do continue

@@ -7,6 +7,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
+import "base"
 
 // =================================================================================================
 // Code Editor & Multi-Line Text Area (draws only the lines in view)
@@ -93,8 +94,8 @@ Code_Undo_Edit :: struct {
 
 Kit_Code_Editor_State :: struct {
 	allocator:         mem.Allocator,
-	buf:               Text_Buffer,
-	undo:              Undo_Tree(Code_Undo_Edit),
+	buf:               base.Text_Buffer,
+	undo:              base.Undo_Tree(Code_Undo_Edit),
 	undo_slab:         []u8,
 	undo_slab_head:    u32,
 	undo_slab_epoch:   u32, // Tells undo text that has been overwritten
@@ -108,12 +109,12 @@ Kit_Code_Editor_State :: struct {
 	options:           Kit_Code_Options,
 	max_line_width_lp: f32, // Widest line seen
 	max_line_font_lp:  f32, // Font size it was measured with
-	scroll_id:         UI_Id,
+	scroll_id:         base.Id,
 	scroll_to_caret:   bool,
 
 	find_open:         bool,
 	find_focus:        bool, // Focus the find field once it is laid out
-	find_text:         Text_Buf(CODE_FIND_TEXT_BYTES),
+	find_text:         base.Text_Buf(CODE_FIND_TEXT_BYTES),
 	find_count:        int,  // Recounted when text or query change
 	find_count_rev:    u64,
 }
@@ -130,22 +131,22 @@ kit_code_editor_init :: proc(
 	state.undo_slab       = make([]u8, CODE_UNDO_SLAB_BYTES, allocator)
 	state.undo_slab_epoch = 1
 	state.clock_start     = time.tick_now()
-	text_buffer_init(&state.buf, initial_text, allocator)
-	undo_tree_init(&state.undo, UNDO_TREE_CAPACITY_DEFAULT, allocator)
+	base.text_buffer_init(&state.buf, initial_text, allocator)
+	base.undo_tree_init(&state.undo, base.UNDO_TREE_CAPACITY_DEFAULT, allocator)
 }
 
 kit_code_editor_shutdown :: proc(state: ^Kit_Code_Editor_State) {
 	assert(state != nil)
-	text_buffer_shutdown(&state.buf)
-	undo_tree_shutdown(&state.undo, state.allocator)
+	base.text_buffer_shutdown(&state.buf)
+	base.undo_tree_shutdown(&state.undo, state.allocator)
 	if state.undo_slab != nil do delete(state.undo_slab, state.allocator)
 	state^ = {}
 }
 
 kit_code_editor_set_text :: proc(state: ^Kit_Code_Editor_State, text: string) {
 	assert(state != nil)
-	text_buffer_delete(&state.buf, 0, text_buffer_len(&state.buf))
-	text_buffer_insert(&state.buf, 0, text)
+	base.text_buffer_delete(&state.buf, 0, base.text_buffer_len(&state.buf))
+	base.text_buffer_insert(&state.buf, 0, text)
 	state.cursor_byte       = 0
 	state.mark_byte         = 0
 	state.has_pref_x        = false
@@ -186,7 +187,7 @@ code_undo_slab_store :: proc(
 code_undo_clear :: proc(state: ^Kit_Code_Editor_State) {
 	state.undo_slab_head   = 0
 	state.undo_slab_epoch += 1
-	undo_tree_clear(&state.undo)
+	base.undo_tree_clear(&state.undo)
 }
 
 @(private = "file")
@@ -208,7 +209,7 @@ code_apply_edit :: proc(
 	now_ms:     f64 = 0,
 	select_after: Maybe([2]int) = nil, // { mark, cursor }; nil = caret after the text
 ) {
-	doc_len := text_buffer_len(&state.buf)
+	doc_len := base.text_buffer_len(&state.buf)
 	lo      := clamp(start_byte, 0, doc_len)
 	hi      := clamp(end_byte, lo, doc_len)
 	del_len := hi - lo
@@ -217,7 +218,7 @@ code_apply_edit :: proc(
 	// Typing at the tip of the history joins the last commit.
 	if coalesce && del_len == 0 && len(insert_str) > 0 &&
 	   insert_str[0] != '\n' && insert_str[0] != '\r' && insert_str[0] != ' ' && insert_str[0] != '\t' {
-		if leaf, is_leaf := undo_tree_peek_leaf(&state.undo); is_leaf {
+		if leaf, is_leaf := base.undo_tree_peek_leaf(&state.undo); is_leaf {
 			edit := &leaf.payload
 			need := u32(len(insert_str))
 			if edit.old_len == 0 &&
@@ -228,7 +229,7 @@ code_apply_edit :: proc(
 			   (now_ms - leaf.timestamp_ms) <= CODE_UNDO_COALESCE_MS {
 				copy(state.undo_slab[state.undo_slab_head : state.undo_slab_head + need], transmute([]u8)insert_str)
 				state.undo_slab_head += need
-				text_buffer_insert(&state.buf, lo, insert_str)
+				base.text_buffer_insert(&state.buf, lo, insert_str)
 				state.cursor_byte     = lo + len(insert_str)
 				state.mark_byte       = state.cursor_byte
 				state.has_pref_x      = false
@@ -253,23 +254,23 @@ code_apply_edit :: proc(
 	old_off, old_len, old_epoch: u32
 	new_off, new_len, new_epoch: u32
 	if undoable {
-		old_off, old_len, old_epoch = code_undo_slab_store(state, text_buffer_view_range(&state.buf, lo, hi))
+		old_off, old_len, old_epoch = code_undo_slab_store(state, base.text_buffer_view_range(&state.buf, lo, hi))
 		new_off, new_len, new_epoch = code_undo_slab_store(state, insert_str)
 	}
-	text_buffer_delete(&state.buf, lo, hi)
-	text_buffer_insert(&state.buf, lo, insert_str)
+	base.text_buffer_delete(&state.buf, lo, hi)
+	base.text_buffer_insert(&state.buf, lo, insert_str)
 
 	state.cursor_byte = lo + len(insert_str)
 	state.mark_byte   = state.cursor_byte
 	if selection, has_selection := select_after.?; has_selection {
-		state.mark_byte   = clamp(selection[0], 0, text_buffer_len(&state.buf))
-		state.cursor_byte = clamp(selection[1], 0, text_buffer_len(&state.buf))
+		state.mark_byte   = clamp(selection[0], 0, base.text_buffer_len(&state.buf))
+		state.cursor_byte = clamp(selection[1], 0, base.text_buffer_len(&state.buf))
 	}
 	state.has_pref_x      = false
 	state.scroll_to_caret = true
 
 	if undoable {
-		_ = undo_tree_push(
+		_ = base.undo_tree_push(
 			&state.undo,
 			Code_Undo_Edit{
 				byte_offset   = u32(lo),
@@ -293,49 +294,49 @@ code_apply_edit :: proc(
 code_undo_step :: proc(state: ^Kit_Code_Editor_State, is_redo: bool) -> bool {
 	// Check before moving `undo.head`, so overwritten text fails cleanly.
 	if is_redo {
-		if !undo_tree_can_redo(&state.undo) do return false
+		if !base.undo_tree_can_redo(&state.undo) do return false
 		target := state.undo.nodes[state.undo.nodes[state.undo.head].child_latest].payload
 		if !code_undo_slice_valid(state, target.new_slab_off, target.new_len, target.new_epoch) {
 			return false
 		}
 	} else {
-		if !undo_tree_can_undo(&state.undo) do return false
+		if !base.undo_tree_can_undo(&state.undo) do return false
 		target := state.undo.nodes[state.undo.head].payload
 		if !code_undo_slice_valid(state, target.old_slab_off, target.old_len, target.old_epoch) {
 			return false
 		}
 	}
 
-	node: ^Undo_Node(Code_Undo_Edit)
+	node: ^base.Undo_Node(Code_Undo_Edit)
 	step_ok: bool
 	if is_redo {
-		node, step_ok = undo_tree_step_redo(&state.undo)
+		node, step_ok = base.undo_tree_step_redo(&state.undo)
 	} else {
-		node, step_ok = undo_tree_step_undo(&state.undo)
+		node, step_ok = base.undo_tree_step_undo(&state.undo)
 	}
 	if !step_ok do return false
 
 	edit := node.payload
 	if is_redo {
 		if edit.old_len > 0 {
-			text_buffer_delete(&state.buf, int(edit.byte_offset), int(edit.byte_offset + edit.old_len))
+			base.text_buffer_delete(&state.buf, int(edit.byte_offset), int(edit.byte_offset + edit.old_len))
 		}
 		if edit.new_len > 0 {
 			slice_str := string(state.undo_slab[edit.new_slab_off : edit.new_slab_off + edit.new_len])
-			text_buffer_insert(&state.buf, int(edit.byte_offset), slice_str)
+			base.text_buffer_insert(&state.buf, int(edit.byte_offset), slice_str)
 		}
-		state.cursor_byte = clamp(int(edit.cursor_after), 0, text_buffer_len(&state.buf))
-		state.mark_byte   = clamp(int(edit.mark_after), 0, text_buffer_len(&state.buf))
+		state.cursor_byte = clamp(int(edit.cursor_after), 0, base.text_buffer_len(&state.buf))
+		state.mark_byte   = clamp(int(edit.mark_after), 0, base.text_buffer_len(&state.buf))
 	} else {
 		if edit.new_len > 0 {
-			text_buffer_delete(&state.buf, int(edit.byte_offset), int(edit.byte_offset + edit.new_len))
+			base.text_buffer_delete(&state.buf, int(edit.byte_offset), int(edit.byte_offset + edit.new_len))
 		}
 		if edit.old_len > 0 {
 			slice_str := string(state.undo_slab[edit.old_slab_off : edit.old_slab_off + edit.old_len])
-			text_buffer_insert(&state.buf, int(edit.byte_offset), slice_str)
+			base.text_buffer_insert(&state.buf, int(edit.byte_offset), slice_str)
 		}
-		state.cursor_byte = clamp(int(edit.cursor_before), 0, text_buffer_len(&state.buf))
-		state.mark_byte   = clamp(int(edit.mark_before), 0, text_buffer_len(&state.buf))
+		state.cursor_byte = clamp(int(edit.cursor_before), 0, base.text_buffer_len(&state.buf))
+		state.mark_byte   = clamp(int(edit.mark_before), 0, base.text_buffer_len(&state.buf))
 	}
 	state.has_pref_x      = false
 	state.scroll_to_caret = true
@@ -343,7 +344,7 @@ code_undo_step :: proc(state: ^Kit_Code_Editor_State, is_redo: bool) -> bool {
 }
 
 @(private = "file")
-code_token_color :: proc(theme: ^UI_Theme, kind: Kit_Code_Token_Kind) -> Color_Rgba8_Packed {
+code_token_color :: proc(theme: ^UI_Theme, kind: Kit_Code_Token_Kind) -> base.Color {
 	switch kind {
 	case .Default:      return theme.ink
 	case .Keyword:      return theme.code_keyword
@@ -359,20 +360,20 @@ code_token_color :: proc(theme: ^UI_Theme, kind: Kit_Code_Token_Kind) -> Color_R
 }
 
 @(private = "file")
-code_line_read :: proc(buf: ^Text_Buffer, line_idx: int) -> (line_start: int, line_end: int, text: string) {
-	line_start, line_end = text_buffer_line_range(buf, line_idx)
-	return line_start, line_end, text_buffer_view_range(buf, line_start, line_end)
+code_line_read :: proc(buf: ^base.Text_Buffer, line_idx: int) -> (line_start: int, line_end: int, text: string) {
+	line_start, line_end = base.text_buffer_line_range(buf, line_idx)
+	return line_start, line_end, base.text_buffer_view_range(buf, line_start, line_end)
 }
 
 @(private = "file")
 code_caret_x_px :: proc(
 	ui:          ^UI_State,
-	buf:         ^Text_Buffer,
+	buf:         ^base.Text_Buffer,
 	byte_offset: int,
 	font_px:     f32,
 	font_id:     Font_Id,
 ) -> f32 {
-	line_start, _, line_text := code_line_read(buf, text_buffer_line_from_byte(buf, byte_offset))
+	line_start, _, line_text := code_line_read(buf, base.text_buffer_line_from_byte(buf, byte_offset))
 	return ui_text_x_for_byte(ui, font_px, line_text, clamp(byte_offset - line_start, 0, len(line_text)), font_id)
 }
 
@@ -399,10 +400,10 @@ code_edit_lines :: proc(
 	sel_lo := min(state.cursor_byte, state.mark_byte)
 	sel_hi := max(state.cursor_byte, state.mark_byte)
 
-	first_line := text_buffer_line_from_byte(buf, sel_lo)
-	last_line  := text_buffer_line_from_byte(buf, sel_hi)
+	first_line := base.text_buffer_line_from_byte(buf, sel_lo)
+	last_line  := base.text_buffer_line_from_byte(buf, sel_hi)
 	if last_line > first_line {
-		last_start, _ := text_buffer_line_range(buf, last_line)
+		last_start, _ := base.text_buffer_line_range(buf, last_line)
 		if last_start == sel_hi do last_line -= 1 // Ends at column 0: that line is not part of it
 	}
 
@@ -418,8 +419,8 @@ code_edit_lines :: proc(
 	}
 	if op == .Toggle_Comment && column == max(int) do return false
 
-	block_start, _ := text_buffer_line_range(buf, first_line)
-	_, block_end   := text_buffer_line_range(buf, last_line)
+	block_start, _ := base.text_buffer_line_range(buf, first_line)
+	_, block_end   := base.text_buffer_line_range(buf, last_line)
 	builder        := strings.builder_make(0, block_end - block_start + 256, context.temp_allocator)
 	cursor, mark   := state.cursor_byte, state.mark_byte
 
@@ -456,8 +457,8 @@ code_edit_lines :: proc(
 		if add_space do strings.write_byte(&builder, ' ')
 		strings.write_string(&builder, line_text[cut_at + cut_len:])
 		if line_idx < last_line {
-			next_start, _ := text_buffer_line_range(buf, line_idx + 1)
-			strings.write_string(&builder, text_buffer_view_range(buf, line_end, next_start))
+			next_start, _ := base.text_buffer_line_range(buf, line_idx + 1)
+			strings.write_string(&builder, base.text_buffer_view_range(buf, line_end, next_start))
 		}
 
 		// Caret and selection stay on their characters.
@@ -472,7 +473,7 @@ code_edit_lines :: proc(
 	}
 
 	new_text := strings.to_string(builder)
-	if new_text == text_buffer_view_range(buf, block_start, block_end) do return false
+	if new_text == base.text_buffer_view_range(buf, block_start, block_end) do return false
 	code_apply_edit(state, block_start, block_end, new_text, select_after = [2]int{ mark, cursor })
 	return true
 }
@@ -501,8 +502,8 @@ code_find_index :: proc(text, query: string, from: int) -> int {
 // Wraps at the ends of the document.
 @(private = "file")
 code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
-	query := text_buf_str(&state.find_text)
-	text  := text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf))
+	query := base.text_buf_str(&state.find_text)
+	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
 	lo    := min(state.cursor_byte, state.mark_byte)
 	hit   := INDEX_NONE
 	if direction >= 0 {
@@ -527,8 +528,8 @@ code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
 
 @(private = "file")
 code_find_recount :: proc(state: ^Kit_Code_Editor_State) {
-	query := text_buf_str(&state.find_text)
-	text  := text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf))
+	query := base.text_buf_str(&state.find_text)
+	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
 	state.find_count     = 0
 	state.find_count_rev = state.buf.revision
 	for at := code_find_index(text, query, 0); at >= 0; at = code_find_index(text, query, at + len(query)) {
@@ -549,8 +550,8 @@ code_move_vertical :: proc(
 		state.preferred_x_px = code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
 		state.has_pref_x     = true
 	}
-	line_count  := text_buffer_line_count(&state.buf)
-	cur_line    := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+	line_count  := base.text_buffer_line_count(&state.buf)
+	cur_line    := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 	target_line := clamp(cur_line + delta_line, 0, max(line_count - 1, 0))
 
 	line_start, _, line_text := code_line_read(&state.buf, target_line)
@@ -589,7 +590,7 @@ kit_code_editor :: proc(
 	read_only      := .Read_Only in desc.flags
 	show_gutter    := options.line_numbers
 
-	line_count := max(text_buffer_line_count(&state.buf), 1)
+	line_count := max(base.text_buffer_line_count(&state.buf), 1)
 	gutter_w_lp: f32 = 0.0
 	if show_gutter {
 		digits := 2
@@ -610,8 +611,8 @@ kit_code_editor :: proc(
 		editor_style = {
 			fill_color   = theme.well,
 			border_color = theme.edge,
-			borders_px   = borders_all(1),
-			radii_lp     = radii_all(theme.radius_well_lp),
+			borders_px   = base.borders_all(1),
+			radii_lp     = base.radii_all(theme.radius_well_lp),
 		}
 	}
 
@@ -688,7 +689,7 @@ kit_code_editor :: proc(
 		from_menu  := menu_action
 		page_lines := max(int(view_px.y / max(line_height_px, 1.0)) - 1, 1) if (has_scroll && view_px.y > 0) else 15
 
-		for _ in 0 ..< OS_EVENT_CAPACITY {
+		for _ in 0 ..< base.EVENT_CAPACITY {
 			input := UI_Edit_Input{ action = from_menu }
 			if from_menu == .None {
 				has_input: bool
@@ -700,8 +701,8 @@ kit_code_editor :: proc(
 
 			action     := input.action
 			extend_sel := input.extend_selection
-			doc_len    := text_buffer_len(&state.buf)
-			line_count  = text_buffer_line_count(&state.buf)
+			doc_len    := base.text_buffer_len(&state.buf)
+			line_count  = base.text_buffer_line_count(&state.buf)
 
 			if action == .None {
 				if read_only || input.codepoint < 32 || input.codepoint == 127 do continue
@@ -718,12 +719,12 @@ kit_code_editor :: proc(
 				if !extend_sel && state.cursor_byte != state.mark_byte {
 					state.cursor_byte = min(state.cursor_byte, state.mark_byte)
 				} else if state.cursor_byte > 0 {
-					cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+					cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 					line_start, _, line_text := code_line_read(&state.buf, cur_line)
 					if state.cursor_byte > line_start {
 						state.cursor_byte = line_start + ui_utf8_prev_boundary(line_text, state.cursor_byte - line_start)
 					} else if cur_line > 0 {
-						_, prev_end := text_buffer_line_range(&state.buf, cur_line - 1)
+						_, prev_end := base.text_buffer_line_range(&state.buf, cur_line - 1)
 						state.cursor_byte = prev_end
 					}
 				}
@@ -735,12 +736,12 @@ kit_code_editor :: proc(
 				if !extend_sel && state.cursor_byte != state.mark_byte {
 					state.cursor_byte = max(state.cursor_byte, state.mark_byte)
 				} else if state.cursor_byte < doc_len {
-					cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+					cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 					line_start, line_end, line_text := code_line_read(&state.buf, cur_line)
 					if state.cursor_byte < line_end {
 						state.cursor_byte = line_start + ui_utf8_next_boundary(line_text, state.cursor_byte - line_start)
 					} else if cur_line + 1 < line_count {
-						next_start, _ := text_buffer_line_range(&state.buf, cur_line + 1)
+						next_start, _ := base.text_buffer_line_range(&state.buf, cur_line + 1)
 						state.cursor_byte = next_start
 					}
 				}
@@ -749,12 +750,12 @@ kit_code_editor :: proc(
 				state.scroll_to_caret = true
 
 			case .Word_Left:
-				cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 				line_start, _, line_text := code_line_read(&state.buf, cur_line)
 				if state.cursor_byte > line_start {
 					state.cursor_byte = line_start + ui_utf8_prev_word(line_text, state.cursor_byte - line_start)
 				} else if cur_line > 0 {
-					_, prev_end := text_buffer_line_range(&state.buf, cur_line - 1)
+					_, prev_end := base.text_buffer_line_range(&state.buf, cur_line - 1)
 					state.cursor_byte = prev_end
 				}
 				if !extend_sel do state.mark_byte = state.cursor_byte
@@ -762,12 +763,12 @@ kit_code_editor :: proc(
 				state.scroll_to_caret = true
 
 			case .Word_Right:
-				cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 				line_start, line_end, line_text := code_line_read(&state.buf, cur_line)
 				if state.cursor_byte < line_end {
 					state.cursor_byte = line_start + ui_utf8_next_word(line_text, state.cursor_byte - line_start)
 				} else if cur_line + 1 < line_count {
-					next_start, _ := text_buffer_line_range(&state.buf, cur_line + 1)
+					next_start, _ := base.text_buffer_line_range(&state.buf, cur_line + 1)
 					state.cursor_byte = next_start
 				}
 				if !extend_sel do state.mark_byte = state.cursor_byte
@@ -780,16 +781,16 @@ kit_code_editor :: proc(
 			case .Page_Down:  code_move_vertical(ui, state, +page_lines, extend_sel, font_px, font_id)
 
 			case .Line_Home:
-				cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
-				line_start, _ := text_buffer_line_range(&state.buf, cur_line)
+				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+				line_start, _ := base.text_buffer_line_range(&state.buf, cur_line)
 				state.cursor_byte = line_start
 				if !extend_sel do state.mark_byte = state.cursor_byte
 				state.has_pref_x      = false
 				state.scroll_to_caret = true
 
 			case .Line_End:
-				cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
-				_, line_end := text_buffer_line_range(&state.buf, cur_line)
+				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+				_, line_end := base.text_buffer_line_range(&state.buf, cur_line)
 				state.cursor_byte = line_end
 				if !extend_sel do state.mark_byte = state.cursor_byte
 				state.has_pref_x      = false
@@ -816,13 +817,13 @@ kit_code_editor :: proc(
 				sel_lo := min(state.cursor_byte, state.mark_byte)
 				sel_hi := max(state.cursor_byte, state.mark_byte)
 				if sel_lo == sel_hi {
-					cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
-					sel_lo, sel_hi = text_buffer_line_range(&state.buf, cur_line)
+					cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+					sel_lo, sel_hi = base.text_buffer_line_range(&state.buf, cur_line)
 					if cur_line + 1 < line_count {
-						sel_hi, _ = text_buffer_line_range(&state.buf, cur_line + 1)
+						sel_hi, _ = base.text_buffer_line_range(&state.buf, cur_line + 1)
 					}
 				}
-				if sel_lo < sel_hi && ui_clipboard_set(ui, text_buffer_view_range(&state.buf, sel_lo, sel_hi)) {
+				if sel_lo < sel_hi && ui_clipboard_set(ui, base.text_buffer_view_range(&state.buf, sel_lo, sel_hi)) {
 					if action == .Cut && !read_only {
 						code_apply_edit(state, sel_lo, sel_hi, "")
 						changed = true
@@ -855,14 +856,14 @@ kit_code_editor :: proc(
 						code_apply_edit(state, min(state.cursor_byte, state.mark_byte), max(state.cursor_byte, state.mark_byte), "")
 						changed = true
 					} else if state.cursor_byte > 0 {
-						cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+						cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 						line_start, _, line_text := code_line_read(&state.buf, cur_line)
 						del_start := state.cursor_byte - 1
 						if state.cursor_byte > line_start {
 							rel := state.cursor_byte - line_start
 							del_start = line_start + (ui_utf8_prev_word(line_text, rel) if action == .Delete_Word_Prev else ui_utf8_prev_boundary(line_text, rel))
 						} else if cur_line > 0 {
-							_, prev_end := text_buffer_line_range(&state.buf, cur_line - 1)
+							_, prev_end := base.text_buffer_line_range(&state.buf, cur_line - 1)
 							del_start = prev_end
 						}
 						code_apply_edit(state, del_start, state.cursor_byte, "")
@@ -876,14 +877,14 @@ kit_code_editor :: proc(
 						code_apply_edit(state, min(state.cursor_byte, state.mark_byte), max(state.cursor_byte, state.mark_byte), "")
 						changed = true
 					} else if state.cursor_byte < doc_len {
-						cur_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+						cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 						line_start, line_end, line_text := code_line_read(&state.buf, cur_line)
 						del_end := state.cursor_byte + 1
 						if state.cursor_byte < line_end {
 							rel := state.cursor_byte - line_start
 							del_end = line_start + (ui_utf8_next_word(line_text, rel) if action == .Delete_Word_Next else ui_utf8_next_boundary(line_text, rel))
 						} else if cur_line + 1 < line_count {
-							next_start, _ := text_buffer_line_range(&state.buf, cur_line + 1)
+							next_start, _ := base.text_buffer_line_range(&state.buf, cur_line + 1)
 							del_end = next_start
 						}
 						code_apply_edit(state, state.cursor_byte, del_end, "")
@@ -896,7 +897,7 @@ kit_code_editor :: proc(
 					// Enter keeps the indentation.
 					sel_lo   := min(state.cursor_byte, state.mark_byte)
 					sel_hi   := max(state.cursor_byte, state.mark_byte)
-					cur_line := text_buffer_line_from_byte(&state.buf, sel_lo)
+					cur_line := base.text_buffer_line_from_byte(&state.buf, sel_lo)
 					line_start, _, line_text := code_line_read(&state.buf, cur_line)
 					indent_len := 0
 					max_indent := min(sel_lo - line_start, len(line_text))
@@ -913,7 +914,7 @@ kit_code_editor :: proc(
 					indent_text := "\t" if (.Use_Tabs in desc.flags) else spaces[:options.tab_spaces]
 					sel_lo      := min(state.cursor_byte, state.mark_byte)
 					sel_hi      := max(state.cursor_byte, state.mark_byte)
-					many_lines  := text_buffer_line_from_byte(&state.buf, sel_lo) != text_buffer_line_from_byte(&state.buf, sel_hi)
+					many_lines  := base.text_buffer_line_from_byte(&state.buf, sel_lo) != base.text_buffer_line_from_byte(&state.buf, sel_hi)
 					if action == .Indent && !many_lines {
 						code_apply_edit(state, sel_lo, sel_hi, indent_text)
 						changed = true
@@ -929,9 +930,9 @@ kit_code_editor :: proc(
 				sel_lo := min(state.cursor_byte, state.mark_byte)
 				sel_hi := max(state.cursor_byte, state.mark_byte)
 				if sel_hi > sel_lo && sel_hi - sel_lo <= CODE_FIND_TEXT_BYTES {
-					selected := text_buffer_view_range(&state.buf, sel_lo, sel_hi)
+					selected := base.text_buffer_view_range(&state.buf, sel_lo, sel_hi)
 					if !strings.contains_rune(selected, '\n') {
-						state.find_text = text_buf_make(CODE_FIND_TEXT_BYTES, selected)
+						state.find_text = base.text_buf_make(CODE_FIND_TEXT_BYTES, selected)
 					}
 				}
 				state.find_open  = true
@@ -947,21 +948,21 @@ kit_code_editor :: proc(
 				} else if state.cursor_byte != state.mark_byte {
 					state.mark_byte = state.cursor_byte
 				} else {
-					ui.focus_id        = UI_ID_NIL
+					ui.focus_id        = base.ID_NIL
 					ui.focus_anchor_id = editor_id
 				}
 			}
 		}
 	}
 
-	line_count         = max(text_buffer_line_count(&state.buf), 1)
+	line_count         = max(base.text_buffer_line_count(&state.buf), 1)
 	total_content_h_lp := f32(line_count) * line_height_lp + 24.0
 	if state.scroll_to_caret && has_scroll && view_px.y > 0 {
 		caret_x := code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
 		state.max_line_width_lp = max(state.max_line_width_lp, caret_x / scale)
 		ui_scroll_set_content(ui, editor_id, { code_content_width_lp(state, gutter_w_lp), total_content_h_lp } * scale)
 
-		caret_line := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+		caret_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 		caret_y0   := f32(caret_line) * line_height_px
 		caret_y1   := caret_y0 + line_height_px
 		if caret_y0 < scroll_y_px {
@@ -1039,7 +1040,7 @@ code_content_width_lp :: proc(state: ^Kit_Code_Editor_State, gutter_w_lp: f32) -
 
 // Find field in the top right corner (Ctrl+F).
 @(private = "file")
-code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_Id) {
+code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: base.Id) {
 	ui := kit.ui
 	editor_rect, has_rect := ui_last_rect(ui, editor_id)
 	if !has_rect do return
@@ -1047,7 +1048,7 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 	scale  := ui.dpi_scale
 	margin := 8.0 * scale
 	bar_w  := min(CODE_FIND_BAR_W_LP * scale, max(editor_rect.width_px - margin * 3, 0))
-	bar    := UI_Rect{
+	bar    := base.Rect{
 		x_px      = editor_rect.x_px + editor_rect.width_px - bar_w - margin * 2,
 		y_px      = editor_rect.y_px + margin,
 		width_px  = bar_w,
@@ -1075,9 +1076,9 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 			ui_request_redraw(ui)
 		}
 		if ui.focus_id == field_id && ui_keyboard_allowed(ui) {
-			if input_consume_key_press(ui.events, .Enter, {}, true)          do step = +1
-			if input_consume_key_press(ui.events, .Enter, { .Shift }, true) do step = -1
-			if input_consume_key_press(ui.events, .Escape)                   do close = true
+			if base.input_consume_key_press(ui.events, .Enter, {}, true)          do step = +1
+			if base.input_consume_key_press(ui.events, .Enter, { .Shift }, true) do step = -1
+			if base.input_consume_key_press(ui.events, .Escape)                   do close = true
 		}
 		if kit_text_field(kit, "find_text", &state.find_text, "Find") {
 			code_find_recount(state)
@@ -1094,7 +1095,7 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 	if step != 0 && code_find_step(state, step) do ui_request_redraw(ui)
 	if close {
 		state.find_open = false
-		ui.text_edit.id = UI_ID_NIL
+		ui.text_edit.id = base.ID_NIL
 		ui.focus_id     = editor_id
 		ui_request_redraw(ui)
 	}
@@ -1105,7 +1106,7 @@ Code_Draw_Ctx :: struct {
 	state:          ^Kit_Code_Editor_State,
 	theme:          ^UI_Theme,
 	desc:           Kit_Code_Desc,
-	editor_id:      UI_Id,
+	editor_id:      base.Id,
 	font_id:        Font_Id,
 	font_px:        f32,
 	line_height_px: f32,
@@ -1142,7 +1143,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 
 	// Only a hairline tells numbers and text apart.
 	if show_gutter {
-		ui_push_primitive(ui, Primitive_Instance{
+		ui_push_primitive(ui, base.Primitive_Instance{
 			pos_px     = { ed_rect.x_px + ctx.gutter_w_px, ed_rect.y_px },
 			size_px    = { 1, ed_rect.height_px },
 			clip_px    = ed_clip,
@@ -1152,7 +1153,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 	}
 
 	visible_range := kit_list_range(ui, ctx.editor_id, ctx.line_count, ctx.line_height_lp, overscan_rows = 2)
-	caret_line    := text_buffer_line_from_byte(&state.buf, state.cursor_byte)
+	caret_line    := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 	sel_lo        := min(state.cursor_byte, state.mark_byte)
 	sel_hi        := max(state.cursor_byte, state.mark_byte)
 	has_selection := sel_hi > sel_lo
@@ -1164,14 +1165,14 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 	}
 
 	spans:         [CODE_LINE_SPANS_MAX]Kit_Code_Span
-	find_query    := text_buf_str(&state.find_text) if state.find_open else ""
+	find_query    := base.text_buf_str(&state.find_text) if state.find_open else ""
 
 	for line_idx in visible_range.first_row ..< visible_range.last_row {
 		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * ctx.line_height_px - ctx.scroll_y_px)
 		line_start, line_end, line_text := code_line_read(&state.buf, line_idx)
 
 		if state.options.current_line && line_idx == caret_line {
-			ui_push_primitive(ui, Primitive_Instance{
+			ui_push_primitive(ui, base.Primitive_Instance{
 				pos_px     = { ed_rect.x_px, row_y_px },
 				size_px    = { ed_rect.width_px, ctx.line_height_px },
 				clip_px    = ed_clip,
@@ -1199,11 +1200,11 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			x1 := ui_text_x_for_byte(ui, ctx.font_px, line_text, s1_rel, ctx.font_id)
 			if sel_hi > line_end do x1 += ctx.font_px * 0.55 // The selected newline
 			if x1 > x0 {
-				ui_push_primitive(ui, Primitive_Instance{
+				ui_push_primitive(ui, base.Primitive_Instance{
 					pos_px     = { text_x0_px + x0, row_y_px },
 					size_px    = { x1 - x0, ctx.line_height_px },
 					clip_px    = text_clip,
-					fill_color = color_with_alpha(theme.lime, 75),
+					fill_color = base.color_with_alpha(theme.lime, 75),
 					kind       = .Rect,
 				})
 			}
@@ -1214,14 +1215,14 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			if hit < 0 do break
 			x0 := ui_text_x_for_byte(ui, ctx.font_px, line_text, hit, ctx.font_id)
 			x1 := ui_text_x_for_byte(ui, ctx.font_px, line_text, hit + len(find_query), ctx.font_id)
-			ui_push_primitive(ui, Primitive_Instance{
+			ui_push_primitive(ui, base.Primitive_Instance{
 				pos_px       = { text_x0_px + x0, row_y_px },
 				size_px      = { x1 - x0, ctx.line_height_px },
-				radii_px     = radii_all(2.0 * scale),
-				borders_px   = borders_all(1),
+				radii_px     = base.radii_all(2.0 * scale),
+				borders_px   = base.borders_all(1),
 				clip_px      = text_clip,
-				fill_color   = color_with_alpha(theme.amber, 40),
-				border_color = color_with_alpha(theme.amber, 140),
+				fill_color   = base.color_with_alpha(theme.amber, 40),
+				border_color = base.color_with_alpha(theme.amber, 140),
 				kind         = .Rect,
 			})
 			hit = code_find_index(line_text, find_query, hit + len(find_query))
@@ -1265,7 +1266,7 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			col_rel := clamp(state.cursor_byte - line_start, 0, len(line_text))
 			caret_x := ui_text_x_for_byte(ui, ctx.font_px, line_text, col_rel, ctx.font_id)
 			ui.text_input_pos_px = { math.round(text_x0_px + caret_x), row_y_px }
-			ui_push_primitive(ui, Primitive_Instance{
+			ui_push_primitive(ui, base.Primitive_Instance{
 				pos_px     = { math.round(text_x0_px + caret_x), row_y_px + 2.0 * scale },
 				size_px    = { max(2.0 * scale, 1.5), max(ctx.line_height_px - 4.0 * scale, 4.0) },
 				clip_px    = text_clip,
@@ -1289,10 +1290,10 @@ test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
 	}
 	for expected in ([?]string{ "hi ", "hi", "" }) {
 		testing.expect(t, code_undo_step(&state, false))
-		testing.expect_value(t, text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf)), expected)
+		testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), expected)
 	}
 	testing.expect(t, code_undo_step(&state, true))
-	testing.expect_value(t, text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf)), "hi")
+	testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), "hi")
 }
 
 @(test)
@@ -1309,9 +1310,9 @@ test_code_editor_undo_stops_at_overwritten_text :: proc(t: ^testing.T) {
 
 	for expected in ([?]string{ "0123456789", "" }) {
 		testing.expect(t, code_undo_step(&state, false))
-		testing.expect_value(t, text_buffer_view_range(&state.buf, 0, text_buffer_len(&state.buf)), expected)
+		testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), expected)
 	}
 	head := state.undo.head
 	testing.expect(t, !code_undo_step(&state, false))
-	testing.expect(t, state.undo.head == head && text_buffer_len(&state.buf) == 0)
+	testing.expect(t, state.undo.head == head && base.text_buffer_len(&state.buf) == 0)
 }

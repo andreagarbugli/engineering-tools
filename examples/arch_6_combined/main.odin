@@ -5,6 +5,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Architecture Demo 6: All 5 Patterns Combined (Layers + Commands + SoA + Schema UI + Async Worker)
@@ -19,7 +20,7 @@ Link_Handle :: struct { slot: u16, gen: u16 }
 
 // Schema-tagged POD record edited via reflection (`kit_inspect_struct`)
 Link_Spec :: struct {
-	name:      fw.Text_Buf(24) `ui:"Link Name"`,
+	name:      base.Text_Buf(24) `ui:"Link Name"`,
 	shaper:    Shaper_Kind     `ui:"TSN Shaper"`,
 	rate_mbps: f32             `ui:"Rate,Mbps,min=1,max=400"`,
 	jitter_us: f32             `ui:"Max Jitter,us,min=1,max=500"`,
@@ -35,7 +36,7 @@ Link_Doc :: struct {
 	jitter_us:   [LINK_CAP]f32,  // Hot SoA
 	enabled:     [LINK_CAP]bool, // Hot SoA
 	shaper:      [LINK_CAP]Shaper_Kind,
-	name:        [LINK_CAP]fw.Text_Buf(24), // Cold (UI list & inspector only)
+	name:        [LINK_CAP]base.Text_Buf(24), // Cold (UI list & inspector only)
 	next_serial: int,
 }
 
@@ -73,12 +74,12 @@ Studio_State :: struct {
 	doc:           Link_Doc,
 	derived:       Solve_Result,
 	view:          View_State,
-	undo:          fw.Undo_Tree(Studio_Cmd),
+	undo:          base.Undo_Tree(Studio_Cmd),
 	queue:         [16]Studio_Cmd,
 	queue_count:   int,
 	submitted_gen: u64,
-	jobs_in:       fw.SPSC_Ring(Solve_Job, 8),
-	results_out:   fw.SPSC_Ring(Solve_Result, 8),
+	jobs_in:       base.SPSC_Ring(Solve_Job, 8),
+	results_out:   base.SPSC_Ring(Solve_Result, 8),
 	wake_sema:     sync.Sema,
 	quit_flag:     bool,
 	start:         time.Tick,
@@ -140,10 +141,10 @@ worker_proc :: proc(thr: ^thread.Thread) {
 	for {
 		sync.sema_wait(&st.wake_sema)
 		if sync.atomic_load_explicit(&st.quit_flag, .Acquire) do break
-		job, ok := fw.spsc_pop(&st.jobs_in)
+		job, ok := base.spsc_pop(&st.jobs_in)
 		if !ok do continue // Already taken with an earlier one
 		for {
-			newer, nok := fw.spsc_pop(&st.jobs_in)
+			newer, nok := base.spsc_pop(&st.jobs_in)
 			if !nok do break
 			job = newer
 		}
@@ -161,7 +162,7 @@ worker_proc :: proc(thr: ^thread.Thread) {
 			overloaded = total > 1000.0,
 			solve_ms   = f32(time.duration_milliseconds(time.tick_diff(t0, time.tick_now()))),
 		}
-		_ = fw.spsc_push(&st.results_out, res)
+		_ = base.spsc_push(&st.results_out, res)
 		fw.app_wake(st.host)
 	}
 }
@@ -169,7 +170,7 @@ worker_proc :: proc(thr: ^thread.Thread) {
 studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 	// 1. Take every result, also an outdated one, or a drag shows none
 	for {
-		res, ok := fw.spsc_pop(&st.results_out)
+		res, ok := base.spsc_pop(&st.results_out)
 		if !ok do break
 		st.derived = res
 	}
@@ -177,8 +178,8 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 
 	st.queue_count = 0
 	kit      := fw.app_kit(host)
-	do_undo  := fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
-	do_redo  := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
+	do_undo  := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
+	do_redo  := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 
 	// 2. Pure read-only UI projection -> emits POD commands into `st.queue`
 	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 16, 14 }, gap_lp = 10 }) {
@@ -194,7 +195,7 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 				for slot in u16(1) ..< u16(LINK_CAP) {
 					if !st.doc.alive[slot] {
 						st.doc.next_serial += 1
-						spec := Link_Spec{ fw.text_buf_make(24, fmt.tprintf("Axis_Link_%02d", st.doc.next_serial)), .TAS_Qbv, 140, 25, true }
+						spec := Link_Spec{ base.text_buf_make(24, fmt.tprintf("Axis_Link_%02d", st.doc.next_serial)), .TAS_Qbv, 140, 25, true }
 						if st.queue_count < len(st.queue) {
 							st.queue[st.queue_count] = Cmd_Spawn_Link{ slot = slot, spec = spec }
 							st.queue_count += 1
@@ -211,8 +212,8 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 					st.queue_count += 1
 				}
 			}
-			if fw.kit_button(kit, "Undo", { disabled = !fw.undo_tree_can_undo(&st.undo), size = .Sm }).clicked do do_undo = true
-			if fw.kit_button(kit, "Redo", { disabled = !fw.undo_tree_can_redo(&st.undo), size = .Sm }).clicked do do_redo = true
+			if fw.kit_button(kit, "Undo", { disabled = !base.undo_tree_can_undo(&st.undo), size = .Sm }).clicked do do_undo = true
+			if fw.kit_button(kit, "Redo", { disabled = !base.undo_tree_can_redo(&st.undo), size = .Sm }).clicked do do_redo = true
 			fw.kit_switch(kit, "Enabled Only (View)", &st.view.only_enabled)
 		}
 
@@ -228,7 +229,7 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 						if fw.kit_checkbox(kit, fmt.tprintf("##c_%d", slot), &chk).clicked {
 							st.view.checked_gen[slot] = st.doc.gen[slot] if chk else 0
 						}
-						lbl := fmt.tprintf("%s###b_%d", fw.text_buf_str(&st.doc.name[slot]), slot)
+						lbl := fmt.tprintf("%s###b_%d", base.text_buf_str(&st.doc.name[slot]), slot)
 						if fw.kit_button(kit, lbl, { variant = .Ghost, size = .Sm, selected = is_act }).clicked {
 							st.view.active = { slot = slot, gen = st.doc.gen[slot] }
 						}
@@ -259,13 +260,13 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 	now_ms := time.duration_milliseconds(time.tick_diff(st.start, time.tick_now()))
 	for idx in 0 ..< st.queue_count {
 		doc_reduce(&st.doc, st.queue[idx], true)
-		_ = fw.undo_tree_push(&st.undo, st.queue[idx], now_ms)
+		_ = base.undo_tree_push(&st.undo, st.queue[idx], now_ms)
 	}
 	if do_undo {
-		if node, ok := fw.undo_tree_step_undo(&st.undo); ok do doc_reduce(&st.doc, node.payload, false)
+		if node, ok := base.undo_tree_step_undo(&st.undo); ok do doc_reduce(&st.doc, node.payload, false)
 	}
 	if do_redo {
-		if node, ok := fw.undo_tree_step_redo(&st.undo); ok do doc_reduce(&st.doc, node.payload, true)
+		if node, ok := base.undo_tree_step_redo(&st.undo); ok do doc_reduce(&st.doc, node.payload, true)
 	}
 
 	// 4. Ship hot-only SoA snapshot to lock-free worker whenever `doc.generation` bumped
@@ -278,7 +279,7 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 				job.count             += 1
 			}
 		}
-		if fw.spsc_push(&st.jobs_in, job) {
+		if base.spsc_push(&st.jobs_in, job) {
 			st.submitted_gen = st.doc.generation
 			sync.sema_post(&st.wake_sema)
 		}
@@ -291,12 +292,12 @@ main :: proc() {
 	defer fw.app_shutdown(&host)
 
 	st := Studio_State{ host = &host, start = time.tick_now() }
-	fw.undo_tree_init(&st.undo, 256)
-	defer fw.undo_tree_shutdown(&st.undo)
+	base.undo_tree_init(&st.undo, 256)
+	defer base.undo_tree_shutdown(&st.undo)
 
-	doc_reduce(&st.doc, Cmd_Spawn_Link{ 1, { fw.text_buf_make(24, "PLC_Servo_01"), .TAS_Qbv, 280, 20, true } }, true)
-	doc_reduce(&st.doc, Cmd_Spawn_Link{ 2, { fw.text_buf_make(24, "Cam_Vision_02"), .CBS_Qav, 340, 85, true } }, true)
-	doc_reduce(&st.doc, Cmd_Spawn_Link{ 3, { fw.text_buf_make(24, "Diag_Telemetry"), .Best_Effort, 120, 250, true } }, true)
+	doc_reduce(&st.doc, Cmd_Spawn_Link{ 1, { base.text_buf_make(24, "PLC_Servo_01"), .TAS_Qbv, 280, 20, true } }, true)
+	doc_reduce(&st.doc, Cmd_Spawn_Link{ 2, { base.text_buf_make(24, "Cam_Vision_02"), .CBS_Qav, 340, 85, true } }, true)
+	doc_reduce(&st.doc, Cmd_Spawn_Link{ 3, { base.text_buf_make(24, "Diag_Telemetry"), .Best_Effort, 120, 250, true } }, true)
 	st.doc.next_serial = 3
 	st.view.active     = { slot = 1, gen = 1 }
 

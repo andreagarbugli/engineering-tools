@@ -1,4 +1,4 @@
-package framework
+package base
 
 import "core:mem"
 import "core:strings"

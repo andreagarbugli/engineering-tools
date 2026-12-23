@@ -4,6 +4,8 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:time"
+import "base"
+import "platform"
 
 APP_OCCLUDED_WAIT_MS        :: 100
 APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
@@ -30,15 +32,15 @@ App_Options :: bit_set[App_Option; u8]
 
 App_Desc :: struct {
     title:         string,
-    width:         UI_Size,    // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
+    width:         UI_Size,       // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
     height:        UI_Size,
     options:       App_Options,
-    prim_capacity: u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
-    ui:            UI_Desc,    // 0 -> default
-    theme_kind:    Theme_Kind, // Ignored if `theme` is set
+    prim_capacity: u32,           // 0 -> base.PRIM_COUNT_INTERACTIVE_MAX
+    ui:            UI_Desc,       // 0 -> default
+    theme_kind:    Theme_Kind,    // Ignored if `theme` is set
     theme:         UI_Theme,
     devtools:      Devtools_Access,
-    debug_hud_key: Key_Code,   // .None -> .F11
+    debug_hud_key: base.Key_Code, // .None -> .F11
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -53,19 +55,19 @@ App_Flag :: enum u8 {
 }
 App_Flags :: bit_set[App_Flag; u8]
 
-DEBUG_HUD_KEY_DEFAULT :: Key_Code.F11
+DEBUG_HUD_KEY_DEFAULT :: base.Key_Code.F11
 
 App :: struct {
-    os:                OS_State,
+    os:                platform.State,
     rhi:               RHI_State,
-    prims:             Prim_Buffer,
+    prims:             base.Prim_Buffer,
     text:              Text_State,
-    input:             Input_State,
+    input:             base.Input_State,
     ui:                UI_State,
     theme:             UI_Theme,
-    window:            OS_Window_Handle,
+    window:            base.Window_Handle,
     debug_hud:         Debug_Hud_State,
-    debug_hud_key:     Key_Code,
+    debug_hud_key:     base.Key_Code,
     devtools:          Devtools_State,
     device_generation: u32, // Changed: upload your textures again
 
@@ -87,14 +89,14 @@ App :: struct {
 app_clipboard_get :: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool) {
     app := cast(^App)user_data
     if app == nil do return "", false
-    return os_clipboard_get(&app.os, app.window, allocator)
+    return platform.clipboard_get(&app.os, app.window, allocator)
 }
 
 @(private = "file")
 app_clipboard_set :: proc(user_data: rawptr, text: string) -> bool {
     app := cast(^App)user_data
     if app == nil do return false
-    return os_clipboard_set(&app.os, app.window, text)
+    return platform.clipboard_set(&app.os, app.window, text)
 }
 
 @(private = "file")
@@ -108,7 +110,7 @@ app_atlas_upload :: proc(user_data: rawptr, x_px, y_px, width_px, height_px: u16
 }
 
 @(private = "file")
-app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
+app_on_os_live_resize :: proc(user_data: rawptr, window: base.Window_Handle) {
     app := cast(^App)user_data
     if app == nil || window != app.window || app.live_resize_proc == nil {
         return
@@ -123,12 +125,12 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
 
     // Windows runs its own loop until the edge is released, so app_step does not run.
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    input_begin_frame(&app.input, &app.os.events)
+    base.input_begin_frame(&app.input, &app.os.events)
     if app_begin_frame(app) {
         app.live_resize_proc(app, app.live_resize_data)
         app_end_frame(app, 0)
     }
-    input_end_frame(&app.os.events)
+    base.input_end_frame(&app.os.events)
 }
 
 // Everything the GPU held is built again; glyphs re-rasterize on use.
@@ -137,7 +139,7 @@ app_recover_device :: proc(app: ^App) -> bool {
     for _ in 0 ..< APP_DEVICE_RECOVER_TRY_MAX {
         if rhi_recreate(&app.rhi) {
             text_reset_glyph_atlas(&app.text)
-            win := os_window_get(&app.os, app.window)
+            win := platform.window_get(&app.os, app.window)
             win.needs_resize       = false
             app.device_generation += 1
             return true
@@ -174,15 +176,15 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     ui_init(&app.ui, desc.ui, allocator)
     defer if !ok do ui_shutdown(&app.ui)
 
-    if !os_init(&app.os) do return false
-    defer if !ok do os_shutdown(&app.os)
+    if !platform.init(&app.os) do return false
+    defer if !ok do platform.shutdown(&app.os)
 
-    window_options: OS_Window_Options
+    window_options: platform.Window_Options
     if .Custom_Title_Bar in desc.options do window_options += { .Custom_Title_Bar }
     if .Asks_To_Close    in desc.options do window_options += { .Asks_To_Close }
 
-    free_lp := os_screen_free_size_lp()
-    win, win_ok := os_window_create(&app.os, OS_Window_Desc{
+    free_lp := platform.screen_free_size_lp()
+    win, win_ok := platform.window_create(&app.os, platform.Window_Desc{
         width_lp  = app_window_lp(desc.width,  free_lp.x),
         height_lp = app_window_lp(desc.height, free_lp.y),
         title     = desc.title if len(desc.title) > 0 else "App",
@@ -196,14 +198,14 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
         clipboard_set = app_clipboard_set,
     }
 
-    prim_cap := desc.prim_capacity if desc.prim_capacity > 0 else u32(PRIM_COUNT_INTERACTIVE_MAX)
-    prim_init(&app.prims, prim_cap, allocator)
-    defer if !ok do prim_shutdown(&app.prims)
+    prim_cap := desc.prim_capacity if desc.prim_capacity > 0 else u32(base.PRIM_COUNT_INTERACTIVE_MAX)
+    base.prim_init(&app.prims, prim_cap, allocator)
+    defer if !ok do base.prim_shutdown(&app.prims)
 
-    if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap, .No_Driver_Threads in desc.options) do return false
+    if !rhi_init(&app.rhi, platform.window_native_handle(&app.os, app.window), prim_cap, .No_Driver_Threads in desc.options) do return false
     defer if !ok do rhi_shutdown(&app.rhi)
 
-    os_window_get(&app.os, app.window).needs_resize = false
+    platform.window_get(&app.os, app.window).needs_resize = false
 
     text_init(&app.text, { user_data = &app.rhi, reserve = app_atlas_reserve, upload = app_atlas_upload }, {}, allocator)
     app.ui.prims   = &app.prims
@@ -229,8 +231,8 @@ app_shutdown :: proc(app: ^App) {
     app.os.on_live_resize_data = nil
     text_shutdown(&app.text)
     rhi_shutdown(&app.rhi)
-    prim_shutdown(&app.prims)
-    os_shutdown(&app.os)
+    base.prim_shutdown(&app.prims)
+    platform.shutdown(&app.os)
     ui_shutdown(&app.ui)
 }
 
@@ -250,16 +252,16 @@ app_draw_drop_warning :: proc(app: ^App) {
     font_px := 13.0 * scale
     pad_px  := 8.0 * scale
     text_px := ui_measure_text(ui, font_px, text, .Sans_500)
-    at_px   := [2]f32{ pad_px, f32(os_window_get(&app.os, app.window).title_bar_height_px) + pad_px }
+    at_px   := [2]f32{ pad_px, f32(platform.window_get(&app.os, app.window).title_bar_height_px) + pad_px }
     fill    := app.theme.over
-    prim_push(prims, { pos_px = at_px, size_px = text_px + pad_px * 2, radii_px = radii_all(4 * scale), fill_color = fill, kind = .Rect })
-    _ = ui_draw_text(ui, at_px + pad_px, font_px, color_more_readable(fill, rgba8(0, 0, 0, 255), rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
+    base.prim_push(prims, { pos_px = at_px, size_px = text_px + pad_px * 2, radii_px = base.radii_all(4 * scale), fill_color = fill, kind = .Rect })
+    _ = ui_draw_text(ui, at_px + pad_px, font_px, base.color_more_readable(fill, base.rgba8(0, 0, 0, 255), base.rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
 }
 
 // The user wants to close the window: Alt+F4, the close button or the taskbar. The app answers with app_quit, or not.
 @(require_results)
 app_take_close_request :: proc(app: ^App) -> bool {
-    win := os_window_get(&app.os, app.window)
+    win := platform.window_get(&app.os, app.window)
     defer win.close_requested = false
     return win.close_requested
 }
@@ -274,7 +276,7 @@ app_request_redraw :: proc(app: ^App) {
 }
 
 app_wake :: proc(app: ^App) {
-    os_wake(&app.os, app.window)
+    platform.wake(&app.os, app.window)
 }
 
 @(require_results)
@@ -297,16 +299,16 @@ app_release_unused_memory :: proc(app: ^App) {
 @(private = "file")
 app_release_ram_pages :: proc(app: ^App) {
     if .Ram_Pages_Released in app.flags do return
-    os_release_ram_pages()
+    platform.release_ram_pages()
     app.flags += { .Ram_Pages_Released }
 }
 
 // Clears last frame's events, sleeps while idle, then reads new ones.
 @(require_results)
 app_step :: proc(app: ^App) -> bool {
-    if os_should_quit(&app.os) do return false
+    if platform.should_quit(&app.os) do return false
 
-    input_end_frame(&app.os.events)
+    base.input_end_frame(&app.os.events)
 
     // Most pages start-up touched are never used again.
     if app.startup_steps > 0 && .Window_Shown in app.flags {
@@ -316,25 +318,25 @@ app_step :: proc(app: ^App) -> bool {
 
     if !app.os.needs_redraw {
         // An idle app wakes up once, to give memory back.
-        woken := .Memory_Released not_in app.flags && os_wait_events(&app.os, APP_IDLE_RELEASE_MS)
+        woken := .Memory_Released not_in app.flags && platform.wait_events(&app.os, APP_IDLE_RELEASE_MS)
         if !woken {
             app_release_unused_memory(app)
-            _ = os_wait_events(&app.os)
+            _ = platform.wait_events(&app.os)
         }
     }
 
     free_all(context.temp_allocator)
-    os_pump_events(&app.os)
-    input_begin_frame(&app.input, &app.os.events)
+    platform.pump_events(&app.os)
+    base.input_begin_frame(&app.input, &app.os.events)
 
-    return !os_should_quit(&app.os)
+    return !platform.should_quit(&app.os)
 }
 
 // False = nothing to draw (idle or minimized).
 @(require_results)
 app_begin_frame :: proc(app: ^App) -> bool {
     // Minimizing does not ask for a frame, so this comes before the test for one.
-    win := os_window_get(&app.os, app.window)
+    win := platform.window_get(&app.os, app.window)
     if win.is_minimized {
         app.os.needs_redraw = false
         app_release_unused_memory(app)
@@ -366,7 +368,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
     app.frame_start_tick = now
 
     text_begin_frame(&app.text)
-    prim_reset(&app.prims)
+    base.prim_reset(&app.prims)
     app.ui.metrics          = app.theme.metrics
     app.ui.focus_ring_color = app.theme.focus
 
@@ -386,10 +388,10 @@ app_begin_frame :: proc(app: ^App) -> bool {
 }
 
 app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
-    win := os_window_get(&app.os, app.window)
+    win := platform.window_get(&app.os, app.window)
 
     if .Devtools_Allowed in app.flags {
-        if input_consume_key_press(&app.os.events, app.debug_hud_key) {
+        if base.input_consume_key_press(&app.os.events, app.debug_hud_key) {
             app.debug_hud.open = !app.debug_hud.open
             app.os.needs_redraw = true
         }
@@ -403,7 +405,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     kit_tooltip_show(app_kit(app))
 
     // Last: fields, popups, dialogs and drags get this Escape first.
-    if .Quit_On_Escape in app.options && input_consume_key_press(&app.os.events, .Escape) {
+    if .Quit_On_Escape in app.options && base.input_consume_key_press(&app.os.events, .Escape) {
         app.os.should_quit = true
     }
 
@@ -411,20 +413,20 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
         app.os.needs_redraw = true
     }
     when ODIN_DEBUG do app_draw_drop_warning(app)
-    os_window_set_text_input(
+    platform.window_set_text_input(
         &app.os, app.window, app.ui.text_input_active, app.ui.text_input_pos_px, app.ui.text_input_height_px,
     )
     if is_dark := theme_is_dark(&app.theme); is_dark != (.Dark_Frame in win.flags) {
-        os_window_set_dark_frame(&app.os, app.window, is_dark)
+        platform.window_set_dark_frame(&app.os, app.window, is_dark)
     }
     if .Custom_Title_Bar in win.flags {
         app_sync_title_bar_hit_rects(app, win)
     }
-    os_set_cursor(&app.os, app.ui.desired_cursor)
+    platform.set_cursor(&app.os, app.ui.desired_cursor)
 
-    rhi_set_clear_color(&app.rhi, color_to_f32(app.theme.ground))
+    rhi_set_clear_color(&app.rhi, base.color_to_f32(app.theme.ground))
     rhi_set_text_gamma(&app.rhi, app.theme.text_gamma)
-    rhi_submit_frame(&app.rhi, prim_slice(&app.prims), win.client_width_px, win.client_height_px)
+    rhi_submit_frame(&app.rhi, base.prim_slice(&app.prims), win.client_width_px, win.client_height_px)
 
     app.cpu_last_duration = time.tick_diff(app.frame_start_tick, time.tick_now())
     draw_calls, instances := rhi_frame_stats(&app.rhi)
@@ -440,13 +442,13 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     case .Ok:
     case .Occluded:
         // No vsync to wait for: without this an animation behind a locked screen spins a core.
-        _ = os_wait_events(&app.os, APP_OCCLUDED_WAIT_MS)
+        _ = platform.wait_events(&app.os, APP_OCCLUDED_WAIT_MS)
     case .Device_Lost:
         app.os.needs_redraw = true // The next app_begin_frame rebuilds the device
     }
 
     if .Window_Shown not_in app.flags {
-        os_window_show(&app.os, app.window)
+        platform.window_show(&app.os, app.window)
         app.flags += { .Window_Shown }
     }
 }

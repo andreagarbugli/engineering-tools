@@ -6,6 +6,7 @@ import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:time"
+import "base"
 
 // =================================================================================================
 // UI Core: box tree, layout, signals
@@ -77,7 +78,7 @@ UI_Debug_Flag :: enum u8 {
 }
 UI_Debug_Flags :: bit_set[UI_Debug_Flag; u8]
 
-// Keeps UI_State free of OS_State.
+// Keeps UI_State free of platform.State.
 UI_Platform_IO :: struct {
     user_data:     rawptr,
     clipboard_get: proc(user_data: rawptr, allocator: mem.Allocator) -> (string, bool),
@@ -146,21 +147,21 @@ UI_Box_Flag :: enum u32 {
 UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
 
 UI_Signal :: struct {
-    prev_rect:      UI_Rect, // What the user saw: this frame's exists only after layout, see custom_draw
-    hovered:        bool,    // Topmost control under the mouse
-    hovered_within: bool,    // ... or one of its children is
+    prev_rect:      base.Rect, // What the user saw: this frame's exists only after layout, see custom_draw
+    hovered:        bool,      // Topmost control under the mouse
+    hovered_within: bool,      // ... or one of its children is
     active:         bool,
     pressed:        bool,
-    released:       bool,    // Inside the box or not
+    released:       bool,      // Inside the box or not
     clicked:        bool,
     dragging:       bool,
-    button:         Mouse_Button, // Of `pressed`, `dragging` and `released`
+    button:         base.Mouse_Button, // Of `pressed`, `dragging` and `released`
     focused:        bool,
-    focus_visible:  bool,    // Focused with Tab: draw the ring
-    drag_start_px:  [2]f32,  // Physical px
-    drag_delta_px:  [2]f32,  // This frame
-    drag_total_px:  [2]f32,  // Since the start
-    wheel:          [2]f32,  // Notches, with .Takes_Wheel
+    focus_visible:  bool,      // Focused with Tab: draw the ring
+    drag_start_px:  [2]f32,    // Physical px
+    drag_delta_px:  [2]f32,    // This frame
+    drag_total_px:  [2]f32,    // Since the start
+    wheel:          [2]f32,    // Notches, with .Takes_Wheel
 }
 
 UI_Text_Overflow :: enum u8 {
@@ -173,21 +174,21 @@ UI_Text_Overflow :: enum u8 {
 
 // Logical px, except borders_px.
 UI_Box_Style :: struct {
-    fill_color:       Color_Rgba8_Packed,
-    fill_color_mid:   Color_Rgba8_Packed,
-    fill_color_end:   Color_Rgba8_Packed,
+    fill_color:       base.Color,
+    fill_color_mid:   base.Color,
+    fill_color_end:   base.Color,
     grad_stop:        f32,
-    border_color:     Color_Rgba8_Packed,
+    border_color:     base.Color,
     borders_px:       [4]f32, // Physical px: top, right, bottom, left
     radii_lp:         [4]f32, // TL, TR, BR, BL
-    shadow_color:     Color_Rgba8_Packed,
+    shadow_color:     base.Color,
     shadow_offset_lp: [2]f32,
     shadow_blur_lp:   f32,
-    inset_color:      Color_Rgba8_Packed,
+    inset_color:      base.Color,
     inset_lp:         f32,
-    flags:            Primitive_Flags, // e.g. { .Hatch }
+    flags:            base.Primitive_Flags, // e.g. { .Hatch }
 
-    text_color:       Color_Rgba8_Packed,
+    text_color:       base.Color,
     font_id:          Font_Id,
     font_size_lp:     f32,
     text_overflow:    UI_Text_Overflow,
@@ -200,7 +201,7 @@ UI_Box_Style :: struct {
 // Zero = .Fit, .Start. Logical px. What only some containers need, like the axis, is a parameter of theirs.
 UI_Box_Desc :: struct {
     id:               string,
-    id_override:      UI_Id,                   // Instead of `id`, already hashed
+    id_override:      base.Id,                 // Instead of `id`, already hashed
     width:            UI_Size,
     height:           UI_Size,
     min_size_lp:      [2]f32,
@@ -214,7 +215,7 @@ UI_Box_Desc :: struct {
 }
 
 UI_Box_Spec :: struct {
-    id:               UI_Id,
+    id:               base.Id,
     flags:            UI_Box_Flags,
     axis:             UI_Axis,
     cross_align:      UI_Align,
@@ -224,7 +225,7 @@ UI_Box_Spec :: struct {
     pad_lp:           [2]f32,
     gap_lp:           f32,
     scroll_offset_px: [2]f32,
-    floating_rect:    UI_Rect,      // Real px, with .Floating
+    floating_rect:    base.Rect,      // Real px, with .Floating
     style:            UI_Box_Style,
     text:             string,
     custom_draw:      UI_Box_Custom_Draw_Proc,
@@ -233,7 +234,7 @@ UI_Box_Spec :: struct {
 
 // Hot: what layout reads, in 2 cache lines.
 UI_Box :: struct {
-    id:               UI_Id,
+    id:               base.Id,
     flags:            UI_Box_Flags,
     parent:           i32,
     first_child:      i32,
@@ -247,7 +248,7 @@ UI_Box :: struct {
 
     // Physical px, solved by ui_layout_solve (a floating_rect starts in `rect`)
     computed_size_px: [2]f32,
-    rect:             UI_Rect,
+    rect:             base.Rect,
     clip_px:          [4]f32,
     scroll_offset_px: [2]f32,
     text_size_px:     [2]f32,
@@ -272,14 +273,14 @@ UI_Box_Draw :: struct {
 }
 
 UI_Rect_Cache_Entry :: struct {
-    id:       UI_Id,   // 0 = empty slot
-    rect:     UI_Rect,
-    hit_rect: UI_Rect, // Clipped by its ancestors
+    id:       base.Id,   // 0 = empty slot
+    rect:     base.Rect,
+    hit_rect: base.Rect, // Clipped by its ancestors
 }
 #assert(size_of(UI_Rect_Cache_Entry) == 40)
 
 UI_Scroll_Entry :: struct {
-    id:          UI_Id,  // 0 = empty slot
+    id:          base.Id,  // 0 = empty slot
     offset_px:   [2]f32,
     content_px:  [2]f32,
     view_px:     [2]f32,
@@ -288,33 +289,33 @@ UI_Scroll_Entry :: struct {
 #assert(size_of(UI_Scroll_Entry) == 40)
 
 UI_Overlay :: struct {
-    rect:  UI_Rect,
+    rect:  base.Rect,
     layer: u8,
 }
 
 UI_TOOLTIP_TEXT_MAX :: 512
 
 UI_Tooltip_State :: struct {
-    id:          UI_Id,     // Offered in this frame, 0 = none
-    anchor:      UI_Rect,
+    id:          base.Id,     // Offered in this frame, 0 = none
+    anchor:      base.Rect,
     text:        string,
-    timed_id:    UI_Id,     // The one that waits or shows
+    timed_id:    base.Id,     // The one that waits or shows
     wait_s:      f32,
-    muted:       bool,      // Pressed: quiet until the mouse is on something else
+    muted:       bool,        // Pressed: quiet until the mouse is on something else
     shown_at:    time.Tick,
 
     // Cut-off text under the mouse. Found while drawing, shown by the next frame.
-    cut_id:      UI_Id,
-    cut_rect:    UI_Rect,   // From the first letter to the end of the box
+    cut_id:      base.Id,
+    cut_rect:    base.Rect,   // From the first letter to the end of the box
     cut_font_id: Font_Id,
     cut_font_lp: f32,
-    cut_text:    Text_Buf(UI_TOOLTIP_TEXT_MAX),
+    cut_text:    base.Text_Buf(UI_TOOLTIP_TEXT_MAX),
 }
 
 // The open menu: only which rows are open. The items come in every frame.
 UI_Menu_State :: struct {
-    id:          UI_Id,                  // Of the box that owns it. 0 = closed
-    anchor:      UI_Rect,
+    id:          base.Id,                // Of the box that owns it. 0 = closed
+    anchor:      base.Rect,
     align:       UI_Align,
     layer:       u8,                     // Of the owner
     level_count: int,                    // 1 + open submenus
@@ -331,19 +332,19 @@ UI_State :: struct {
     platform_io:          UI_Platform_IO,
     edit_action_mapper:   UI_Edit_Action_Mapper_Proc, // nil -> ui_default_edit_action_mapper
     edit_action_data:     rawptr,
-    prims:                ^Prim_Buffer,               // Not owned, like the next one
+    prims:                ^base.Prim_Buffer,          // Not owned, like the next one
     text:                 ^Text_State,
     metrics:              UI_Metrics,                 // From the theme, each frame
-    focus_ring_color:     Color_Rgba8_Packed,         // From the theme, each frame
-    window:               OS_Window_Handle,
-    input:                ^Input_State,
-    events:               ^OS_Event_Queue,
+    focus_ring_color:     base.Color,                 // From the theme, each frame
+    window:               base.Window_Handle,
+    input:                ^base.Input_State,
+    events:               ^base.Event_Queue,
     viewport_size_px:     [2]f32,
     dpi_scale:            f32,
     dt_s:                 f32,
     animating:            bool,
     needs_redraw:         bool,
-    desired_cursor:       OS_Cursor,
+    desired_cursor:       base.Cursor,
     scrollbar_mode:       UI_Scrollbar_Mode,
     max_layer_used:       u8,                         // 0 -> a single pass over the boxes
 
@@ -362,25 +363,25 @@ UI_State :: struct {
     cur_capture_tab:      bool,
 
     // Decided once per frame, see ui_route_pointer
-    pointer_layer_min:    u8,    // Layers below this one ignore the pointer
-    pointer_floor_layer:  u8,    // Same, set by a tool
-    pointer_target_id:    UI_Id,
-    pointer_path:         [UI_POINTER_PATH_CAPACITY]UI_Id, // Target, then its ancestors
+    pointer_layer_min:    u8,      // Layers below this one ignore the pointer
+    pointer_floor_layer:  u8,      // Same, set by a tool
+    pointer_target_id:    base.Id,
+    pointer_path:         [UI_POINTER_PATH_CAPACITY]base.Id, // Target, then its ancestors
     pointer_path_count:   int,
-    wheel_target_id:      UI_Id, // Innermost one that can still move
+    wheel_target_id:      base.Id, // Innermost one that can still move
 
-    hot_id:               UI_Id,
-    frame_start_hot:      UI_Id,
-    active_id:            UI_Id,
-    frame_start_active:   UI_Id,
-    active_button:        Mouse_Button, // Holds active_id; .Left when nothing does
+    hot_id:               base.Id,
+    frame_start_hot:      base.Id,
+    active_id:            base.Id,
+    frame_start_active:   base.Id,
+    active_button:        base.Mouse_Button, // Holds active_id; .Left when nothing does
     active_drag_start_px: [2]f32,
     drag_start_value:     f64,   // For kit_drag
     menu:                 UI_Menu_State, // menu.odin
     context_layer_min:    u8,    // Like pointer_layer_min, but an open menu does not count
     tooltip:              UI_Tooltip_State,
-    focus_id:             UI_Id,
-    frame_start_focus:    UI_Id,
+    focus_id:             base.Id,
+    frame_start_focus:    base.Id,
     text_edit:            UI_Text_Edit_State,
     text_input_active:    bool,  // A caret was drawn this frame...
     text_input_pos_px:    [2]f32, // ...here: the input method window opens next to it
@@ -393,10 +394,10 @@ UI_State :: struct {
     focus_next_widget:    bool,
     focus_seen:           bool, // `focus_id` was submitted this frame
     focus_by_keyboard:    bool,
-    focus_anchor_id:      UI_Id, // Text field that just finished: Tab goes on from it
-    first_focus_id:       UI_Id,
-    last_focus_id:        UI_Id,
-    prev_focus_id:        UI_Id,
+    focus_anchor_id:      base.Id, // Text field that just finished: Tab goes on from it
+    first_focus_id:       base.Id,
+    last_focus_id:        base.Id,
+    prev_focus_id:        base.Id,
 
     // What an open popup or dialog blocks
     overlay_depth:        int,
@@ -462,9 +463,9 @@ ui_shutdown :: proc(ui: ^UI_State) {
 // Text & Primitive Shortcuts
 // =================================================================================================
 
-ui_push_primitive :: proc(ui: ^UI_State, primitive: Primitive_Instance) {
+ui_push_primitive :: proc(ui: ^UI_State, primitive: base.Primitive_Instance) {
     if ui != nil && ui.prims != nil {
-        prim_push(ui.prims, primitive)
+        base.prim_push(ui.prims, primitive)
     }
 }
 
@@ -483,7 +484,7 @@ ui_draw_text :: proc(
     ui:           ^UI_State,
     pos_px:       [2]f32,
     font_size_px: f32,
-    color:        Color_Rgba8_Packed,
+    color:        base.Color,
     text:         string,
     clip_px:      [4]f32  = {},
     font_id:      Font_Id = .Sans_400,
@@ -497,7 +498,7 @@ ui_draw_text_ellipsis :: proc(
     pos_px:         [2]f32,
     avail_width_px: f32,
     font_size_px:   f32,
-    color:          Color_Rgba8_Packed,
+    color:          base.Color,
     text:           string,
     clip_px:        [4]f32  = {},
     font_id:        Font_Id = .Sans_400,
@@ -536,11 +537,11 @@ ui_hash_combine :: proc(seed: u64, data: string) -> u64 {
 }
 
 @(require_results)
-ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) -> UI_Id {
+ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) -> base.Id {
     parent_seed: u64 = UI_HASH_SEED
     if ui.parent_depth > 0 {
         parent_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
-        if parent_id != UI_ID_NIL {
+        if parent_id != base.ID_NIL {
             parent_seed = u64(parent_id)
         }
     }
@@ -556,25 +557,25 @@ ui_id_from_string :: proc(ui: ^UI_State, text: string, loc := #caller_location) 
         loc_pair := [2]i32{ loc.line, loc.column }
         combined = hash.fnv64a(mem.any_to_bytes(loc_pair), combined)
     }
-    id := UI_Id(combined != 0 ? combined : 1)
+    id := base.Id(combined != 0 ? combined : 1)
     if ui.names != nil do ui_name_record(ui.names, id, text, INDEX_NONE, loc)
     return id
 }
 
 // Without formatting a string.
 @(require_results)
-ui_id_from_int :: proc(ui: ^UI_State, tag: string, index: int, loc := #caller_location) -> UI_Id {
+ui_id_from_int :: proc(ui: ^UI_State, tag: string, index: int, loc := #caller_location) -> base.Id {
     parent_seed: u64 = UI_HASH_SEED
     if ui.parent_depth > 0 {
         parent_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
-        if parent_id != UI_ID_NIL {
+        if parent_id != base.ID_NIL {
             parent_seed = u64(parent_id)
         }
     }
     combined := ui_hash_combine(parent_seed, tag)
     idx_u64  := u64(index)
     combined  = hash.fnv64a(mem.any_to_bytes(idx_u64), combined)
-    id := UI_Id(combined != 0 ? combined : 1)
+    id := base.Id(combined != 0 ? combined : 1)
     if ui.names != nil do ui_name_record(ui.names, id, tag, index, loc)
     return id
 }
@@ -592,7 +593,7 @@ ui_display_label :: proc(text: string) -> string {
 // =================================================================================================
 
 @(private = "file")
-ui_cache_slot_hash :: proc(id: UI_Id) -> u64 {
+ui_cache_slot_hash :: proc(id: base.Id) -> u64 {
     h := u64(id)
     h  = (h ~ (h >> 30)) * 0xbf58476d1ce4e5b9
     h  = (h ~ (h >> 27)) * 0x94d049bb133111eb
@@ -600,7 +601,7 @@ ui_cache_slot_hash :: proc(id: UI_Id) -> u64 {
 }
 
 @(private = "file")
-ui_rect_intersect_clip :: proc(r: UI_Rect, clip_px: [4]f32) -> UI_Rect {
+ui_rect_intersect_clip :: proc(r: base.Rect, clip_px: [4]f32) -> base.Rect {
     if clip_px.z <= clip_px.x || clip_px.w <= clip_px.y do return {}
 
     x0 := max(r.x_px, clip_px.x)
@@ -610,18 +611,18 @@ ui_rect_intersect_clip :: proc(r: UI_Rect, clip_px: [4]f32) -> UI_Rect {
 
     if x1 <= x0 || y1 <= y0 do return {}
 
-    return UI_Rect{ x_px = x0, y_px = y0, width_px = x1 - x0, height_px = y1 - y0 }
+    return base.Rect{ x_px = x0, y_px = y0, width_px = x1 - x0, height_px = y1 - y0 }
 }
 
 @(private = "file")
-ui_cache_get_entry :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, hit_rect: UI_Rect, ok: bool) {
-    if id == UI_ID_NIL || len(ui.rect_cache) == 0 do return {}, {}, false
+ui_cache_get_entry :: proc(ui: ^UI_State, id: base.Id) -> (rect: base.Rect, hit_rect: base.Rect, ok: bool) {
+    if id == base.ID_NIL || len(ui.rect_cache) == 0 do return {}, {}, false
     cap  := len(ui.rect_cache)
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
-        if entry.id == UI_ID_NIL do return {}, {}, false
+        if entry.id == base.ID_NIL do return {}, {}, false
         if entry.id == id        do return entry.rect, entry.hit_rect, true
         slot = (slot + 1) & mask
     }
@@ -629,21 +630,21 @@ ui_cache_get_entry :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, hit_rect
 }
 
 @(private = "file")
-ui_cache_get :: proc(ui: ^UI_State, id: UI_Id) -> (rect: UI_Rect, ok: bool) {
+ui_cache_get :: proc(ui: ^UI_State, id: base.Id) -> (rect: base.Rect, ok: bool) {
     cached_rect, _, found := ui_cache_get_entry(ui, id)
     return cached_rect, found
 }
 
 @(private = "file")
-ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, hit_rect: UI_Rect) -> (was_duplicate: bool) {
-    if id == UI_ID_NIL do return false
+ui_cache_put :: proc(ui: ^UI_State, id: base.Id, rect: base.Rect, hit_rect: base.Rect) -> (was_duplicate: bool) {
+    if id == base.ID_NIL do return false
     cap  := len(ui.rect_cache)
     assert(cap > 0, "ui_init must be called before ui_begin_frame")
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.rect_cache[slot]
-        if entry.id == UI_ID_NIL {
+        if entry.id == base.ID_NIL {
             entry^ = UI_Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect }
             return false
         }
@@ -657,26 +658,26 @@ ui_cache_put :: proc(ui: ^UI_State, id: UI_Id, rect: UI_Rect, hit_rect: UI_Rect)
 }
 
 @(require_results)
-ui_last_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
+ui_last_rect :: proc(ui: ^UI_State, id: base.Id) -> (base.Rect, bool) {
     return ui_cache_get(ui, id)
 }
 
 @(require_results)
-ui_last_hit_rect :: proc(ui: ^UI_State, id: UI_Id) -> (UI_Rect, bool) {
+ui_last_hit_rect :: proc(ui: ^UI_State, id: base.Id) -> (base.Rect, bool) {
     _, hit, ok := ui_cache_get_entry(ui, id)
     return hit, ok
 }
 
 @(private = "file")
-ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
-    assert(id != UI_ID_NIL)
+ui_scroll_get_or_create :: proc(ui: ^UI_State, id: base.Id) -> ^UI_Scroll_Entry {
+    assert(id != base.ID_NIL)
     cap  := len(ui.scroll_cache)
     assert(cap > 0, "ui_init must be called before ui_begin_frame")
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.scroll_cache[slot]
-        if entry.id == UI_ID_NIL {
+        if entry.id == base.ID_NIL {
             entry^ = UI_Scroll_Entry{ id = id }
             return entry
         }
@@ -691,14 +692,14 @@ ui_scroll_get_or_create :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
 }
 
 @(private)
-ui_scroll_entry_ptr :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
+ui_scroll_entry_ptr :: proc(ui: ^UI_State, id: base.Id) -> ^UI_Scroll_Entry {
     cap := len(ui.scroll_cache)
-    if cap == 0 || id == UI_ID_NIL do return nil
+    if cap == 0 || id == base.ID_NIL do return nil
     mask := u64(cap - 1)
     slot := ui_cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ui.scroll_cache[slot]
-        if entry.id == UI_ID_NIL do return nil
+        if entry.id == base.ID_NIL do return nil
         if entry.id == id        do return entry
         slot = (slot + 1) & mask
     }
@@ -706,7 +707,7 @@ ui_scroll_entry_ptr :: proc(ui: ^UI_State, id: UI_Id) -> ^UI_Scroll_Entry {
 }
 
 @(require_results)
-ui_scroll_info :: proc(ui: ^UI_State, id: UI_Id) -> (offset_px, content_px, view_px: [2]f32, ok: bool) {
+ui_scroll_info :: proc(ui: ^UI_State, id: base.Id) -> (offset_px, content_px, view_px: [2]f32, ok: bool) {
     entry := ui_scroll_entry_ptr(ui, id)
     if entry == nil do return {}, {}, {}, false
     return entry.offset_px, entry.content_px, entry.view_px, true
@@ -725,7 +726,7 @@ ui_anim_f32 :: proc(ui: ^UI_State, current: ^f32, target: f32, speed: f32 = 22.0
     return true
 }
 
-ui_anim_rect :: proc(ui: ^UI_State, current: ^UI_Rect, target: UI_Rect, speed: f32 = 24.0) -> bool {
+ui_anim_rect :: proc(ui: ^UI_State, current: ^base.Rect, target: base.Rect, speed: f32 = 24.0) -> bool {
     a := ui_anim_f32(ui, &current.x_px, target.x_px, speed, 0.5)
     b := ui_anim_f32(ui, &current.y_px, target.y_px, speed, 0.5)
     c := ui_anim_f32(ui, &current.width_px, target.width_px, speed, 0.5)
@@ -742,7 +743,7 @@ ui_anim_rect :: proc(ui: ^UI_State, current: ^UI_Rect, target: UI_Rect, speed: f
 ui_pick :: proc(ui: ^UI_State, pos_px: [2]f32) -> (target, scroller: i32, layer_min: u8) {
     layer_min = max(ui.prev_modal_layer, ui.pointer_floor_layer)
     for overlay in ui.prev_overlays[:ui.prev_overlay_count] {
-        if overlay.layer > layer_min && ui_rect_contains(overlay.rect, pos_px) {
+        if overlay.layer > layer_min && base.rect_contains(overlay.rect, pos_px) {
             layer_min = overlay.layer
         }
     }
@@ -757,7 +758,7 @@ ui_pick :: proc(ui: ^UI_State, pos_px: [2]f32) -> (target, scroller: i32, layer_
         wants_target   := layer > target_layer   && (.Clickable in box.flags || .Draggable in box.flags)
         wants_scroller := layer > scroller_layer && (box.flags & { .Scroll_X, .Scroll_Y, .Takes_Wheel } != {})
         if !wants_target && !wants_scroller do continue
-        if !ui_rect_contains(ui_rect_intersect_clip(box.rect, box.clip_px), pos_px) do continue
+        if !base.rect_contains(ui_rect_intersect_clip(box.rect, box.clip_px), pos_px) do continue
 
         if wants_target {
             target       = i32(box_idx)
@@ -796,15 +797,15 @@ ui_box_takes_wheel :: proc(ui: ^UI_State, box: ^UI_Box) -> bool {
 @(private = "file")
 ui_route_pointer :: proc(ui: ^UI_State) {
     ui.pointer_layer_min  = 0
-    ui.pointer_target_id  = UI_ID_NIL
+    ui.pointer_target_id  = base.ID_NIL
     ui.pointer_path_count = 0
-    ui.wheel_target_id    = UI_ID_NIL
+    ui.wheel_target_id    = base.ID_NIL
     ui.text_edit_blur     = false
 
     if ui.input.mouse_window == ui.window {
         target, scroller, layer_min := ui_pick(ui, ui.input.mouse_pos_px)
         ui.pointer_layer_min = layer_min
-        ui.pointer_target_id = ui.boxes[target].id if target != UI_BOX_NIL else UI_ID_NIL
+        ui.pointer_target_id = ui.boxes[target].id if target != UI_BOX_NIL else base.ID_NIL
 
         for box_idx := target; box_idx != UI_BOX_NIL && ui.pointer_path_count < UI_POINTER_PATH_CAPACITY; box_idx = ui.boxes[box_idx].parent {
             box := &ui.boxes[box_idx]
@@ -825,7 +826,7 @@ ui_route_pointer :: proc(ui: ^UI_State) {
     }
 
     // What was under the press, not under the mouse now.
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(base.EVENT_CAPACITY - 1)
     for event_idx := ui.events.head; event_idx != ui.events.tail; event_idx += 1 {
         event := &ui.events.items[event_idx & mask]
         if event.kind != .Mouse_Button || !event.is_down || event.window != ui.window do continue
@@ -837,9 +838,9 @@ ui_route_pointer :: proc(ui: ^UI_State) {
                 break
             }
         }
-        event.ui_target = ui.boxes[target].id if target != UI_BOX_NIL else UI_ID_NIL
+        event.ui_target = ui.boxes[target].id if target != UI_BOX_NIL else base.ID_NIL
         event.ui_layer  = layer
-        if ui.text_edit.id != UI_ID_NIL && event.ui_target != ui.text_edit.id && ui.pointer_floor_layer == 0 && ui.menu.id != ui.text_edit.id {
+        if ui.text_edit.id != base.ID_NIL && event.ui_target != ui.text_edit.id && ui.pointer_floor_layer == 0 && ui.menu.id != ui.text_edit.id {
             ui.text_edit_blur = true
         }
     }
@@ -847,20 +848,20 @@ ui_route_pointer :: proc(ui: ^UI_State) {
 
 // What a box must ask for to get each button.
 @(private = "file", rodata)
-UI_BUTTON_FLAGS := [Mouse_Button]UI_Box_Flags{
+UI_BUTTON_FLAGS := [base.Mouse_Button]UI_Box_Flags{
     .Left   = { .Clickable, .Draggable },
     .Middle = { .Takes_Middle },
     .Right  = { .Takes_Right },
 }
 
 @(private = "file")
-ui_consume_press :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags, hit_rect: UI_Rect) -> (pos_px: [2]f32, button: Mouse_Button, ok: bool) {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+ui_consume_press :: proc(ui: ^UI_State, id: base.Id, flags: UI_Box_Flags, hit_rect: base.Rect) -> (pos_px: [2]f32, button: base.Mouse_Button, ok: bool) {
+    mask := u32(base.EVENT_CAPACITY - 1)
     for event_idx := ui.events.head; event_idx != ui.events.tail; event_idx += 1 {
         event := &ui.events.items[event_idx & mask]
         if event.consumed || event.kind != .Mouse_Button || !event.is_down do continue
         if flags & UI_BUTTON_FLAGS[event.mouse_button] == {} || event.window != ui.window do continue
-        if event.ui_target != id && !(event.ui_target == UI_ID_NIL && ui_rect_contains(hit_rect, event.pos_px)) do continue
+        if event.ui_target != id && !(event.ui_target == base.ID_NIL && base.rect_contains(hit_rect, event.pos_px)) do continue
         event.consumed = true
         return event.pos_px, event.mouse_button, true
     }
@@ -873,9 +874,9 @@ ui_consume_press :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags, hit_rect
 
 ui_begin_frame :: proc(
     ui:              ^UI_State,
-    window:          OS_Window_Handle,
-    input:           ^Input_State,
-    events:          ^OS_Event_Queue,
+    window:          base.Window_Handle,
+    input:           ^base.Input_State,
+    events:          ^base.Event_Queue,
     viewport_width:  i32,
     viewport_height: i32,
     dpi_scale:       f32,
@@ -903,25 +904,25 @@ ui_begin_frame :: proc(
     ui.frame_start_hot          = ui.hot_id
     ui.frame_start_active       = ui.active_id
     ui.frame_start_focus        = ui.focus_id
-    ui.hot_id                   = UI_ID_NIL
+    ui.hot_id                   = base.ID_NIL
 
     ui.focus_step        = 0
     ui.focus_step_event  = events.tail
     ui.focus_next_widget = false
     ui.focus_seen        = false
-    ui.first_focus_id    = UI_ID_NIL
-    ui.last_focus_id     = UI_ID_NIL
-    ui.prev_focus_id     = UI_ID_NIL
+    ui.first_focus_id    = base.ID_NIL
+    ui.last_focus_id     = base.ID_NIL
+    ui.prev_focus_id     = base.ID_NIL
     ui.text_edit.stepped = false
     ui.text_input_active = false
-    ui.tooltip.id        = UI_ID_NIL
+    ui.tooltip.id        = base.ID_NIL
 
     ui.overlay_depth     = 0
     ui.cur_overlay_count = 0
     ui.cur_modal_layer   = 0
 
     if !ui.prev_capture_tab {
-        mask := u32(OS_EVENT_CAPACITY - 1)
+        mask := u32(base.EVENT_CAPACITY - 1)
         for event_idx := events.head; event_idx != events.tail; event_idx += 1 {
             event := &events.items[event_idx & mask]
             if event.consumed || event.kind != .Key || !event.is_down || event.key != .Tab do continue
@@ -930,13 +931,13 @@ ui_begin_frame :: proc(
             ui.focus_step        = -1 if .Shift in event.modifiers else +1
             ui.focus_step_event  = event_idx
             ui.focus_by_keyboard = true
-            if ui.focus_id == UI_ID_NIL do ui.focus_id = ui.focus_anchor_id
+            if ui.focus_id == base.ID_NIL do ui.focus_id = ui.focus_anchor_id
             break
         }
     }
 
     ui_route_pointer(ui) // Last use of the previous frame's boxes
-    ui.context_layer_min = max(ui.menu.layer, ui.pointer_floor_layer) if ui.menu.id != UI_ID_NIL else ui.pointer_layer_min
+    ui.context_layer_min = max(ui.menu.layer, ui.pointer_floor_layer) if ui.menu.id != base.ID_NIL else ui.pointer_layer_min
     ui.menu.stepped      = false
 
     // The nil box is magenta, in case it is ever drawn.
@@ -947,11 +948,11 @@ ui_begin_frame :: proc(
     ui.boxes[UI_BOX_NIL]     = {}
     ui.box_draws[UI_BOX_NIL] = UI_Box_Draw{
         style = UI_Box_Style{
-            fill_color = rgba8(255, 0, 255, 255),
+            fill_color = base.rgba8(255, 0, 255, 255),
         },
     }
     ui.boxes[UI_BOX_ROOT] = UI_Box{
-        id               = UI_Id(0x524f4f545f554930),
+        id               = base.Id(0x524f4f545f554930),
         parent           = UI_BOX_NIL,
         first_child      = UI_BOX_NIL,
         last_child       = UI_BOX_NIL,
@@ -974,7 +975,7 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
     assert(ui.parent_depth == 1, "unbalanced UI container push/pop")
 
     // Tab wraps, and starts over when the focused widget is gone or behind a modal.
-    if ui.first_focus_id != UI_ID_NIL {
+    if ui.first_focus_id != base.ID_NIL {
         if ui.focus_step == +1 && (ui.focus_next_widget || !ui.focus_seen) {
             ui.focus_id = ui.first_focus_id
         } else if ui.focus_step == -1 {
@@ -983,16 +984,16 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
     }
 
     if ui.active_button not_in ui.input.mouse_down {
-        ui.active_id     = UI_ID_NIL
+        ui.active_id     = base.ID_NIL
         ui.active_button = .Left
     }
 
     // The edited field was not submitted: free the buffer.
-    if ui.text_edit.id != UI_ID_NIL && !ui.text_edit.stepped {
-        if ui.focus_id == ui.text_edit.id do ui.focus_id = UI_ID_NIL
-        ui.text_edit.id = UI_ID_NIL
+    if ui.text_edit.id != base.ID_NIL && !ui.text_edit.stepped {
+        if ui.focus_id == ui.text_edit.id do ui.focus_id = base.ID_NIL
+        ui.text_edit.id = base.ID_NIL
     }
-    if !ui.menu.stepped do ui.menu.id = UI_ID_NIL // Its owner is gone
+    if !ui.menu.stepped do ui.menu.id = base.ID_NIL // Its owner is gone
 
     ui_layout_solve(ui)
 
@@ -1106,12 +1107,12 @@ ui_pop_parent :: proc(ui: ^UI_State) {
 ui_push_container :: proc(
     ui:            ^UI_State,
     axis:          UI_Axis,
-    desc:          UI_Box_Desc    = {},
+    desc:          UI_Box_Desc      = {},
     loc            := #caller_location,
-    floating_rect: Maybe(UI_Rect) = nil,
+    floating_rect: Maybe(base.Rect) = nil,
 ) -> bool {
     assert(.Floating not_in desc.flags, "pass a floating_rect instead of .Floating")
-    id    := desc.id_override if desc.id_override != UI_ID_NIL else ui_id_from_string(ui, desc.id, loc)
+    id    := desc.id_override if desc.id_override != base.ID_NIL else ui_id_from_string(ui, desc.id, loc)
     flags := desc.flags | ui_draw_flags_from_style(desc.style)
     rect, is_floating := floating_rect.?
     if is_floating do flags += { .Floating }
@@ -1191,12 +1192,12 @@ ui_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -
 }
 
 @(private = "file")
-ui_pop_floating :: proc(ui: ^UI_State, _: UI_Rect, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
+ui_pop_floating :: proc(ui: ^UI_State, _: base.Rect, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
     if entered do ui_pop_parent(ui)
 }
 
 @(deferred_in_out = ui_pop_floating)
-ui_floating_col :: proc(ui: ^UI_State, rect: UI_Rect, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+ui_floating_col :: proc(ui: ^UI_State, rect: base.Rect, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
     return ui_push_container(ui, .Col, desc, loc, rect)
 }
 
@@ -1223,7 +1224,7 @@ ui_has_modal :: proc(ui: ^UI_State) -> bool {
 }
 
 @(private = "file")
-ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Rect, _: UI_Box_Desc, _: bool, _: runtime.Source_Code_Location, entered: bool) {
+ui_pop_overlay :: proc(ui: ^UI_State, _: base.Rect, _: UI_Box_Desc, _: bool, _: runtime.Source_Code_Location, entered: bool) {
     if entered {
         assert(ui.overlay_depth > 0, "UI overlay stack underflow")
         ui.overlay_depth -= 1
@@ -1234,7 +1235,7 @@ ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Rect, _: UI_Box_Desc, _: bool, _: ru
 
 // On top, never clipped by a scroll box. `modal` blocks everything below.
 @(deferred_in_out = ui_pop_overlay)
-ui_overlay :: proc(ui: ^UI_State, rect: UI_Rect, desc: UI_Box_Desc = {}, modal := false, loc := #caller_location) -> bool {
+ui_overlay :: proc(ui: ^UI_State, rect: base.Rect, desc: UI_Box_Desc = {}, modal := false, loc := #caller_location) -> bool {
     ui.overlay_depth += 1
     if ui.cur_overlay_count < UI_OVERLAY_CAPACITY && rect.width_px > 0 && rect.height_px > 0 {
         ui.cur_overlays[ui.cur_overlay_count] = UI_Overlay{ rect = rect, layer = ui_layer(ui) }
@@ -1265,11 +1266,11 @@ ui_scroll_row :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_loca
 }
 
 // For a widget that knows its new size before layout does, or scrolling is clamped to last frame's.
-ui_scroll_set_content :: proc(ui: ^UI_State, id: UI_Id, content_px: [2]f32) {
+ui_scroll_set_content :: proc(ui: ^UI_State, id: base.Id, content_px: [2]f32) {
     ui_scroll_get_or_create(ui, id).content_px = content_px
 }
 
-ui_scroll_set_x :: proc(ui: ^UI_State, id: UI_Id, offset_x_px: f32) {
+ui_scroll_set_x :: proc(ui: ^UI_State, id: base.Id, offset_x_px: f32) {
     entry := ui_scroll_get_or_create(ui, id)
     prev  := entry.offset_px.x
     entry.offset_px.x = clamp(offset_x_px, 0, max(entry.content_px.x - entry.view_px.x, 0))
@@ -1278,7 +1279,7 @@ ui_scroll_set_x :: proc(ui: ^UI_State, id: UI_Id, offset_x_px: f32) {
     }
 }
 
-ui_scroll_set_y :: proc(ui: ^UI_State, id: UI_Id, offset_y_px: f32) {
+ui_scroll_set_y :: proc(ui: ^UI_State, id: base.Id, offset_y_px: f32) {
     entry := ui_scroll_get_or_create(ui, id)
     prev  := entry.offset_px.y
     entry.offset_px.y = clamp(offset_y_px, 0, max(entry.content_px.y - entry.view_px.y, 0))
@@ -1288,7 +1289,7 @@ ui_scroll_set_y :: proc(ui: ^UI_State, id: UI_Id, offset_y_px: f32) {
 }
 
 // Just enough to show [top_px, bottom_px) of the content.
-ui_scroll_show_range :: proc(ui: ^UI_State, id: UI_Id, top_px, bottom_px: f32) {
+ui_scroll_show_range :: proc(ui: ^UI_State, id: base.Id, top_px, bottom_px: f32) {
     offset_px, _, view_px, has_scroll := ui_scroll_info(ui, id)
     if !has_scroll || view_px.y <= 0 do return
     if top_px < offset_px.y {
@@ -1307,10 +1308,10 @@ ui_spacer :: proc(ui: ^UI_State, weight: f32 = 1.0, loc := #caller_location) {
 
 // Makes `id` a Tab stop. Tables and trees call it themselves, the rest goes through ui_interact.
 @(require_results)
-ui_focusable :: proc(ui: ^UI_State, id: UI_Id) -> (focused: bool) {
+ui_focusable :: proc(ui: ^UI_State, id: base.Id) -> (focused: bool) {
     if !ui_keyboard_allowed(ui) do return false
 
-    if ui.first_focus_id == UI_ID_NIL do ui.first_focus_id = id
+    if ui.first_focus_id == base.ID_NIL do ui.first_focus_id = id
     if ui.focus_id == id              do ui.focus_seen = true
 
     if ui.focus_step == +1 && ui.focus_next_widget {
@@ -1320,7 +1321,7 @@ ui_focusable :: proc(ui: ^UI_State, id: UI_Id) -> (focused: bool) {
         ui.focus_step        = 0
     } else if ui.focus_step == +1 && ui.focus_id == id {
         ui.focus_next_widget = true
-    } else if ui.focus_step == -1 && ui.focus_id == id && ui.prev_focus_id != UI_ID_NIL {
+    } else if ui.focus_step == -1 && ui.focus_id == id && ui.prev_focus_id != base.ID_NIL {
         ui.focus_id   = ui.prev_focus_id // First widget: ui_end_frame wraps to the last
         ui.focus_step = 0
     }
@@ -1332,7 +1333,7 @@ ui_focusable :: proc(ui: ^UI_State, id: UI_Id) -> (focused: bool) {
 
 // Uses last frame's rect.
 @(require_results)
-ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal {
+ui_interact :: proc(ui: ^UI_State, id: base.Id, flags: UI_Box_Flags) -> UI_Signal {
     rect, hit_rect, has_rect := ui_cache_get_entry(ui, id)
     sig := UI_Signal{ prev_rect = rect }
 
@@ -1342,9 +1343,9 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
     pointer_interactive := .Clickable in flags || .Draggable in flags
     if has_rect && pointer_interactive {
         can_hit := hit_rect.width_px > 0 && hit_rect.height_px > 0 && ui_pointer_allowed(ui)
-        inside  := can_hit && ui.input.mouse_window == ui.window && ui_rect_contains(hit_rect, ui.input.mouse_pos_px)
-        if inside && (ui.active_id == UI_ID_NIL || ui.active_id == id) {
-            sig.hovered        = ui.pointer_target_id == id || ui.pointer_target_id == UI_ID_NIL
+        inside  := can_hit && ui.input.mouse_window == ui.window && base.rect_contains(hit_rect, ui.input.mouse_pos_px)
+        if inside && (ui.active_id == base.ID_NIL || ui.active_id == id) {
+            sig.hovered        = ui.pointer_target_id == id || ui.pointer_target_id == base.ID_NIL
             sig.hovered_within = sig.hovered
             for path_idx in 0 ..< ui.pointer_path_count {
                 if ui.pointer_path[path_idx] == id do sig.hovered_within = true
@@ -1352,7 +1353,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
             if sig.hovered do ui.hot_id = id
         }
 
-        if can_hit && ui.active_id == UI_ID_NIL {
+        if can_hit && ui.active_id == base.ID_NIL {
             if down_pos_px, button, ok := ui_consume_press(ui, id, flags, hit_rect); ok {
                 ui.active_id            = id
                 ui.active_button        = button
@@ -1367,7 +1368,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
         if ui.active_id == id {
             sig.active = true
             sig.button = ui.active_button
-            up_pos_px, _, went_up := input_consume_mouse_button(ui.events, ui.window, ui.active_button, false)
+            up_pos_px, _, went_up := base.input_consume_mouse_button(ui.events, ui.window, ui.active_button, false)
             if .Draggable in flags {
                 // From the press to the release, not from last frame's mouse: a fast mouse covers many px in between.
                 from_px := ui.active_drag_start_px if sig.pressed else ui.input.prev_mouse_pos_px
@@ -1378,11 +1379,11 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
                 sig.drag_total_px = to_px - ui.active_drag_start_px
             }
             if went_up {
-                ui.active_id     = UI_ID_NIL
+                ui.active_id     = base.ID_NIL
                 ui.active_button = .Left
                 sig.active       = false
                 sig.released     = true
-                if .Clickable in flags && can_hit && ui_rect_contains(hit_rect, up_pos_px) {
+                if .Clickable in flags && can_hit && base.rect_contains(hit_rect, up_pos_px) {
                     sig.clicked = true
                 }
             }
@@ -1401,7 +1402,7 @@ ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal 
         ui.desired_cursor = .IBeam
     }
     if sig.focused && !owns_menu && .Clickable in flags && .Editable not_in flags {
-        if input_consume_key_press(ui.events, .Space) || input_consume_key_press(ui.events, .Enter) {
+        if base.input_consume_key_press(ui.events, .Space) || base.input_consume_key_press(ui.events, .Enter) {
             sig.clicked = true
         }
     }
@@ -1718,10 +1719,10 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
 
 // Rounds edges, not sizes: neighbours share an edge, so rows of 27.5 px neither overlap nor leave a gap.
 @(private = "file")
-ui_snap_rect :: proc(pos_px, size_px: [2]f32) -> UI_Rect {
+ui_snap_rect :: proc(pos_px, size_px: [2]f32) -> base.Rect {
     x0 := math.round(pos_px.x)
     y0 := math.round(pos_px.y)
-    return UI_Rect{
+    return base.Rect{
         x_px      = x0,
         y_px      = y0,
         width_px  = math.round(pos_px.x + size_px.x) - x0,
@@ -1954,13 +1955,13 @@ ui_box_content_clip :: proc(ui: ^UI_State, box: ^UI_Box) -> [4]f32 {
 }
 
 // As one primitive, also for custom draw procs.
-ui_draw_surface :: proc(ui: ^UI_State, rect: UI_Rect, clip_px: [4]f32, style: ^UI_Box_Style, parts: UI_Box_Flags) {
+ui_draw_surface :: proc(ui: ^UI_State, rect: base.Rect, clip_px: [4]f32, style: ^UI_Box_Style, parts: UI_Box_Flags) {
     draw_bg     := .Draw_Background in parts
     draw_border := .Draw_Border in parts
     draw_shadow := .Draw_Shadow in parts
     if !draw_bg && !draw_border && !draw_shadow do return
     scale := ui.dpi_scale
-    ui_push_primitive(ui, Primitive_Instance{
+    ui_push_primitive(ui, base.Primitive_Instance{
         pos_px           = { rect.x_px, rect.y_px },
         size_px          = { rect.width_px, rect.height_px },
         radii_px         = style.radii_lp * scale,
@@ -2060,7 +2061,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                         box.text_overflow == .Ellipsis_Middle,
                     )
                     is_hovered := ui.input.mouse_window == ui.window && box.layer >= ui.pointer_layer_min
-                    if is_hovered && ui_rect_contains(ui_rect_intersect_clip(rect, text_clip), ui.input.mouse_pos_px) {
+                    if is_hovered && base.rect_contains(ui_rect_intersect_clip(rect, text_clip), ui.input.mouse_pos_px) {
                         cut_text = box_idx
                     }
                 } else {
@@ -2070,11 +2071,11 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
 
             // Magenta = outside its parent, amber = id used twice.
             if draw.debug_hits != {} {
-                diag_color := rgba8(255, 32, 160, 235) if (.Highlight_Overflow in draw.debug_hits) else rgba8(255, 196, 0, 235)
-                ui_push_primitive(ui, Primitive_Instance{
+                diag_color := base.rgba8(255, 32, 160, 235) if (.Highlight_Overflow in draw.debug_hits) else base.rgba8(255, 196, 0, 235)
+                ui_push_primitive(ui, base.Primitive_Instance{
                     pos_px       = { rect.x_px, rect.y_px },
                     size_px      = { max(rect.width_px, 2.0), max(rect.height_px, 2.0) },
-                    borders_px   = borders_all(max(2.0 * scale, 1.0)),
+                    borders_px   = base.borders_all(max(2.0 * scale, 1.0)),
                     clip_px      = { 0, 0, ui.viewport_size_px.x, ui.viewport_size_px.y },
                     border_color = diag_color,
                     kind         = .Rect,
@@ -2087,11 +2088,11 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
             box     := &ui.boxes[ring_box]
             grow_px := math.round(2.0 * scale)
             radii   := ui.box_draws[ring_box].style.radii_lp * scale
-            ui_push_primitive(ui, Primitive_Instance{
+            ui_push_primitive(ui, base.Primitive_Instance{
                 pos_px       = { box.rect.x_px - grow_px, box.rect.y_px - grow_px },
                 size_px      = { box.rect.width_px + grow_px * 2, box.rect.height_px + grow_px * 2 },
                 radii_px     = radii + ([4]f32{ grow_px, grow_px, grow_px, grow_px } if radii != {} else {}),
-                borders_px   = borders_all(max(math.round(1.25 * scale), 1.0)),
+                borders_px   = base.borders_all(max(math.round(1.25 * scale), 1.0)),
                 clip_px      = box.clip_px,
                 border_color = ui.focus_ring_color,
                 kind         = .Rect,
@@ -2101,15 +2102,15 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
 
     tip    := &ui.tooltip
     box    := &ui.boxes[cut_text]
-    cut_id := box.id if cut_text != int(UI_BOX_NIL) else UI_ID_NIL
+    cut_id := box.id if cut_text != int(UI_BOX_NIL) else base.ID_NIL
     if cut_id != tip.cut_id do ui.needs_redraw = true
     tip.cut_id = cut_id
-    if cut_id != UI_ID_NIL {
+    if cut_id != base.ID_NIL {
         draw           := &ui.box_draws[cut_text]
         pad_x_px       := box.pad_lp.x * scale
         tip.cut_rect    = { box.rect.x_px + pad_x_px, box.rect.y_px, box.rect.width_px - pad_x_px, box.rect.height_px }
         tip.cut_font_id = draw.style.font_id
         tip.cut_font_lp = draw.style.font_size_lp
-        tip.cut_text    = text_buf_make(UI_TOOLTIP_TEXT_MAX, draw.text)
+        tip.cut_text    = base.text_buf_make(UI_TOOLTIP_TEXT_MAX, draw.text)
     }
 }

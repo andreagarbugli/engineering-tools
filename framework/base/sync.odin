@@ -1,9 +1,9 @@
-package framework
+package base
 
 /*
 1. Option A (Pool Handle Ring) vs Option B (In-Place Reserve/Commit) — Which Is Better?
 You actually don’t need a flag or two implementations — one SPSC_Ring($T, $N) covers all three:
-By-value (spsc_push/spsc_pop): Best for small/medium PODs (Analysis_Job, OS_Event, infrequent Analysis_Report). Simplest.
+By-value (spsc_push/spsc_pop): Best for small/medium PODs (Analysis_Job, Event, infrequent Analysis_Report). Simplest.
 Option B (spsc_reserve/spsc_commit + spsc_peek/spsc_consume): Just 4 extra procs on the same SPSC_Ring($T, $N) (in fact spsc_push/spsc_pop are 3-line wrappers around them). Best for ordered FIFO large payloads (audio/telemetry frames) — zero copy, no external pool.
 Option A (SPSC_Ring(u32, N) + external slab/pool): Same SPSC_Ring instantiated with T = u32. Only needed when items must be freed out-of-order (e.g., holding onto packet #3 while releasing packets #4–#9 — a FIFO ring can’t free slot 3 out of order).
 */

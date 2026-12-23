@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Demo: docking, with every option of Dock_UI_Desc
@@ -63,8 +64,8 @@ draw_layout_block :: proc(kit: fw.UI_Kit, label: string, width: fw.UI_Size, heig
 	style := fw.UI_Box_Style{
 		fill_color    = kit.theme.lime if accent else kit.theme.face1,
 		border_color  = kit.theme.edge2,
-		borders_px    = fw.borders_all(1),
-		radii_lp      = fw.radii_all(6),
+		borders_px    = base.borders_all(1),
+		radii_lp      = base.radii_all(6),
 		font_id       = .Mono_500,
 		font_size_lp  = 11.5,
 		text_centered = true,
@@ -201,7 +202,7 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 
 	gap_phys_px := kit.theme.gap_lp * scale
 	dock_top_px := TOPBAR_H_LP * scale
-	dock_bounds := fw.UI_Rect{
+	dock_bounds := base.Rect{
 		x_px      = gap_phys_px,
 		y_px      = dock_top_px,
 		width_px  = max(host.ui.viewport_size_px.x - gap_phys_px * 2, 0),

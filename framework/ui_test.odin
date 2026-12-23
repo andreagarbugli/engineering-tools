@@ -2,6 +2,7 @@ package framework
 
 import "core:fmt"
 import "core:testing"
+import "base"
 
 // =================================================================================================
 // UI tests without a window or a GPU: rules that are easy to break and hard to see on screen
@@ -10,12 +11,12 @@ import "core:testing"
 @(private = "file")
 Test_Rig :: struct {
     ui:     UI_State,
-    input:  Input_State,
-    events: OS_Event_Queue,
+    input:  base.Input_State,
+    events: base.Event_Queue,
     theme:  UI_Theme,
 }
 
-@(private = "file") TEST_WINDOW :: OS_Window_Handle{ index = 1, gen = 1 } // Never opened, only compared
+@(private = "file") TEST_WINDOW :: base.Window_Handle{ index = 1, gen = 1 } // Never opened, only compared
 @(private = "file") TEST_W_PX   :: i32(800)
 @(private = "file") TEST_H_PX   :: i32(600)
 
@@ -36,7 +37,7 @@ rig_destroy :: proc(rig: ^Test_Rig) {
 
 @(private = "file")
 rig_begin :: proc(rig: ^Test_Rig) -> UI_Kit {
-    input_begin_frame(&rig.input, &rig.events)
+    base.input_begin_frame(&rig.input, &rig.events)
     ui_begin_frame(&rig.ui, TEST_WINDOW, &rig.input, &rig.events, TEST_W_PX, TEST_H_PX, 1.0)
     return kit_make(&rig.ui, &rig.theme)
 }
@@ -44,42 +45,42 @@ rig_begin :: proc(rig: ^Test_Rig) -> UI_Kit {
 @(private = "file")
 rig_end :: proc(rig: ^Test_Rig) {
     _ = ui_end_frame(&rig.ui)
-    input_end_frame(&rig.events)
+    base.input_end_frame(&rig.events)
 }
 
 @(private = "file")
 rig_move :: proc(rig: ^Test_Rig, pos_px: [2]f32) {
-    os_event_push(&rig.events, OS_Event{ kind = .Mouse_Move, window = TEST_WINDOW, pos_px = pos_px })
+    base.event_push(&rig.events, base.Event{ kind = .Mouse_Move, window = TEST_WINDOW, pos_px = pos_px })
 }
 
 @(private = "file")
-rig_button :: proc(rig: ^Test_Rig, pos_px: [2]f32, is_down: bool, button: Mouse_Button = .Left) {
-    os_event_push(&rig.events, OS_Event{ kind = .Mouse_Button, window = TEST_WINDOW, mouse_button = button, is_down = is_down, pos_px = pos_px })
+rig_button :: proc(rig: ^Test_Rig, pos_px: [2]f32, is_down: bool, button: base.Mouse_Button = .Left) {
+    base.event_push(&rig.events, base.Event{ kind = .Mouse_Button, window = TEST_WINDOW, mouse_button = button, is_down = is_down, pos_px = pos_px })
 }
 
 @(private = "file")
 rig_wheel :: proc(rig: ^Test_Rig, pos_px: [2]f32, notches: f32) {
-    os_event_push(&rig.events, OS_Event{ kind = .Mouse_Wheel, window = TEST_WINDOW, pos_px = pos_px, wheel_delta = { 0, notches } })
+    base.event_push(&rig.events, base.Event{ kind = .Mouse_Wheel, window = TEST_WINDOW, pos_px = pos_px, wheel_delta = { 0, notches } })
 }
 
 @(private = "file")
-rig_key :: proc(rig: ^Test_Rig, key: Key_Code, modifiers: Key_Modifier_Set = {}) {
-    os_event_push(&rig.events, OS_Event{ kind = .Key, window = TEST_WINDOW, key = key, is_down = true, modifiers = modifiers })
-    os_event_push(&rig.events, OS_Event{ kind = .Key, window = TEST_WINDOW, key = key, modifiers = modifiers })
+rig_key :: proc(rig: ^Test_Rig, key: base.Key_Code, modifiers: base.Key_Modifier_Set = {}) {
+    base.event_push(&rig.events, base.Event{ kind = .Key, window = TEST_WINDOW, key = key, is_down = true, modifiers = modifiers })
+    base.event_push(&rig.events, base.Event{ kind = .Key, window = TEST_WINDOW, key = key, modifiers = modifiers })
 }
 
 @(private = "file")
 rig_type :: proc(rig: ^Test_Rig, text: string) {
-    for ch in text do os_event_push(&rig.events, OS_Event{ kind = .Text_Char, window = TEST_WINDOW, codepoint = ch })
+    for ch in text do base.event_push(&rig.events, base.Event{ kind = .Text_Char, window = TEST_WINDOW, codepoint = ch })
 }
 
 @(test)
 test_input_queue_keeps_the_button_up_after_many_moves :: proc(t: ^testing.T) {
-    queue: OS_Event_Queue
-    for step in 0 ..< OS_EVENT_CAPACITY * 2 {
-        os_event_push(&queue, OS_Event{ kind = .Mouse_Move, window = TEST_WINDOW, pos_px = { f32(step), 0 } })
+    queue: base.Event_Queue
+    for step in 0 ..< base.EVENT_CAPACITY * 2 {
+        base.event_push(&queue, base.Event{ kind = .Mouse_Move, window = TEST_WINDOW, pos_px = { f32(step), 0 } })
     }
-    os_event_push(&queue, OS_Event{ kind = .Mouse_Button, window = TEST_WINDOW, mouse_button = .Left })
+    base.event_push(&queue, base.Event{ kind = .Mouse_Button, window = TEST_WINDOW, mouse_button = .Left })
     testing.expect_value(t, queue.tail - queue.head, u32(2))
 }
 
@@ -100,14 +101,14 @@ test_ui_too_many_boxes_are_skipped_and_counted :: proc(t: ^testing.T) {
 test_ui_layout_wraps_and_reports_mistakes :: proc(t: ^testing.T) {
     rig := rig_make()
     defer rig_destroy(rig)
-    prims: Prim_Buffer
-    prim_init(&prims, 256)
-    defer prim_shutdown(&prims)
+    prims: base.Prim_Buffer
+    base.prim_init(&prims, 256)
+    defer base.prim_shutdown(&prims)
     rig.ui.prims       = &prims
     rig.ui.debug_flags = { .Highlight_Overflow, .Highlight_Duplicate_Ids }
 
     kit := rig_begin(rig)
-    ids: [4]UI_Id
+    ids: [4]base.Id
     if kit_row(kit, { id = "wrap", width = size_lp(200), gap_lp = 8, flags = { .Wrap_Children } }) {
         for &id, i in ids {
             id = ui_id_from_int(kit.ui, "item", i)
@@ -161,7 +162,7 @@ test_ui_pointer_goes_to_the_topmost_box :: proc(t: ^testing.T) {
 
 @(test)
 test_field_never_loses_an_edit :: proc(t: ^testing.T) {
-    Scene :: struct { number: f32, period: u32, ids: [2]UI_Id }
+    Scene :: struct { number: f32, period: u32, ids: [2]base.Id }
     frame :: proc(rig: ^Test_Rig, scene: ^Scene) {
         kit := rig_begin(rig)
         if kit_col(kit, { id = "fields", width = size_lp(300) }) {
@@ -359,7 +360,7 @@ test_canvas_is_exact_an_hour_in_at_one_ns_per_px :: proc(t: ^testing.T) {
 
 // Which glass primitives need a copy of the scene, and of which part.
 @(private = "file")
-glass_copies :: proc(prims: []Primitive_Instance) -> (at: bit_set[0 ..< 64; u64], regions: [RHI_SCENE_COPY_COUNT_MAX][4]f32) {
+glass_copies :: proc(prims: []base.Primitive_Instance) -> (at: bit_set[0 ..< 64; u64], regions: [RHI_SCENE_COPY_COUNT_MAX][4]f32) {
     plan: Scene_Copy_Plan
     for prim, prim_idx in prims {
         if .Glass not_in prim.flags do continue
@@ -372,19 +373,19 @@ glass_copies :: proc(prims: []Primitive_Instance) -> (at: bit_set[0 ..< 64; u64]
 
 @(test)
 test_glass_copies_only_when_something_new_is_behind_it :: proc(t: ^testing.T) {
-    rect  :: proc(x, y, w, h: f32) -> Primitive_Instance { return { pos_px = { x, y }, size_px = { w, h }, fill_color = rgba8(255, 255, 255, 255), kind = .Rect } }
-    glass :: proc(x, y, w, h: f32) -> Primitive_Instance { return { pos_px = { x, y }, size_px = { w, h }, inset_px = 10, kind = .Image, flags = { .Glass }, tex_slot = RHI_TEXTURE_SLOT_SCENE } }
+    rect  :: proc(x, y, w, h: f32) -> base.Primitive_Instance { return { pos_px = { x, y }, size_px = { w, h }, fill_color = base.rgba8(255, 255, 255, 255), kind = .Rect } }
+    glass :: proc(x, y, w, h: f32) -> base.Primitive_Instance { return { pos_px = { x, y }, size_px = { w, h }, inset_px = 10, kind = .Image, flags = { .Glass }, tex_slot = RHI_TEXTURE_SLOT_SCENE } }
 
-    apart := [?]Primitive_Instance{ rect(0, 0, 1000, 800), glass(100, 100, 200, 200), rect(120, 120, 50, 20), glass(400, 100, 200, 200), glass(100, 400, 200, 200) }
+    apart := [?]base.Primitive_Instance{ rect(0, 0, 1000, 800), glass(100, 100, 200, 200), rect(120, 120, 50, 20), glass(400, 100, 200, 200), glass(100, 400, 200, 200) }
     at, regions := glass_copies(apart[:])
     testing.expect_value(t, at, bit_set[0 ..< 64; u64]{ 1 })
     testing.expect_value(t, regions[0], [4]f32{ 89, 89, 611, 611 }) // The blur reaches 10 px out, the filter one more
 
-    stacked := [?]Primitive_Instance{ rect(0, 0, 1000, 800), glass(100, 100, 200, 200), glass(250, 250, 200, 200), glass(400, 400, 200, 200) }
+    stacked := [?]base.Primitive_Instance{ rect(0, 0, 1000, 800), glass(100, 100, 200, 200), glass(250, 250, 200, 200), glass(400, 400, 200, 200) }
     at, _ = glass_copies(stacked[:])
     testing.expect_value(t, at, bit_set[0 ..< 64; u64]{ 1, 2, 3 })
 
-    many: [20]Primitive_Instance
+    many: [20]base.Primitive_Instance
     for &prim, prim_idx in many do prim = glass(100 + f32(prim_idx) * 10, 100, 200, 200)
     at, _ = glass_copies(many[:])
     testing.expect_value(t, card(at), RHI_SCENE_COPY_COUNT_MAX)
@@ -403,23 +404,23 @@ test_glyph_atlas_grows_and_keeps_its_glyphs :: proc(t: ^testing.T) {
     text_state: Text_State
     text_init(&text_state)
     defer text_shutdown(&text_state)
-    prims: Prim_Buffer
-    prim_init(&prims, 256)
-    defer prim_shutdown(&prims)
+    prims: base.Prim_Buffer
+    base.prim_init(&prims, 256)
+    defer base.prim_shutdown(&prims)
 
     atlas := &text_state.atlas_packer
     first_px: [2]f32
     for size_idx in 0 ..< 60 {
-        prim_reset(&prims)
+        base.prim_reset(&prims)
         _ = text_draw(&text_state, &prims, { 0, 10 }, 40 + f32(size_idx), 0, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", {}, .Sans_600)
         if size_idx == 0 do first_px = prims.items[0].uv_rect.xy * f32(atlas.width_px)
-        if atlas.width_px > GLYPH_ATLAS_SIZE_START_PX do break
+        if atlas.width_px > base.GLYPH_ATLAS_SIZE_START_PX do break
     }
-    testing.expect_value(t, atlas.width_px, GLYPH_ATLAS_SIZE_START_PX * 2)
+    testing.expect_value(t, atlas.width_px, base.GLYPH_ATLAS_SIZE_START_PX * 2)
 
     // The very first glyph is still at its pixels, so drawing it again rasterizes nothing.
     glyph_count := text_state.glyph_cache_count
-    prim_reset(&prims)
+    base.prim_reset(&prims)
     _ = text_draw(&text_state, &prims, { 0, 10 }, 40, 0, "A", {}, .Sans_600)
     testing.expect_value(t, text_state.glyph_cache_count, glyph_count)
     testing.expect_value(t, prims.items[0].uv_rect.xy * f32(atlas.width_px), first_px)

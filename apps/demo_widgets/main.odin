@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:slice"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Demo: every widget
@@ -16,7 +17,7 @@ Sample_Mode :: enum u8 {
 }
 
 Sample_Device_Config :: struct {
-	label:       fw.Text_Buf(48) `ui:"Device Label"`,
+	label:       base.Text_Buf(48) `ui:"Device Label"`,
 	sample_hz:   u32             `ui:"Sample Rate,Hz,min=1,max=100000"`,
 	gain:        f32             `ui:"Input Gain,x,min=0.1,max=20.0"`,
 	mode:        Sample_Mode     `ui:"Operating Mode"`,
@@ -54,7 +55,7 @@ Widgets_Demo_State :: struct {
 	drag_val:         f32,
 	section_inputs:   bool,
 	section_advanced: bool,
-	text_value:       fw.Text_Buf(64),
+	text_value:       base.Text_Buf(64),
 	int_value:        u32,
 	float_value:      f32,
 	device:           Sample_Device_Config,
@@ -162,17 +163,17 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	}
 
 	SEGMENTS :: 48
-	scope_prims: [SEGMENTS + 4]fw.Primitive_Instance
+	scope_prims: [SEGMENTS + 4]base.Primitive_Instance
 	count := 0
 
-	scope_prims[count] = fw.Primitive_Instance{
+	scope_prims[count] = base.Primitive_Instance{
 		pos_px     = {0, f32(RTT_SCOPE_H_PX) * 0.5},
 		size_px    = {f32(RTT_SCOPE_W_PX), 1},
 		fill_color = host.theme.hair,
 		kind       = .Rect,
 	}
 	count += 1
-	scope_prims[count] = fw.Primitive_Instance{
+	scope_prims[count] = base.Primitive_Instance{
 		pos_px     = {f32(RTT_SCOPE_W_PX) * 0.5, 0},
 		size_px    = {1, f32(RTT_SCOPE_H_PX)},
 		fill_color = host.theme.hair,
@@ -190,7 +191,7 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		t1 := f32(seg_idx + 1) / f32(SEGMENTS) * math.TAU * 2.0 + state.rtt_phase_rad
 		y0 := mid_y + math.sin(t0) * amp_y * (0.65 + 0.35 * math.cos(t0 * 0.5))
 		y1 := mid_y + math.sin(t1) * amp_y * (0.65 + 0.35 * math.cos(t1 * 0.5))
-		scope_prims[count] = fw.Primitive_Instance{
+		scope_prims[count] = base.Primitive_Instance{
 			pos_px     = {x0, y0},
 			size_px    = {x1, y1},
 			radii_px   = {1.75, 0, 0, 0},
@@ -200,7 +201,7 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		count += 1
 	}
 
-	clear_rgba := fw.color_to_f32(host.theme.ground)
+	clear_rgba := base.color_to_f32(host.theme.ground)
 	fw.rhi_submit_to_texture(&host.rhi, state.tex_rtt_scope, scope_prims[:count], clear_rgba)
 }
 
@@ -285,8 +286,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	demo_render_rtt_scope(host, state)
 
 	command: Demo_Command
-	if fw.input_consume_key_press(&host.os.events, .D, {.Ctrl}) do command = .Open_Dialog
-	if fw.input_consume_key_press(&host.os.events, .T, {.Ctrl}) do command = .Dark_Theme
+	if base.input_consume_key_press(&host.os.events, .D, {.Ctrl}) do command = .Open_Dialog
+	if base.input_consume_key_press(&host.os.events, .T, {.Ctrl}) do command = .Dark_Theme
 
 	if fw.kit_scroll_col(kit, {id = "gallery", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {20, 16}, gap_lp = 14}) {
 		if fw.kit_row(kit, {id = "hdr", width = fw.size_grow(), gap_lp = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
@@ -503,7 +504,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		scale := host.ui.dpi_scale
 		modal_w := 360.0 * scale
 		modal_h := 160.0 * scale
-		modal_rect := fw.UI_Rect{
+		modal_rect := base.Rect{
 			x_px      = (host.ui.viewport_size_px.x - modal_w) * 0.5,
 			y_px      = (host.ui.viewport_size_px.y - modal_h) * 0.5,
 			width_px  = modal_w,
@@ -521,7 +522,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					state.show_modal = false
 				}
 			}
-			if fw.input_consume_key_press(&host.os.events, .Escape) do state.show_modal = false
+			if base.input_consume_key_press(&host.os.events, .Escape) do state.show_modal = false
 		}
 	}
 }
@@ -546,11 +547,11 @@ main :: proc() {
 		drag_val         = -3.5,
 		section_inputs   = true,
 		section_advanced = true,
-		text_value       = fw.text_buf_make(64, "Hello native GPU UI!"),
+		text_value       = base.text_buf_make(64, "Hello native GPU UI!"),
 		int_value        = 250,
 		float_value      = 3.30,
 		device = Sample_Device_Config{
-			label       = fw.text_buf_make(48, "Sensor_Ch01"),
+			label       = base.text_buf_make(48, "Sensor_Ch01"),
 			sample_hz   = 1000,
 			gain        = 2.5,
 			mode        = .Automatic,

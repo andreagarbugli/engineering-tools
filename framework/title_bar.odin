@@ -1,5 +1,7 @@
 package framework
 
+import "platform"
+
 // =================================================================================================
 // Custom Title Bar
 // =================================================================================================
@@ -13,7 +15,7 @@ kit_title_bar :: proc(app: ^App, height_lp: f32 = TITLE_BAR_HEIGHT_DEFAULT_LP) -
 
 kit_title_bar_begin :: proc(app: ^App, height_lp: f32 = TITLE_BAR_HEIGHT_DEFAULT_LP) -> bool {
 	assert(app != nil)
-	win   := os_window_get(&app.os, app.window)
+	win   := platform.window_get(&app.os, app.window)
 	scale := max(app.ui.dpi_scale, 0.25)
 	win.title_bar_height_px   = i32(height_lp * scale)
 	win.title_bar_max_rect_px = {}
@@ -44,14 +46,14 @@ kit_title_bar_end :: proc(app: ^App, _: f32, open: bool) {
 
 kit_title_bar_window_controls :: proc(app: ^App) {
 	assert(app != nil)
-	win   := os_window_get(&app.os, app.window)
+	win   := platform.window_get(&app.os, app.window)
 	kit   := app_kit(app)
 	theme := kit.theme
-	is_max := os_window_is_maximized(&app.os, app.window)
+	is_max := platform.window_is_maximized(&app.os, app.window)
 
 	if ui_row(&app.ui, { id = "__win_ctrls", gap_lp = 2, cross_align = .Center }) {
 		if kit_icon_button(kit, "__win_min", .Minus, { variant = .Ghost, size = .Md, width = size_lp(32) }, 14.0).clicked {
-			os_window_minimize(&app.os, app.window)
+			platform.window_minimize(&app.os, app.window)
 		}
 
 		// WM_NCHITTEST returns HTMAXBUTTON over it, so Win11 shows its snap layouts.
@@ -71,7 +73,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			text  = ui_icon_str(.Restore if is_max else .Maximise),
 		})
 		if max_sig.clicked {
-			os_window_toggle_maximize(&app.os, app.window)
+			platform.window_toggle_maximize(&app.os, app.window)
 		}
 		if rect, has_rect := ui_last_rect(&app.ui, max_id); has_rect {
 			win.title_bar_max_rect_px = {
@@ -83,14 +85,14 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 		}
 
 		if kit_icon_button(kit, "__win_close", .Close, { variant = .Danger_Quiet, size = .Md, width = size_lp(32) }, 15.0).clicked {
-			os_window_close(&app.os, app.window)
+			platform.window_close(&app.os, app.window)
 		}
 	}
 }
 
 // After layout: boxes on the bar get the mouse (HTCLIENT), the rest of it drags the window (HTCAPTION).
 @(private)
-app_sync_title_bar_hit_rects :: proc(app: ^App, win: ^OS_Window) {
+app_sync_title_bar_hit_rects :: proc(app: ^App, win: ^platform.Window) {
 	win.title_bar_client_rect_count = 0
 	if win.title_bar_height_px <= 0 do return
 
@@ -108,7 +110,7 @@ app_sync_title_bar_hit_rects :: proc(app: ^App, win: ^OS_Window) {
 		if box.rect.width_px <= 0 || box.rect.height_px <= 0 do continue
 		if box.rect.y_px >= bar_h do continue
 		if .Clickable not_in box.flags && box.layer == 0 do continue
-		if win.title_bar_client_rect_count >= OS_TITLE_BAR_RECT_CAP do break
+		if win.title_bar_client_rect_count >= platform.TITLE_BAR_RECT_CAP do break
 
 		win.title_bar_client_rects_px[win.title_bar_client_rect_count] = {
 			i32(box.rect.x_px),

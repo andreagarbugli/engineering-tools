@@ -70,6 +70,8 @@ for %%p in (%programs%) do call :build_one %%p || exit /b 1
 
 rem --- 3. Unit tests ---
 if "%test%"=="1" (
+    echo [test] framework\base
+    odin test framework\base -out:build\test_base.exe -vet || exit /b 1
     echo [test] framework
     odin test framework -out:build\test_framework.exe -vet || exit /b 1
     echo [test] apps\studio

@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:testing"
 import "core:time"
 
-import fw "../../framework"
+import "../../framework/base"
 
 MODEL_STREAM_CAPACITY_DEFAULT :: u32(16_384)
 MODEL_SEED_COUNT_DEFAULT      :: u32(10_000)
@@ -25,7 +25,7 @@ TSN_Shaper_Kind :: enum u8 {
 }
 
 TSN_Stream :: struct {
-    name:            fw.Text_Buf(64) `ui:"Stream Name"`,
+    name:            base.Text_Buf(64) `ui:"Stream Name"`,
     period_us:       u32             `ui:"Cycle Period,us,min=10,max=1000000"`,
     max_frame_bytes: u32             `ui:"Max Frame,B,min=64,max=1522"`,
     pcp:             u32             `ui:"Priority (PCP),min=0,max=7"`,
@@ -93,7 +93,7 @@ Model_Undo_Delta :: struct {
 
 @(private = "file")
 model_commit_delta :: proc(
-    history: ^fw.Undo_Tree(Model_Undo_Delta),
+    history: ^base.Undo_Tree(Model_Undo_Delta),
     kind:    Undo_Kind,
     id:      Stream_Id,
     before:  TSN_Stream,
@@ -102,7 +102,7 @@ model_commit_delta :: proc(
 ) -> u32 {
     // Join quick edits of one stream, but never rewrite a commit with children.
     if kind == .Update_Stream {
-        if leaf, is_leaf := fw.undo_tree_peek_leaf(history); is_leaf {
+        if leaf, is_leaf := base.undo_tree_peek_leaf(history); is_leaf {
             if leaf.payload.kind == .Update_Stream &&
                leaf.payload.id == id &&
                (now_ms - leaf.timestamp_ms) <= UNDO_COALESCE_WINDOW_MS {
@@ -112,7 +112,7 @@ model_commit_delta :: proc(
             }
         }
     }
-    return fw.undo_tree_push(
+    return base.undo_tree_push(
         history,
         Model_Undo_Delta{ kind = kind, id = id, before = before, after = after },
         now_ms,
@@ -130,7 +130,7 @@ Project_Model :: struct {
     next_alloc_hint: u32,
     selected_stream: Stream_Id,
     revision:        u64,
-    history:         fw.Undo_Tree(Model_Undo_Delta),
+    history:         base.Undo_Tree(Model_Undo_Delta),
     clock_start:     time.Tick,
 }
 
@@ -144,7 +144,7 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
     m.streams     = make([]Stream_Slot, capacity)
     m.active_ids  = make([]Stream_Id, capacity)
     m.clock_start = time.tick_now()
-    fw.undo_tree_init(&m.history, UNDO_NODE_CAPACITY)
+    base.undo_tree_init(&m.history, UNDO_NODE_CAPACITY)
 
     shapers := [?]TSN_Shaper_Kind{ .TAS_802_1Qbv, .CBS_802_1Qav, .ATS_802_1Qcr, .Strict_Priority }
     periods := [?]u32{ 250, 500, 1000, 2000, 4000, 10000 }
@@ -159,7 +159,7 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
             jitter = f32(f64(period) * 0.0008) // Over the limit of 50 % of the period
         }
         stream := TSN_Stream{
-            name            = fw.text_buf_make(64, name_str),
+            name            = base.text_buf_make(64, name_str),
             period_us       = period,
             max_frame_bytes = frames[i % u32(len(frames))],
             pcp             = 7 - (i % 6),
@@ -176,7 +176,7 @@ model_init :: proc(m: ^Project_Model, capacity := MODEL_STREAM_CAPACITY_DEFAULT,
 }
 
 model_shutdown :: proc(m: ^Project_Model) {
-    fw.undo_tree_shutdown(&m.history)
+    base.undo_tree_shutdown(&m.history)
     delete(m.streams)
     delete(m.active_ids)
     m^ = {}
@@ -240,7 +240,7 @@ model_load :: proc(m: ^Project_Model, records: []Stream_Record) {
         m.next_alloc_hint = max(m.next_alloc_hint, record.id + 1)
     }
     m.next_alloc_hint %= u32(len(m.streams))
-    fw.undo_tree_clear(&m.history)
+    base.undo_tree_clear(&m.history)
     m.revision += 1 // Never back to 1: the table, the tree and the checks compare it
     model_rebuild_active_ids(m)
 }
@@ -304,13 +304,13 @@ model_apply_command :: proc(m: ^Project_Model, cmd: App_Command, now_ms: f64) ->
             data_changed = true
         }
     case Cmd_Undo:
-        if node, step_ok := fw.undo_tree_step_undo(&m.history); step_ok {
+        if node, step_ok := base.undo_tree_step_undo(&m.history); step_ok {
             model_apply_node_delta(m, node.payload, forward = false)
             m.revision += 1
             data_changed = true
         }
     case Cmd_Redo:
-        if node, step_ok := fw.undo_tree_step_redo(&m.history); step_ok {
+        if node, step_ok := base.undo_tree_step_redo(&m.history); step_ok {
             model_apply_node_delta(m, node.payload, forward = true)
             m.revision += 1
             data_changed = true

@@ -3,6 +3,7 @@ package framework
 import "core:math"
 import "core:unicode"
 import "core:unicode/utf8"
+import "base"
 
 // =================================================================================================
 // Popups: where they go and what closes them
@@ -18,7 +19,7 @@ UI_Popup_Side :: enum u8 {
 
 // Next to the anchor, flipped to the other side when it does not fit, then moved to stay in the window.
 @(require_results)
-ui_popup_rect :: proc(ui: ^UI_State, anchor: UI_Rect, wanted_px: [2]f32, side: UI_Popup_Side = .Below, align: UI_Align = .Start) -> UI_Rect {
+ui_popup_rect :: proc(ui: ^UI_State, anchor: base.Rect, wanted_px: [2]f32, side: UI_Popup_Side = .Below, align: UI_Align = .Start) -> base.Rect {
     margin_px := UI_POPUP_MARGIN_LP * ui.dpi_scale
     is_point  := anchor.width_px == 0 && anchor.height_px == 0
     gap_px    := UI_POPUP_GAP_LP * ui.dpi_scale if side == .Below && !is_point else 0
@@ -47,20 +48,20 @@ ui_popup_rect :: proc(ui: ^UI_State, anchor: UI_Rect, wanted_px: [2]f32, side: U
 
 // Escape, or a press outside. Call it after the content, which may want the Escape itself.
 @(require_results)
-ui_popup_closes :: proc(ui: ^UI_State, rect: UI_Rect) -> bool {
-    return input_consume_key_press(ui.events, .Escape) || ui_pressed_outside(ui, rect)
+ui_popup_closes :: proc(ui: ^UI_State, rect: base.Rect) -> bool {
+    return base.input_consume_key_press(ui.events, .Escape) || ui_pressed_outside(ui, rect)
 }
 
 @(private, require_results)
-ui_pressed_outside :: proc(ui: ^UI_State, rects: ..UI_Rect) -> bool {
-    mask  := u32(OS_EVENT_CAPACITY - 1)
+ui_pressed_outside :: proc(ui: ^UI_State, rects: ..base.Rect) -> bool {
+    mask  := u32(base.EVENT_CAPACITY - 1)
     layer := ui_layer(ui) + 1
     next_event: for event_idx := ui.events.head; event_idx != ui.events.tail; event_idx += 1 {
         event := &ui.events.items[event_idx & mask]
         if event.consumed || event.kind != .Mouse_Button || !event.is_down || event.window != ui.window do continue
         if event.ui_layer > layer do continue // DevTools, not our business
         for rect in rects {
-            if ui_rect_contains(rect, event.pos_px) do continue next_event
+            if base.rect_contains(rect, event.pos_px) do continue next_event
         }
         event.consumed = event.mouse_button != .Right // That one may open the next menu
         return true
@@ -70,25 +71,25 @@ ui_pressed_outside :: proc(ui: ^UI_State, rects: ..UI_Rect) -> bool {
 
 // A right press on the box, or the menu key while it has the focus. `anchor` without a size = a point.
 @(require_results)
-ui_context_click :: proc(ui: ^UI_State, id: UI_Id) -> (anchor: UI_Rect, by_mouse: bool, ok: bool) {
+ui_context_click :: proc(ui: ^UI_State, id: base.Id) -> (anchor: base.Rect, by_mouse: bool, ok: bool) {
     hit_rect, has_rect := ui_last_hit_rect(ui, id)
     if !has_rect || ui_layer(ui) < ui.context_layer_min do return {}, false, false
-    if ui.active_id != UI_ID_NIL do return {}, false, false // In the middle of a drag
+    if ui.active_id != base.ID_NIL do return {}, false, false // In the middle of a drag
 
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(base.EVENT_CAPACITY - 1)
     next_event: for event_idx := ui.events.head; event_idx != ui.events.tail; event_idx += 1 {
         event := &ui.events.items[event_idx & mask]
         if event.consumed || event.kind != .Mouse_Button || !event.is_down || event.mouse_button != .Right do continue
-        if event.window != ui.window || !ui_rect_contains(hit_rect, event.pos_px) do continue
+        if event.window != ui.window || !base.rect_contains(hit_rect, event.pos_px) do continue
         for overlay in ui.prev_overlays[:ui.prev_overlay_count] {
-            if overlay.layer > ui_layer(ui) && ui_rect_contains(overlay.rect, event.pos_px) do continue next_event
+            if overlay.layer > ui_layer(ui) && base.rect_contains(overlay.rect, event.pos_px) do continue next_event
         }
         event.consumed = true
         return { x_px = event.pos_px.x, y_px = event.pos_px.y }, true, true
     }
 
-    if ui.focus_id != id || ui.menu.id != UI_ID_NIL || !ui_keyboard_allowed(ui) do return {}, false, false
-    if !input_consume_key_press(ui.events, .Menu) && !input_consume_key_press(ui.events, .F10, { .Shift }) do return {}, false, false
+    if ui.focus_id != id || ui.menu.id != base.ID_NIL || !ui_keyboard_allowed(ui) do return {}, false, false
+    if !base.input_consume_key_press(ui.events, .Menu) && !base.input_consume_key_press(ui.events, .F10, { .Shift }) do return {}, false, false
     rect, _ := ui_last_rect(ui, id)
     return rect, false, true
 }
@@ -132,8 +133,8 @@ Kit_Menu :: struct {
 }
 
 // `menu_id` = the box that opens it: it keeps the focus, and the menu closes when the box is gone.
-kit_menu_open :: proc(ui: ^UI_State, menu_id: UI_Id, anchor: UI_Rect, by_mouse := true, align: UI_Align = .Start, cursor := INDEX_NONE) {
-    assert(menu_id != UI_ID_NIL)
+kit_menu_open :: proc(ui: ^UI_State, menu_id: base.Id, anchor: base.Rect, by_mouse := true, align: UI_Align = .Start, cursor := INDEX_NONE) {
+    assert(menu_id != base.ID_NIL)
     ui.menu = UI_Menu_State{
         id          = menu_id,
         anchor      = anchor,
@@ -151,7 +152,7 @@ kit_menu_open :: proc(ui: ^UI_State, menu_id: UI_Id, anchor: UI_Rect, by_mouse :
 
 // Right click, or the menu key on the focused box. For nested boxes, call the inner one first.
 @(require_results)
-kit_context_menu :: proc(kit: UI_Kit, target_id: UI_Id, items: []Kit_Menu_Item) -> (picked: u32) {
+kit_context_menu :: proc(kit: UI_Kit, target_id: base.Id, items: []Kit_Menu_Item) -> (picked: u32) {
     if anchor, by_mouse, ok := ui_context_click(kit.ui, target_id); ok {
         kit_menu_open(kit.ui, target_id, anchor, by_mouse)
     }
@@ -161,8 +162,8 @@ kit_context_menu :: proc(kit: UI_Kit, target_id: UI_Id, items: []Kit_Menu_Item) 
 @(private = "file")
 Menu_Level :: struct {
     items:    []Kit_Menu_Item,
-    rect:     UI_Rect,
-    box_id:   UI_Id,
+    rect:     base.Rect,
+    box_id:   base.Id,
     has_lead: bool, // A row has a check mark or an icon: all labels leave room for it
 }
 
@@ -215,7 +216,7 @@ menu_measure :: proc(kit: UI_Kit, level: ^Menu_Level) -> (size_px: [2]f32) {
 // On the way from the row to its submenu the mouse crosses other rows. Those do not count while it stays between
 // `from_px`, where it left the row, and the near edge of the submenu.
 @(private = "file", require_results)
-menu_is_heading_to :: proc(sub: UI_Rect, from_px, mouse_px: [2]f32) -> bool {
+menu_is_heading_to :: proc(sub: base.Rect, from_px, mouse_px: [2]f32) -> bool {
     near_x := sub.x_px if sub.x_px >= from_px.x else sub.x_px + sub.width_px
     span   := near_x - from_px.x
     if abs(span) < 1 do return false
@@ -228,7 +229,7 @@ menu_is_heading_to :: proc(sub: UI_Rect, from_px, mouse_px: [2]f32) -> bool {
 
 // Draws the menu if it is the open one. Returns the id of the picked item, 0 = none.
 @(require_results)
-kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: f32 = 0, max_h_px: f32 = 0) -> (picked: u32) {
+kit_menu :: proc(kit: UI_Kit, menu_id: base.Id, items: []Kit_Menu_Item, min_w_px: f32 = 0, max_h_px: f32 = 0) -> (picked: u32) {
     ui   := kit.ui
     menu := &ui.menu
     if menu.id != menu_id || len(items) == 0 do return 0
@@ -258,7 +259,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
     }
 
     // Keys go to the deepest level, in the order they were pressed
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(base.EVENT_CAPACITY - 1)
     for event_idx := ui.events.head; event_idx != ui.events.tail && !closes && picked == 0; event_idx += 1 {
         event := &ui.events.items[event_idx & mask]
         if event.consumed || event.window != ui.window do continue
@@ -305,7 +306,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
         ui.needs_redraw = true
     }
 
-    if picked != 0 do _, _ = input_consume_text_char(ui.events, ui.window) // Space also comes as a character: not for the text field
+    if picked != 0 do _, _ = base.input_consume_text_char(ui.events, ui.window) // Space also comes as a character: not for the text field
 
     // Place and draw
     mouse_px := ui.input.mouse_pos_px
@@ -314,7 +315,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
     over_depth, over_row := INDEX_NONE, INDEX_NONE
     is_over_menu, was_over_menu: bool
     anchor := menu.anchor
-    rects: [UI_MENU_DEPTH_MAX]UI_Rect
+    rects: [UI_MENU_DEPTH_MAX]base.Rect
     for depth in 0 ..< menu.level_count {
         level   := &levels[depth]
         size_px := menu_measure(kit, level)
@@ -325,8 +326,8 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
         level.rect   = ui_popup_rect(ui, anchor, size_px, .Below, menu.align) if depth == 0 else ui_popup_rect(ui, anchor, size_px, .Right)
         level.box_id = ui_id_from_int(ui, "__menu", int(menu_id) + depth)
         rects[depth] = level.rect
-        is_over_menu  ||= ui_rect_contains(level.rect, mouse_px)
-        was_over_menu ||= ui_rect_contains(level.rect, ui.input.prev_mouse_pos_px)
+        is_over_menu  ||= base.rect_contains(level.rect, mouse_px)
+        was_over_menu ||= base.rect_contains(level.rect, ui.input.prev_mouse_pos_px)
         offset_px, _, _, _ := ui_scroll_info(ui, level.box_id)
         row_y_px := level.rect.y_px + MENU_PAD_LP * scale - offset_px.y
 
@@ -345,7 +346,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
                 }
                 if is_cursor && depth + 1 < menu.level_count {
                     // The submenu lines up with its row and overlaps the edge a little.
-                    anchor = UI_Rect{ level.rect.x_px + 3 * scale, row_y_px - MENU_PAD_LP * scale, level.rect.width_px - 6 * scale, row_h_px }
+                    anchor = base.Rect{ level.rect.x_px + 3 * scale, row_y_px - MENU_PAD_LP * scale, level.rect.width_px - 6 * scale, row_h_px }
                 }
                 row_y_px += row_h_px
                 sig := menu_draw_row(kit, level, &item, row, row_h_px / scale, is_cursor)
@@ -356,7 +357,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
                 let_go := sig.clicked
                 if sig.hovered && !let_go {
                     r := sig.prev_rect
-                    _, _, let_go = input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, false, { r.x_px, r.y_px }, { r.x_px + r.width_px, r.y_px + r.height_px })
+                    _, _, let_go = base.input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, false, { r.x_px, r.y_px }, { r.x_px + r.width_px, r.y_px + r.height_px })
                 }
                 if let_go && menu_can_pick(&item) {
                     if len(item.children) == 0 {
@@ -405,7 +406,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
     if ui_pressed_outside(ui, ..rects[:menu.level_count]) do closes = true
     if closes || picked != 0 {
         // Blocks nothing from here on. One more frame without the keys, and a text field would commit and close.
-        menu.id              = UI_ID_NIL
+        menu.id              = base.ID_NIL
         ui.cur_modal_layer   = modal_below
         ui.cur_overlay_count = overlays_below
         ui.needs_redraw      = true
@@ -483,8 +484,8 @@ menu_draw_row :: proc(kit: UI_Kit, level: ^Menu_Level, item: ^Kit_Menu_Item, row
 kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #caller_location) -> (picked: u32) {
     assert(len(menus) <= MENU_BAR_CAPACITY)
     ui, theme := kit.ui, kit.theme
-    ids:   [MENU_BAR_CAPACITY]UI_Id
-    rects: [MENU_BAR_CAPACITY]UI_Rect
+    ids:   [MENU_BAR_CAPACITY]base.Id
+    rects: [MENU_BAR_CAPACITY]base.Rect
     open  := INDEX_NONE
     if kit_row(kit, { id = id_str, cross_align = .Center }, loc) {
         for menu, idx in menus {
@@ -493,7 +494,7 @@ kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #cal
             rects[idx] = sig.prev_rect
             if sig.pressed {
                 kit_menu_open(ui, ids[idx], sig.prev_rect)
-                ui.active_id = UI_ID_NIL // The menu gets the button-up, wherever it happens
+                ui.active_id = base.ID_NIL // The menu gets the button-up, wherever it happens
             }
             if ui.menu.id == ids[idx] do open = idx
 
@@ -511,7 +512,7 @@ kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #cal
             })
         }
     }
-    if open == INDEX_NONE && len(menus) > 0 && ui_keyboard_allowed(ui) && input_consume_key_press(ui.events, .F10) {
+    if open == INDEX_NONE && len(menus) > 0 && ui_keyboard_allowed(ui) && base.input_consume_key_press(ui.events, .F10) {
         kit_menu_open(ui, ids[0], rects[0], by_mouse = false)
         open = 0
     }
@@ -525,7 +526,7 @@ kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #cal
         kit_menu_open(ui, ids[next], rects[next], by_mouse = false)
     } else if ui.input.mouse_pos_px != ui.input.prev_mouse_pos_px {
         for idx in 0 ..< len(menus) {
-            if idx != open && ui_rect_contains(rects[idx], ui.input.mouse_pos_px) do kit_menu_open(ui, ids[idx], rects[idx])
+            if idx != open && base.rect_contains(rects[idx], ui.input.mouse_pos_px) do kit_menu_open(ui, ids[idx], rects[idx])
         }
     }
     return picked
@@ -533,7 +534,7 @@ kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #cal
 
 // Cut, Copy, Paste, Select all: for the text field and the code editor, which run the action themselves.
 @(private, require_results)
-kit_text_menu :: proc(kit: UI_Kit, id: UI_Id, has_selection: bool, can_edit := true) -> (action: UI_Edit_Action, right_clicked: bool) {
+kit_text_menu :: proc(kit: UI_Kit, id: base.Id, has_selection: bool, can_edit := true) -> (action: UI_Edit_Action, right_clicked: bool) {
     ui := kit.ui
     if anchor, by_mouse, ok := ui_context_click(ui, id); ok {
         if by_mouse {

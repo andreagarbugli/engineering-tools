@@ -3,6 +3,7 @@ package framework
 import "base:runtime"
 import "core:fmt"
 import "core:testing"
+import "base"
 
 // =================================================================================================
 // Virtualized Lists & Table (`kit_table`)
@@ -52,7 +53,7 @@ kit_list_range_compute :: proc(
 @(require_results)
 kit_list_range :: proc(
 	ui: ^UI_State,
-	scroll_id: UI_Id,
+	scroll_id: base.Id,
 	row_count: int,
 	row_height_lp: f32,
 	overscan_rows := 2,
@@ -118,7 +119,7 @@ Kit_Table_State :: struct {
 	// Written by kit_table
 	active_flags:        Kit_Table_Flags,
 	active_row_h_lp:     f32,
-	body_id:             UI_Id,
+	body_id:             base.Id,
 	range:               Kit_List_Range,
 	row_width_lp:        f32,
 	sort_changed:        bool,
@@ -224,8 +225,8 @@ kit_table :: proc(
 	outer_style := UI_Box_Style{
 		fill_color   = theme.well,
 		border_color = theme.edge,
-		borders_px   = borders_all(1),
-		radii_lp     = radii_all(theme.radius_key_lp),
+		borders_px   = base.borders_all(1),
+		radii_lp     = base.radii_all(theme.radius_key_lp),
 	}
 	if !ui_push_container(
 		ui,
@@ -338,7 +339,7 @@ kit_table :: proc(
 				if column.resizable {
 					if hdr_rect, has_rect := ui_last_rect(ui, hdr_id); has_rect && hdr_rect.width_px > 0 {
 						grab_width_px := TABLE_RESIZE_GRAB_WIDTH_LP * scale
-						grab_rect := UI_Rect{
+						grab_rect := base.Rect{
 							x_px      = hdr_rect.x_px + hdr_rect.width_px - grab_width_px * 0.5,
 							y_px      = hdr_rect.y_px,
 							width_px  = grab_width_px,
@@ -519,7 +520,7 @@ kit_table_navigate :: proc(
 ) -> (new_row: int, changed: bool) {
 	new_row = current_row
 	ui := kit.ui
-	if state == nil || row_count <= 0 || state.body_id == UI_ID_NIL do return new_row, false
+	if state == nil || row_count <= 0 || state.body_id == base.ID_NIL do return new_row, false
 	if !ui_focusable(ui, state.body_id) do return new_row, false
 
 	row_h_phys := max(state.active_row_h_lp, 16.0) * max(ui.dpi_scale, 0.25)
@@ -529,17 +530,17 @@ kit_table_navigate :: proc(
 	target := current_row
 	if target < 0 do target = 0
 
-	if input_consume_key_press(ui.events, .Up, {}, true) {
+	if base.input_consume_key_press(ui.events, .Up, {}, true) {
 		target = max(target - 1, 0)
-	} else if input_consume_key_press(ui.events, .Down, {}, true) {
+	} else if base.input_consume_key_press(ui.events, .Down, {}, true) {
 		target = min(target + 1, row_count - 1)
-	} else if input_consume_key_press(ui.events, .Page_Up, {}, true) {
+	} else if base.input_consume_key_press(ui.events, .Page_Up, {}, true) {
 		target = max(target - page_rows, 0)
-	} else if input_consume_key_press(ui.events, .Page_Down, {}, true) {
+	} else if base.input_consume_key_press(ui.events, .Page_Down, {}, true) {
 		target = min(target + page_rows, row_count - 1)
-	} else if input_consume_key_press(ui.events, .Home) {
+	} else if base.input_consume_key_press(ui.events, .Home) {
 		target = 0
-	} else if input_consume_key_press(ui.events, .End) {
+	} else if base.input_consume_key_press(ui.events, .End) {
 		target = row_count - 1
 	} else {
 		return new_row, false

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Demo: 10k-row table, tree and code editor
@@ -78,7 +79,7 @@ CATEGORY_NAMES := [Record_Category]string{
 
 Demo_Record :: struct {
 	id:         u32,
-	name:       fw.Text_Buf(48),
+	name:       base.Text_Buf(48),
 	category:   Record_Category,
 	latency_us: u32,
 	load_pct:   f32,
@@ -105,8 +106,8 @@ Data_Demo_State :: struct {
 	tree_dirty:        bool,
 	tree_guides:       bool,
 	tree_full_toggle:  bool,
-	root_badge:        fw.Text_Buf(16),
-	cat_badges:        [Record_Category]fw.Text_Buf(16),
+	root_badge:        base.Text_Buf(16),
+	cat_badges:        [Record_Category]base.Text_Buf(16),
 
 	code_editor:       fw.Kit_Code_Editor_State,
 	plain_editor:      fw.Kit_Code_Editor_State,
@@ -139,7 +140,7 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 		cat := categories[idx % u32(len(categories))]
 		state.records[idx] = Demo_Record{
 			id         = idx + 1,
-			name       = fw.text_buf_make(48, fmt.tprintf("%s_Worker_%05d", CATEGORY_NAMES[cat], idx + 1)),
+			name       = base.text_buf_make(48, fmt.tprintf("%s_Worker_%05d", CATEGORY_NAMES[cat], idx + 1)),
 			category   = cat,
 			latency_us = 15 + (idx * 37) % 2400,
 			load_pct   = f32((idx * 13) % 1000) * 0.1,
@@ -274,7 +275,7 @@ demo_data_resort :: proc(state: ^Data_Demo_State) {
 			cmp: int
 			switch ctx.column {
 			case 0: cmp = int(left.id) - int(right.id)
-			case 1: cmp = strings.compare(fw.text_buf_str(&left.name), fw.text_buf_str(&right.name))
+			case 1: cmp = strings.compare(base.text_buf_str(&left.name), base.text_buf_str(&right.name))
 			case 2: cmp = int(left.category) - int(right.category)
 			case 3: cmp = int(left.latency_us) - int(right.latency_us)
 			case 4: cmp = -1 if left.load_pct < right.load_pct else (1 if left.load_pct > right.load_pct else 0)
@@ -296,11 +297,11 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 	}
 
 	row_count := 0
-	state.root_badge = fw.text_buf_make(16, fmt.tprintf("%d", len(state.records)))
+	state.root_badge = base.text_buf_make(16, fmt.tprintf("%d", len(state.records)))
 	state.tree_rows[row_count] = fw.Kit_Tree_Row{
 		id    = TREE_ROOT_ID,
 		label = "All Workers",
-		badge = fw.text_buf_str(&state.root_badge),
+		badge = base.text_buf_str(&state.root_badge),
 		depth = 0,
 		flags = {.HasChildren} | ({.Expanded} if state.tree_expanded[0] else {}),
 	}
@@ -309,11 +310,11 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 	if state.tree_expanded[0] {
 		for category in Record_Category {
 			expanded := state.tree_expanded[1 + int(category)]
-			state.cat_badges[category] = fw.text_buf_make(16, fmt.tprintf("%d", counts[category]))
+			state.cat_badges[category] = base.text_buf_make(16, fmt.tprintf("%d", counts[category]))
 			state.tree_rows[row_count] = fw.Kit_Tree_Row{
 				id    = TREE_CAT_BASE + u64(category),
 				label = CATEGORY_NAMES[category],
-				badge = fw.text_buf_str(&state.cat_badges[category]),
+				badge = base.text_buf_str(&state.cat_badges[category]),
 				depth = 1,
 				flags = {.HasChildren} | ({.Expanded} if expanded else {}),
 			}
@@ -324,7 +325,7 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 					if record.category != category do continue
 					state.tree_rows[row_count] = fw.Kit_Tree_Row{
 						id    = TREE_REC_BIT | u64(record.id),
-						label = fw.text_buf_str(&record.name),
+						label = base.text_buf_str(&record.name),
 						depth = 2,
 					}
 					row_count += 1
@@ -409,7 +410,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 						is_selected := record.id == state.selected_id
 						if fw.kit_table_row(kit, &state.table_state, row_idx, is_selected) {
 							fw.kit_table_cell_f(kit, &state.table_state, 0, "%d", record.id, tone = .Dim, mono = true)
-							fw.kit_table_cell(kit, &state.table_state, 1, fw.text_buf_str(&record.name))
+							fw.kit_table_cell(kit, &state.table_state, 1, base.text_buf_str(&record.name))
 							fw.kit_table_cell(kit, &state.table_state, 2, CATEGORY_NAMES[record.category], tone = .Secondary)
 							fw.kit_table_cell_f(kit, &state.table_state, 3, "%d", record.latency_us, tone = .Secondary, mono = true)
 							fw.kit_table_cell_f(kit, &state.table_state, 4, "%.1f%%", record.load_pct, tone = .Secondary, mono = true)
@@ -444,14 +445,14 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				if fw.kit_row(kit, {id = "ed_hdr_bar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center}) {
 					fw.kit_heading(kit, "Virtualized Code Editor" if is_code else "Plain Multi-Line Text Area", 13.0)
 					fw.kit_spacer(kit)
-					caret_line := fw.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
-					line_start, _ := fw.text_buffer_line_range(&editor.buf, caret_line)
+					caret_line := base.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
+					line_start, _ := base.text_buffer_line_range(&editor.buf, caret_line)
 					fw.kit_mono_f(
 						kit,
 						"Ln %d, Col %d  ·  %d lines  ·  %.1fpx  ·  undo %d",
 						caret_line + 1,
 						editor.cursor_byte - line_start + 1,
-						fw.text_buffer_line_count(&editor.buf),
+						base.text_buffer_line_count(&editor.buf),
 						editor.options.font_size_lp,
 						editor.undo.count - 1,
 						tone = .Dim,

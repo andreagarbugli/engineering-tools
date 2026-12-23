@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:unicode/utf8"
+import "base"
 
 // =================================================================================================
 // Box Names & Tree Dump (for tools, off until ui_names_enable)
@@ -14,7 +15,7 @@ UI_NAME_TEXT_CAPACITY :: 64 * 1024
 #assert((UI_NAME_CAPACITY & (UI_NAME_CAPACITY - 1)) == 0)
 
 UI_Name :: struct {
-    id:         UI_Id,
+    id:         base.Id,
     frame:      u32, // Of another frame = empty, so nothing has to be cleared
     text_start: u32,
     text_len:   u32,
@@ -53,7 +54,7 @@ ui_names_begin_frame :: proc(names: ^UI_Names) {
 
 // The slot of `id`, or the empty one where it belongs.
 @(private = "file")
-ui_name_slot :: proc(names: ^UI_Names, id: UI_Id) -> ^UI_Name {
+ui_name_slot :: proc(names: ^UI_Names, id: base.Id) -> ^UI_Name {
     slot := u64(id) & (UI_NAME_CAPACITY - 1)
     for _ in 0 ..< UI_NAME_CAPACITY {
         entry := &names.entries[slot]
@@ -64,7 +65,7 @@ ui_name_slot :: proc(names: ^UI_Names, id: UI_Id) -> ^UI_Name {
 }
 
 @(private)
-ui_name_record :: proc(names: ^UI_Names, id: UI_Id, text: string, index: int, loc: runtime.Source_Code_Location) {
+ui_name_record :: proc(names: ^UI_Names, id: base.Id, text: string, index: int, loc: runtime.Source_Code_Location) {
     entry := ui_name_slot(names, id)
     if entry.frame == names.frame do return // Made twice (widget and container): the first is the caller's
     if names.count >= UI_NAME_CAPACITY - 1 {
@@ -87,8 +88,8 @@ ui_name_record :: proc(names: ^UI_Names, id: UI_Id, text: string, index: int, lo
 }
 
 @(require_results)
-ui_name_of :: proc(ui: ^UI_State, id: UI_Id) -> (text: string, index: int, loc: runtime.Source_Code_Location, ok: bool) {
-    if ui.names == nil || id == UI_ID_NIL do return "", INDEX_NONE, {}, false
+ui_name_of :: proc(ui: ^UI_State, id: base.Id) -> (text: string, index: int, loc: runtime.Source_Code_Location, ok: bool) {
+    if ui.names == nil || id == base.ID_NIL do return "", INDEX_NONE, {}, false
     entry := ui_name_slot(ui.names, id)
     if entry.frame != ui.names.frame do return "", INDEX_NONE, {}, false
     return string(ui.names.text[entry.text_start:][:entry.text_len]), entry.index, entry.loc, true
@@ -146,7 +147,7 @@ ui_write_tree :: proc(ui: ^UI_State, out: ^strings.Builder) {
         ui_write_box_label(ui, out, box_idx)
         fmt.sbprintf(out, " %.0fx%.0f @%.0f,%.0f", box.rect.width_px, box.rect.height_px, box.rect.x_px, box.rect.y_px)
         if box.layer > 0                  do fmt.sbprintf(out, " layer=%d", box.layer)
-        if box.id != UI_ID_NIL {
+        if box.id != base.ID_NIL {
             if box.id == ui.focus_id      do strings.write_string(out, " FOCUS")
             if box.id == ui.hot_id        do strings.write_string(out, " HOT")
             if box.id == ui.active_id     do strings.write_string(out, " ACTIVE")

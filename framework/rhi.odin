@@ -1,5 +1,7 @@
 package framework
 
+import "base"
+
 // =================================================================================================
 // RHI State & Backend-Independent Helpers
 // =================================================================================================
@@ -94,7 +96,7 @@ Scene_Copy_Plan :: struct {
 @(require_results)
 scene_copy_before_glass :: proc(
     plan:      ^Scene_Copy_Plan,
-    prims:     []Primitive_Instance,
+    prims:     []base.Primitive_Instance,
     glass_idx: u32,
     target_px: [2]f32,
 ) -> (region_px: [4]f32, needed: bool) {
@@ -102,34 +104,34 @@ scene_copy_before_glass :: proc(
     target := [4]f32{ 0, 0, target_px.x, target_px.y }
     glass  := &prims[glass_idx]
     if plan.copy_count >= RHI_SCENE_COPY_COUNT_MAX             do return {}, false
-    if !bounds_overlap(prim_write_bounds(glass), target)       do return {}, false
+    if !base.bounds_overlap(base.prim_write_bounds(glass), target)       do return {}, false
 
     if plan.copy_count == 0 {
         // Only here, so a frame without glass skips this second walk.
         plan.pending_px = target
-        plan.wanted_px  = BOUNDS_EMPTY
+        plan.wanted_px  = base.BOUNDS_EMPTY
         for &prim in prims[glass_idx:] {
             if prim.kind != .Image || prim.tex_slot != RHI_TEXTURE_SLOT_SCENE do continue
-            plan.wanted_px = bounds_union(plan.wanted_px, prim_glass_read_bounds(&prim))
+            plan.wanted_px = base.bounds_union(plan.wanted_px, base.prim_glass_read_bounds(&prim))
         }
     } else {
         for &prim in prims[plan.seen_count:glass_idx] {
-            plan.pending_px = bounds_union(plan.pending_px, prim_write_bounds(&prim))
+            plan.pending_px = base.bounds_union(plan.pending_px, base.prim_write_bounds(&prim))
         }
         plan.seen_count = glass_idx
 
-        read_px := prim_glass_read_bounds(glass)
-        if !bounds_overlap(read_px, plan.pending_px) do return {}, false
+        read_px := base.prim_glass_read_bounds(glass)
+        if !base.bounds_overlap(read_px, plan.pending_px) do return {}, false
         touched := false
         for &prim in prims[plan.copied_count:glass_idx] {
-            touched = bounds_overlap(read_px, prim_write_bounds(&prim))
+            touched = base.bounds_overlap(read_px, base.prim_write_bounds(&prim))
             if touched do break
         }
         if !touched do return {}, false
     }
 
-    region_px          = bounds_intersect(bounds_intersect(plan.pending_px, plan.wanted_px), target)
-    plan.pending_px    = BOUNDS_EMPTY
+    region_px          = base.bounds_intersect(base.bounds_intersect(plan.pending_px, plan.wanted_px), target)
+    plan.pending_px    = base.BOUNDS_EMPTY
     plan.copied_count  = glass_idx
     plan.seen_count    = glass_idx
     plan.copy_count   += 1
@@ -169,7 +171,7 @@ rhi_texture_handle_parts :: proc(handle: RHI_Texture_Handle) -> (slot: u16, gene
 
 // For this frame: a slot can get another texture later. {} for a stale handle.
 @(require_results)
-rhi_image :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (image: Image) {
+rhi_image :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (image: base.Image) {
     slot, ok := rhi_texture_slot(rhi, handle)
     if !ok do return {}
     image.width_px, image.height_px, _, _ = rhi_texture_info(rhi, handle)

@@ -3,6 +3,7 @@ package main
 import "core:math"
 
 import fw "../../framework"
+import "../../framework/base"
 
 GRID_STEP       :: f64(24)
 GRID_MAJOR      :: 4
@@ -16,8 +17,8 @@ GRAPH_CANVAS :: fw.Canvas_Desc {
 
 Grid_Draw :: struct {
     view:        fw.Canvas_View,
-    line_color:  fw.Color_Rgba8_Packed,
-    major_color: fw.Color_Rgba8_Packed,
+    line_color:  base.Color,
+    major_color: base.Color,
 }
 
 graph_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr) {

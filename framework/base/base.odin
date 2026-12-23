@@ -1,13 +1,13 @@
-package framework
+package base
 
 // =================================================================================================
 // Base: small types that several layers share. Uses nothing else of the framework.
 // =================================================================================================
 
-UI_Id :: distinct u64
-UI_ID_NIL :: UI_Id(0)
+Id :: distinct u64
+ID_NIL :: Id(0)
 
-UI_Rect :: struct {
+Rect :: struct {
     x_px:      f32,
     y_px:      f32,
     width_px:  f32,
@@ -15,7 +15,7 @@ UI_Rect :: struct {
 }
 
 @(require_results)
-ui_rect_contains :: proc(rect: UI_Rect, pos_px: [2]f32) -> bool {
+rect_contains :: proc(rect: Rect, pos_px: [2]f32) -> bool {
     return pos_px.x >= rect.x_px && pos_px.x < rect.x_px + rect.width_px &&
            pos_px.y >= rect.y_px && pos_px.y < rect.y_px + rect.height_px
 }

@@ -1,4 +1,4 @@
-package framework
+package base
 
 import "core:time"
 
@@ -6,15 +6,15 @@ import "core:time"
 // Input State & OS Event Ring
 // =================================================================================================
 
-OS_EVENT_CAPACITY :: 256 // Power of 2
-#assert((OS_EVENT_CAPACITY & (OS_EVENT_CAPACITY - 1)) == 0)
+EVENT_CAPACITY :: 256 // Power of 2
+#assert((EVENT_CAPACITY & (EVENT_CAPACITY - 1)) == 0)
 
-OS_Window_Handle :: struct {
+Window_Handle :: struct {
     index: u16,
     gen:   u16, // Bumped on create and destroy; 0 = invalid
 }
 
-OS_Cursor :: enum u8 {
+Cursor :: enum u8 {
     Arrow,
     Hand,
     IBeam,
@@ -69,7 +69,7 @@ Key_Code :: enum u8 {
 }
 Key_Set :: bit_set[Key_Code; u128]
 
-OS_Event_Kind :: enum u8 {
+Event_Kind :: enum u8 {
     None,
     Mouse_Move,
     Mouse_Button,
@@ -80,9 +80,9 @@ OS_Event_Kind :: enum u8 {
     Focus_Lost,
 }
 
-OS_Event :: struct {
-    kind:          OS_Event_Kind,
-    window:        OS_Window_Handle,
+Event :: struct {
+    kind:          Event_Kind,
+    window:        Window_Handle,
     modifiers:     Key_Modifier_Set, // When the OS queued this event
     consumed:      bool,
     is_down:       bool,
@@ -93,12 +93,12 @@ OS_Event :: struct {
     pos_px:        [2]f32, // Client area
     screen_pos_px: [2]f32, // Virtual desktop
     wheel_delta:   [2]f32, // Notches: + right, + up
-    ui_target:     UI_Id,  // Box under a press, filled by ui_begin_frame
+    ui_target:     Id,     // Box under a press, filled by ui_begin_frame
     ui_layer:      u8,     // ... and its layer
 }
 
-OS_Event_Queue :: struct {
-    items: [OS_EVENT_CAPACITY]OS_Event,
+Event_Queue :: struct {
+    items: [EVENT_CAPACITY]Event,
     head:  u32,
     tail:  u32,
 }
@@ -107,7 +107,7 @@ INPUT_DOUBLE_CLICK_MS    :: 450.0
 INPUT_DOUBLE_CLICK_PX    :: 6.0
 
 Input_State :: struct {
-    mouse_window:        OS_Window_Handle,
+    mouse_window:        Window_Handle,
     mouse_pos_px:        [2]f32,
     prev_mouse_pos_px:   [2]f32,
     mouse_screen_pos_px: [2]f32,
@@ -121,34 +121,34 @@ Input_State :: struct {
     click_count:         u8,
     last_click_tick:     time.Tick,
     last_click_pos_px:   [2]f32,
-    last_click_window:   OS_Window_Handle,
+    last_click_window:   Window_Handle,
     has_last_click:      bool,
 }
 
-os_event_push :: proc(queue: ^OS_Event_Queue, event: OS_Event) {
+event_push :: proc(queue: ^Event_Queue, event: Event) {
     // Only the last of a run of moves matters. Merging keeps room for the button-up after a slow frame.
     if event.kind == .Mouse_Move && queue.tail != queue.head {
-        last := &queue.items[(queue.tail - 1) & u32(OS_EVENT_CAPACITY - 1)]
+        last := &queue.items[(queue.tail - 1) & u32(EVENT_CAPACITY - 1)]
         if last.kind == .Mouse_Move && last.window == event.window {
             last^ = event
             return
         }
     }
-    if (queue.tail - queue.head) >= OS_EVENT_CAPACITY {
+    if (queue.tail - queue.head) >= EVENT_CAPACITY {
         return
     }
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     queue.items[queue.tail & mask] = event
     queue.tail += 1
 }
 
 // WndProc only records; the state changes here.
-input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
+input_begin_frame :: proc(input: ^Input_State, queue: ^Event_Queue) {
     input.prev_mouse_pos_px = input.mouse_pos_px
     input.wheel_delta       = {}
     input.focus_lost        = false
 
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         switch ev.kind {
@@ -218,7 +218,7 @@ input_begin_frame :: proc(input: ^Input_State, queue: ^OS_Event_Queue) {
     }
 }
 
-input_end_frame :: proc(queue: ^OS_Event_Queue) {
+input_end_frame :: proc(queue: ^Event_Queue) {
     queue.head = queue.tail
 }
 
@@ -229,12 +229,12 @@ input_mouse_delta_px :: proc(input: ^Input_State) -> [2]f32 {
 
 @(require_results)
 input_consume_mouse_button :: proc(
-    queue:   ^OS_Event_Queue,
-    window:  OS_Window_Handle,
+    queue:   ^Event_Queue,
+    window:  Window_Handle,
     button:  Mouse_Button,
     is_down: bool,
 ) -> (pos_px: [2]f32, modifiers: Key_Modifier_Set, ok: bool) {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         if ev.consumed do continue
@@ -248,14 +248,14 @@ input_consume_mouse_button :: proc(
 
 @(require_results)
 input_consume_mouse_button_in_rect :: proc(
-    queue:     ^OS_Event_Queue,
-    window:    OS_Window_Handle,
+    queue:     ^Event_Queue,
+    window:    Window_Handle,
     button:    Mouse_Button,
     is_down:   bool,
     min_px:    [2]f32,
     max_px:    [2]f32,
 ) -> (pos_px: [2]f32, modifiers: Key_Modifier_Set, ok: bool) {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         if ev.consumed do continue
@@ -273,12 +273,12 @@ input_consume_mouse_button_in_rect :: proc(
 // Does not consume the press (e.g. to focus a pane without taking its click).
 @(require_results)
 input_peek_mouse_press_in_rect :: proc(
-    queue:  ^OS_Event_Queue,
-    window: OS_Window_Handle,
+    queue:  ^Event_Queue,
+    window: Window_Handle,
     min_px: [2]f32,
     max_px: [2]f32,
 ) -> bool {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         if ev.consumed do continue
@@ -295,16 +295,16 @@ input_peek_mouse_press_in_rect :: proc(
 // A popup closes on this press. One on a layer above (DevTools) is not its business.
 @(require_results)
 input_consume_press_outside_rect :: proc(
-    queue:  ^OS_Event_Queue,
-    window: OS_Window_Handle,
-    rect:   UI_Rect,
+    queue:  ^Event_Queue,
+    window: Window_Handle,
+    rect:   Rect,
     layer:  u8,
 ) -> bool {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         if ev.consumed || ev.kind != .Mouse_Button || !ev.is_down do continue
-        if ev.mouse_button != .Left || ev.window != window || ev.ui_layer > layer || ui_rect_contains(rect, ev.pos_px) do continue
+        if ev.mouse_button != .Left || ev.window != window || ev.ui_layer > layer || rect_contains(rect, ev.pos_px) do continue
         ev.consumed = true
         return true
     }
@@ -313,12 +313,12 @@ input_consume_press_outside_rect :: proc(
 
 @(require_results)
 input_consume_key_press :: proc(
-    queue:         ^OS_Event_Queue,
+    queue:         ^Event_Queue,
     key:           Key_Code,
     required_mods: Key_Modifier_Set = {},
     allow_repeat   := false,
 ) -> bool {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         if ev.consumed do continue
@@ -332,10 +332,10 @@ input_consume_key_press :: proc(
 
 @(require_results)
 input_consume_text_char :: proc(
-    queue:  ^OS_Event_Queue,
-    window: OS_Window_Handle,
+    queue:  ^Event_Queue,
+    window: Window_Handle,
 ) -> (codepoint: rune, ok: bool) {
-    mask := u32(OS_EVENT_CAPACITY - 1)
+    mask := u32(EVENT_CAPACITY - 1)
     for idx := queue.head; idx != queue.tail; idx += 1 {
         ev := &queue.items[idx & mask]
         if ev.consumed do continue

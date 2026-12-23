@@ -9,6 +9,8 @@ import w32 "core:sys/windows"
 import "core:time"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
+import "base"
+import "platform"
 
 // =================================================================================================
 // D3D11 Backend
@@ -47,7 +49,7 @@ RHI_D3D11_Texture_Slot :: struct {
 }
 
 _RHI_State :: struct {
-    native_window:           OS_Native_Window, // For rhi_recreate
+    native_window:           platform.Native_Window, // For rhi_recreate
     dxgi_factory:            ^dxgi.IFactory2,
     dxgi_adapter:            ^dxgi.IAdapter,
     driver_version:          dxgi.LARGE_INTEGER, // 0 until rhi_info asks
@@ -270,7 +272,7 @@ rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
 @(require_results)
 rhi_init :: proc(
     rhi:                 ^RHI_State,
-    native_window:       OS_Native_Window,
+    native_window:       platform.Native_Window,
     primitives_capacity: u32,
     no_driver_threads:   bool = false,
 ) -> (ok: bool) {
@@ -400,7 +402,7 @@ rhi_init :: proc(
     hr = rhi.device->CreateBlendState(&blend_desc, &rhi.blend_state)
     assert(hr >= 0)
 
-    if rhi_glyph_atlas_reserve(rhi, GLYPH_ATLAS_SIZE_START_PX) == 0 do return false
+    if rhi_glyph_atlas_reserve(rhi, base.GLYPH_ATLAS_SIZE_START_PX) == 0 do return false
 
     sampler_desc := d3d11.SAMPLER_DESC{
         Filter         = .MIN_MAG_MIP_POINT,
@@ -551,7 +553,7 @@ rhi_info :: proc(rhi: ^RHI_State) -> (info: RHI_Info) {
     level := u32(rhi.device->GetFeatureLevel()) // 0xb100 is 11.1
     info.backend     = fmt.tprintf("Direct3D 11, level %d.%d", level >> 12, (level >> 8) & 0xF)
     info.prims_room  = rhi.primitives_room
-    info.prims_bytes = u64(rhi.primitives_room) * size_of(Primitive_Instance)
+    info.prims_bytes = u64(rhi.primitives_room) * size_of(base.Primitive_Instance)
     info.atlas_bytes = u64(rhi.glyph_atlas_size_px) * u64(rhi.glyph_atlas_size_px)
     info.glass_bytes = u64(rhi.scene_w_px) * u64(rhi.scene_h_px) * 4
     for &slot in rhi.textures {
@@ -588,7 +590,7 @@ rhi_info :: proc(rhi: ^RHI_State) -> (info: RHI_Info) {
 @(require_results)
 rhi_glyph_atlas_reserve :: proc(rhi: ^RHI_State, size_px: u16) -> (actual_px: u16) {
     assert(rhi != nil && rhi.device != nil)
-    assert(size_px > 0 && size_px <= GLYPH_ATLAS_SIZE_MAX_PX)
+    assert(size_px > 0 && size_px <= base.GLYPH_ATLAS_SIZE_MAX_PX)
     if size_px <= rhi.glyph_atlas_size_px do return rhi.glyph_atlas_size_px
 
     atlas_desc := d3d11.TEXTURE2D_DESC{
@@ -650,12 +652,12 @@ rhi_glyph_atlas_upload_rect :: proc(
 rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
     assert(room > 0 && room <= rhi.primitives_capacity)
     buffer_desc := d3d11.BUFFER_DESC{
-        ByteWidth           = room * size_of(Primitive_Instance),
+        ByteWidth           = room * size_of(base.Primitive_Instance),
         Usage               = .DYNAMIC,
         BindFlags           = { .SHADER_RESOURCE },
         CPUAccessFlags      = { .WRITE },
         MiscFlags           = { .BUFFER_STRUCTURED },
-        StructureByteStride = size_of(Primitive_Instance),
+        StructureByteStride = size_of(base.Primitive_Instance),
     }
     buffer: ^d3d11.IBuffer
     if !rhi_check(rhi, rhi.device->CreateBuffer(&buffer_desc, nil, &buffer)) do return false
@@ -683,7 +685,7 @@ rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
 rhi_render_to_rtv :: proc(
     rhi:          ^RHI_State,
     rtv:          ^d3d11.IRenderTargetView,
-    prims_wanted: []Primitive_Instance,
+    prims_wanted: []base.Primitive_Instance,
     width_px:     i32,
     height_px:    i32,
     record_timer: bool = true,
@@ -758,7 +760,7 @@ rhi_render_to_rtv :: proc(
             }
             defer rhi.device_context->Unmap(rhi.primitives_buffer, 0)
 
-            mem.copy(mapped.pData, raw_data(prims), len(prims) * size_of(Primitive_Instance))
+            mem.copy(mapped.pData, raw_data(prims), len(prims) * size_of(base.Primitive_Instance))
         }
 
         rhi.device_context->IASetInputLayout(nil)
@@ -863,12 +865,12 @@ rhi_render_to_rtv :: proc(
     }
 }
 
-rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
+rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
     if rhi.device_lost do return
     rhi_render_to_rtv(rhi, rhi.swapchain_rtv, prims, width_px, height_px)
 }
 
-rhi_submit_offscreen :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width_px, height_px: i32) {
+rhi_submit_offscreen :: proc(rhi: ^RHI_State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
     rhi_ensure_offscreen(rhi, width_px, height_px)
     rhi_render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
 }
@@ -877,7 +879,7 @@ rhi_submit_offscreen :: proc(rhi: ^RHI_State, prims: []Primitive_Instance, width
 rhi_submit_to_texture :: proc(
     rhi:        ^RHI_State,
     handle:     RHI_Texture_Handle,
-    prims:      []Primitive_Instance,
+    prims:      []base.Primitive_Instance,
     clear_rgba: [4]f32,
 ) {
     if rhi.device_lost do return
@@ -898,7 +900,7 @@ rhi_submit_to_texture :: proc(
 @(require_results)
 rhi_capture_png :: proc(
     rhi:       ^RHI_State,
-    prims:     []Primitive_Instance,
+    prims:     []base.Primitive_Instance,
     width_px:  i32,
     height_px: i32,
     out_path:  string,
@@ -1082,7 +1084,7 @@ rhi_texture_info :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (width_
 
 // The flags an Image needs to show this texture right.
 @(require_results)
-rhi_texture_prim_flags :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (flags: Primitive_Flags) {
+rhi_texture_prim_flags :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (flags: base.Primitive_Flags) {
     slot_idx, ok := rhi_texture_slot(rhi, handle)
     if !ok do return {}
     if rhi.textures[slot_idx].filter == .Nearest do flags += { .Nearest }

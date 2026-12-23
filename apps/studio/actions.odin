@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:slice"
 
 import fw "../../framework"
+import "../../framework/base"
+import "../../framework/platform"
 
 // =================================================================================================
 // Actions: what a key, a menu item or a button starts. One row each, so they cannot disagree.
@@ -65,8 +67,8 @@ Studio_Action_Flag :: enum u8 {
 }
 
 Key_Chord :: struct {
-	key:  fw.Key_Code,
-	mods: fw.Key_Modifier_Set,
+	key:  base.Key_Code,
+	mods: base.Key_Modifier_Set,
 }
 
 Studio_Action_Info :: struct {
@@ -148,8 +150,8 @@ studio_action_tooltip :: proc(app: ^App_State, action: Studio_Action) -> string 
 
 studio_is_editing_text :: proc(app: ^App_State) -> bool {
 	ui := &app.host.ui
-	if ui.text_edit.id != fw.UI_ID_NIL do return true
-	if ui.focus_id == fw.UI_ID_NIL do return false
+	if ui.text_edit.id != base.ID_NIL do return true
+	if ui.focus_id == base.ID_NIL do return false
 	return ui.focus_id == app.script_editor.scroll_id || ui.focus_id == app.notes_editor.scroll_id
 }
 
@@ -159,8 +161,8 @@ studio_action_state :: proc(app: ^App_State, action: Studio_Action) -> fw.Kit_Me
 	enabled := true
 	checked := false
 	#partial switch action {
-	case .Undo:           enabled = studio_is_editing_text(app) || fw.undo_tree_can_undo(&app.model.history)
-	case .Redo:           enabled = studio_is_editing_text(app) || fw.undo_tree_can_redo(&app.model.history)
+	case .Undo:           enabled = studio_is_editing_text(app) || base.undo_tree_can_undo(&app.model.history)
+	case .Redo:           enabled = studio_is_editing_text(app) || base.undo_tree_can_redo(&app.model.history)
 	case .Delete_Stream:  enabled = model_get_stream(&app.model, app.model.selected_stream) != nil
 	case .Dark_Theme:     checked = app.theme_kind == .Dark
 	case .Flat_Style:     checked = app.flat_style
@@ -181,15 +183,15 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 	info := STUDIO_ACTIONS[action]
 	fw.app_request_redraw(host)
 
-	if .Ends_Edit in info.flags && host.ui.text_edit.id != fw.UI_ID_NIL {
-		host.ui.focus_id  = fw.UI_ID_NIL // The field commits in this frame, and the action follows
+	if .Ends_Edit in info.flags && host.ui.text_edit.id != base.ID_NIL {
+		host.ui.focus_id  = base.ID_NIL // The field commits in this frame, and the action follows
 		app.picked_action = action
 		return
 	}
 
 	// Whoever has the key also does the work: press it for them.
 	if .Text_First in info.flags && studio_is_editing_text(app) || .Key_Elsewhere in info.flags && action != .Exit {
-		fw.os_event_push(&host.os.events, {
+		base.event_push(&host.os.events, {
 			kind      = .Key,
 			window    = host.window,
 			key       = info.keys[0].key,
@@ -211,7 +213,7 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 	case .Delete_Stream: cmd_push(&app.cmds, Cmd_Delete_Stream{id = app.model.selected_stream})
 	case .Add_Stream:
 		cmd_push(&app.cmds, Cmd_Add_Stream{initial = {
-			name            = fw.text_buf_make(64, "New_Cyclic_Stream"),
+			name            = base.text_buf_make(64, "New_Cyclic_Stream"),
 			period_us       = 1000,
 			max_frame_bytes = 256,
 			pcp             = 6,
@@ -224,7 +226,7 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 	case .Zoom_Reset:      host.ui_zoom = 1.0
 	case .Dark_Theme:      app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
 	case .Flat_Style:      app.flat_style = !app.flat_style
-	case .Full_Screen:     fw.os_window_toggle_fullscreen(&host.os, host.window)
+	case .Full_Screen:     platform.window_toggle_fullscreen(&host.os, host.window)
 	case .Reset_Workspace: fw.dock_reset_workspace(&app.dock)
 	case .Maximize_Group:
 		tree := &app.dock.active_tree
@@ -247,7 +249,7 @@ studio_handle_keys :: proc(app: ^App_State) {
 		if app.keys_open && action != .Show_Keys do continue
 		if .Key_Elsewhere in info.flags || .Text_First in info.flags && studio_is_editing_text(app) do continue
 		for chord in info.keys {
-			if chord.key != .None && fw.input_consume_key_press(events, chord.key, chord.mods, .Repeats in info.flags) {
+			if chord.key != .None && base.input_consume_key_press(events, chord.key, chord.mods, .Repeats in info.flags) {
 				studio_run_action(app, action)
 				break
 			}
@@ -277,7 +279,7 @@ studio_menu_bar :: proc(app: ^App_State, k: fw.UI_Kit) {
 	}
 }
 
-studio_centered_rect :: proc(ui: ^fw.UI_State, size_lp: [2]f32) -> fw.UI_Rect {
+studio_centered_rect :: proc(ui: ^fw.UI_State, size_lp: [2]f32) -> base.Rect {
 	size_px := size_lp * ui.dpi_scale
 	pos_px  := (ui.viewport_size_px - size_px) * 0.5
 	return {pos_px.x, pos_px.y, size_px.x, size_px.y}

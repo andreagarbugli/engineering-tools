@@ -1,6 +1,7 @@
 package framework
 
 import "core:math"
+import "base"
 
 // =================================================================================================
 // Tree View (virtualized)
@@ -45,8 +46,8 @@ Kit_Tree_Result :: struct {
 
 @(private = "file")
 Tree_Guides :: struct {
-	color:        Color_Rgba8_Packed,
-	active_color: Color_Rgba8_Packed,
+	color:        base.Color,
+	active_color: base.Color,
 	step_lp:      f32,
 	level_count:  i32,
 	active_level: i32, // The selected row's parent, -1 = other rows
@@ -60,7 +61,7 @@ tree_guides_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
 	for level in 0 ..< guides.level_count {
 		// Rounded like the layout rounds the chevron's box.
 		chevron_px := math.round(box.rect.x_px + (TREE_PAD_X_LP + f32(level) * guides.step_lp) * ui.dpi_scale)
-		ui_push_primitive(ui, Primitive_Instance{
+		ui_push_primitive(ui, base.Primitive_Instance{
 			pos_px     = { math.round(chevron_px + (TREE_CHEVRON_W_LP * ui.dpi_scale - line_px) * 0.5), box.rect.y_px },
 			size_px    = { line_px, box.rect.height_px },
 			clip_px    = box.clip_px,
@@ -137,12 +138,12 @@ kit_tree :: proc(
 			if row_signal.hovered_within do result.hovered_id = row.id
 
 			row_style := UI_Box_Style{
-				radii_lp = radii_all(theme.radius_item_lp),
+				radii_lp = base.radii_all(theme.radius_item_lp),
 			}
 			if is_selected {
 				row_style.fill_color = theme.sel1
 				if has_focus && ui.focus_by_keyboard {
-					row_style.borders_px   = borders_all(1)
+					row_style.borders_px   = base.borders_all(1)
 					row_style.border_color = theme.focus
 				}
 			} else if row_signal.hovered_within {
@@ -151,8 +152,8 @@ kit_tree :: proc(
 
 			row_guides := &guides[row_idx - visible_range.first_row]
 			row_guides^ = Tree_Guides{
-				color        = color_with_alpha(theme.dim, 80), // Shows on the selected row too
-				active_color = color_with_alpha(theme.lime_line, 170),
+				color        = base.color_with_alpha(theme.dim, 80), // Shows on the selected row too
+				active_color = base.color_with_alpha(theme.lime_line, 170),
 				step_lp      = indent_step_lp,
 				level_count  = 0 if .Hide_Guides in desc.flags else i32(row.depth),
 				active_level = group_level if row_idx >= group_first && row_idx < group_last else -1,
@@ -273,32 +274,32 @@ kit_tree :: proc(
 			}
 
 			next_idx := -1
-			if input_consume_key_press(ui.events, .Down, {}, true) {
+			if base.input_consume_key_press(ui.events, .Down, {}, true) {
 				next_idx = 0 if cur_idx < 0 else min(cur_idx + 1, len(rows) - 1)
-			} else if input_consume_key_press(ui.events, .Up, {}, true) {
+			} else if base.input_consume_key_press(ui.events, .Up, {}, true) {
 				next_idx = 0 if cur_idx < 0 else max(cur_idx - 1, 0)
-			} else if input_consume_key_press(ui.events, .Page_Down, {}, true) {
+			} else if base.input_consume_key_press(ui.events, .Page_Down, {}, true) {
 				next_idx = min(max(cur_idx, 0) + page_rows, len(rows) - 1)
-			} else if input_consume_key_press(ui.events, .Page_Up, {}, true) {
+			} else if base.input_consume_key_press(ui.events, .Page_Up, {}, true) {
 				next_idx = max(cur_idx - page_rows, 0)
-			} else if input_consume_key_press(ui.events, .Home) {
+			} else if base.input_consume_key_press(ui.events, .Home) {
 				next_idx = 0
-			} else if input_consume_key_press(ui.events, .End) {
+			} else if base.input_consume_key_press(ui.events, .End) {
 				next_idx = len(rows) - 1
-			} else if cur_idx >= 0 && input_consume_key_press(ui.events, .Enter) {
+			} else if cur_idx >= 0 && base.input_consume_key_press(ui.events, .Enter) {
 				if .HasChildren in rows[cur_idx].flags {
 					result.toggled_id = rows[cur_idx].id
 				} else {
 					result.clicked_id = rows[cur_idx].id
 				}
-			} else if cur_idx >= 0 && input_consume_key_press(ui.events, .Right) {
+			} else if cur_idx >= 0 && base.input_consume_key_press(ui.events, .Right) {
 				cur_row := rows[cur_idx]
 				if .HasChildren in cur_row.flags && .Expanded not_in cur_row.flags {
 					result.toggled_id = cur_row.id
 				} else if cur_idx + 1 < len(rows) && rows[cur_idx + 1].depth > cur_row.depth {
 					next_idx = cur_idx + 1
 				}
-			} else if cur_idx >= 0 && input_consume_key_press(ui.events, .Left) {
+			} else if cur_idx >= 0 && base.input_consume_key_press(ui.events, .Left) {
 				cur_row := rows[cur_idx]
 				if .HasChildren in cur_row.flags && .Expanded in cur_row.flags {
 					result.toggled_id = cur_row.id

@@ -3,6 +3,8 @@ package framework
 import "core:fmt"
 import "core:math"
 import "core:time"
+import "base"
+import "platform"
 
 // =================================================================================================
 // Debug HUD (F11)
@@ -53,11 +55,11 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 	// 16.67 ms budget line
 	MAX_SCALE_MS :: f32(24.0)
 	line_16_y := rect.y_px + rect.height_px * (1.0 - 16.67 / MAX_SCALE_MS)
-	ui_push_primitive(ui, Primitive_Instance{
+	ui_push_primitive(ui, base.Primitive_Instance{
 		pos_px     = { rect.x_px, math.round(line_16_y) },
 		size_px    = { rect.width_px, 1.0 },
 		clip_px    = clip,
-		fill_color = color_with_alpha(theme.amber, 110),
+		fill_color = base.color_with_alpha(theme.amber, 110),
 		kind       = .Rect,
 	})
 
@@ -72,10 +74,10 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 		samples:      ^[DEBUG_HUD_HISTORY_COUNT]f32,
 		start_idx:    int,
 		sample_count: int,
-		rect:         UI_Rect,
+		rect:         base.Rect,
 		clip:         [4]f32,
 		step_x:       f32,
-		color:        Color_Rgba8_Packed,
+		color:        base.Color,
 	) {
 		prev_pos: [2]f32
 		for idx in 0 ..< sample_count {
@@ -86,7 +88,7 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 				rect.y_px + rect.height_px - 2.0 - val_norm * max(rect.height_px - 4.0, 1.0),
 			}
 			if idx > 0 {
-				ui_push_primitive(ui, Primitive_Instance{
+				ui_push_primitive(ui, base.Primitive_Instance{
 					pos_px     = prev_pos,
 					size_px    = cur_pos,
 					radii_px   = { 1.15, 0, 0, 0 },
@@ -153,10 +155,10 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 		flags            = { .Draw_Background, .Draw_Border, .Clip_Children },
 		size             = { size_grow(), size_lp(DEBUG_HUD_GRAPH_H_LP) },
 		style            = UI_Box_Style{
-			fill_color   = color_with_alpha(theme.well, 210),
+			fill_color   = base.color_with_alpha(theme.well, 210),
 			border_color = theme.hair,
-			borders_px   = borders_all(1),
-			radii_lp     = radii_all(theme.radius_item_lp),
+			borders_px   = base.borders_all(1),
+			radii_lp     = base.radii_all(theme.radius_item_lp),
 		},
 		custom_draw      = debug_hud_sparkline_draw,
 		custom_draw_data = spark_ctx,
@@ -214,7 +216,7 @@ kit_debug_hud :: proc(app: ^App) {
 
 	if !hud.pos_initialized {
 		// Below a custom title bar, or it covers the window's close button.
-		win := os_window_get(&app.os, app.window)
+		win := platform.window_get(&app.os, app.window)
 		top_px := margin + f32(win.title_bar_height_px)
 		hud.pos_px          = { max(ui.viewport_size_px.x - hud_w_px - margin, margin), top_px }
 		hud.pos_initialized = true
@@ -222,7 +224,7 @@ kit_debug_hud :: proc(app: ^App) {
 	hud.pos_px.x = clamp(hud.pos_px.x, 4.0 * scale, max(ui.viewport_size_px.x - hud_w_px - 4.0 * scale, 4.0 * scale))
 	hud.pos_px.y = clamp(hud.pos_px.y, 4.0 * scale, max(ui.viewport_size_px.y - hud_h_px - 4.0 * scale, 4.0 * scale))
 
-	hud_rect := UI_Rect{
+	hud_rect := base.Rect{
 		x_px      = math.round(hud.pos_px.x),
 		y_px      = math.round(hud.pos_px.y),
 		width_px  = math.round(hud_w_px),
@@ -230,10 +232,10 @@ kit_debug_hud :: proc(app: ^App) {
 	}
 
 	panel_style := UI_Box_Style{
-		fill_color       = color_with_alpha(theme.menu, 242),
-		border_color     = color_with_alpha(theme.lit, 180),
-		borders_px       = borders_all(1),
-		radii_lp         = radii_all(theme.radius_panel_lp),
+		fill_color       = base.color_with_alpha(theme.menu, 242),
+		border_color     = base.color_with_alpha(theme.lit, 180),
+		borders_px       = base.borders_all(1),
+		radii_lp         = base.radii_all(theme.radius_panel_lp),
 		shadow_color     = theme.pop_shadow,
 		shadow_offset_lp = { 0, 8 },
 		shadow_blur_lp   = 20,

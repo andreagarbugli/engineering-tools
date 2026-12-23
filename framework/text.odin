@@ -9,6 +9,7 @@ import "core:testing"
 
 import kbts  "vendor:kb_text_shape"
 import stbtt "vendor:stb/truetype"
+import "base"
 
 // =================================================================================================
 // Text: embedded IBM Plex fonts, shaping, glyph atlas
@@ -35,7 +36,7 @@ TEXT_SHAPE_CHUNK_BYTES        :: 128        // See text_shape_chunk
 #assert((TEXT_RUN_CACHE_CAPACITY & (TEXT_RUN_CACHE_CAPACITY - 1)) == 0)
 #assert(TEXT_RUN_BYTES_MAX * 2 <= TEXT_RUN_GLYPH_POOL_CAPACITY)
 #assert(TEXT_RUN_BYTES_MAX <= int(max(u16))) // Shaped_Run_Entry.glyph_count is a u16
-#assert(GLYPH_SCRATCH_MAX_PX <= int(GLYPH_ATLAS_SIZE_START_PX)) // An empty atlas takes any glyph
+#assert(GLYPH_SCRATCH_MAX_PX <= int(base.GLYPH_ATLAS_SIZE_START_PX)) // An empty atlas takes any glyph
 
 Font_Id :: enum u8 {
 	Sans_400,
@@ -149,7 +150,7 @@ Text_State :: struct {
 	fonts:             [Font_Id]Text_Font,
 	font_blobs:        [Font_Id][]byte,
 
-	atlas_packer:      Atlas_Packer,
+	atlas_packer:      base.Atlas_Packer,
 	atlas_generation:  u32, // Changed: UVs emitted before are stale
 	glyph_cache:       []Glyph_Entry,
 	glyph_cache_count: int,
@@ -217,9 +218,9 @@ text_shutdown :: proc(state: ^Text_State) {
 // Glyphs are rasterized again as they are drawn.
 text_reset_glyph_atlas :: proc(state: ^Text_State) {
 	assert(state != nil)
-	size_px := max(state.atlas_packer.width_px, GLYPH_ATLAS_SIZE_START_PX)
+	size_px := max(state.atlas_packer.width_px, base.GLYPH_ATLAS_SIZE_START_PX)
 	if state.atlas_io.reserve != nil do size_px = state.atlas_io.reserve(state.atlas_io.user_data, size_px) // Also after a lost device
-	state.atlas_packer = Atlas_Packer{ width_px = size_px, height_px = size_px }
+	state.atlas_packer = base.Atlas_Packer{ width_px = size_px, height_px = size_px }
 	mem.zero_slice(state.glyph_cache)
 	state.glyph_cache_count  = 0
 	state.atlas_generation  += 1
@@ -229,7 +230,7 @@ text_reset_glyph_atlas :: proc(state: ^Text_State) {
 @(private = "file", require_results)
 text_grow_glyph_atlas :: proc(state: ^Text_State) -> bool {
 	size_px := state.atlas_packer.width_px * 2
-	if size_px > GLYPH_ATLAS_SIZE_MAX_PX do return false
+	if size_px > base.GLYPH_ATLAS_SIZE_MAX_PX do return false
 	if state.atlas_io.reserve != nil && state.atlas_io.reserve(state.atlas_io.user_data, size_px) < size_px do return false
 
 	state.atlas_packer.width_px  = size_px
@@ -539,15 +540,15 @@ glyph_cache_get_or_rasterize :: proc(
 					return entry
 				}
 
-				atlas_x_px, atlas_y_px, packed_ok := atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
+				atlas_x_px, atlas_y_px, packed_ok := base.atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
 				if !packed_ok && text_grow_glyph_atlas(state) {
-					atlas_x_px, atlas_y_px, packed_ok = atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
+					atlas_x_px, atlas_y_px, packed_ok = base.atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
 				}
 				if !packed_ok {
 					text_reset_glyph_atlas(state)
 					slot  = glyph_key_hash(key) & mask
 					entry = &state.glyph_cache[slot]
-					atlas_x_px, atlas_y_px, packed_ok = atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
+					atlas_x_px, atlas_y_px, packed_ok = base.atlas_packer_alloc(&state.atlas_packer, upload_w_px, upload_h_px)
 					assert(packed_ok, "single glyph larger than entire atlas")
 				}
 
@@ -791,7 +792,7 @@ text_wrap_hard_line :: proc(
 @(private = "file")
 text_emit_glyphs :: proc(
 	state:           ^Text_State,
-	prims:           ^Prim_Buffer,
+	prims:           ^base.Prim_Buffer,
 	font:            ^Text_Font,
 	font_id:         Font_Id,
 	glyphs:          []Shaped_Glyph,
@@ -799,7 +800,7 @@ text_emit_glyphs :: proc(
 	baseline_y_px:   f32,
 	scale:           f32,
 	font_size_q4_px: u16,
-	color:           Color_Rgba8_Packed,
+	color:           base.Color,
 	clip_px:         [4]f32,
 ) -> f32 {
 	// Cull before touching the atlas, or a long line fills it with glyphs nobody sees. One em of slack.
@@ -829,7 +830,7 @@ text_emit_glyphs :: proc(
 		}
 		entry := glyph_cache_get_or_rasterize(state, &font.stb, key, scale)
 		if entry.width_px > 0 && entry.height_px > 0 {
-			prim_push(prims, Primitive_Instance{
+			base.prim_push(prims, base.Primitive_Instance{
 				pos_px     = { base_x_px + f32(entry.offset_x_px), math.round(glyph_y_px) + f32(entry.offset_y_px) },
 				size_px    = { f32(entry.width_px), f32(entry.height_px) },
 				clip_px    = clip_px,
@@ -847,10 +848,10 @@ text_emit_glyphs :: proc(
 // Returns the advance in physical px.
 text_draw :: proc(
 	state:        ^Text_State,
-	prims:        ^Prim_Buffer,
+	prims:        ^base.Prim_Buffer,
 	pos_px:       [2]f32,
 	font_size_px: f32,
-	color:        Color_Rgba8_Packed,
+	color:        base.Color,
 	text:         string,
 	clip_px:      [4]f32  = {},
 	font_id:      Font_Id = .Sans_400,
@@ -869,11 +870,11 @@ text_draw :: proc(
 
 text_draw_ellipsis :: proc(
 	state:          ^Text_State,
-	prims:          ^Prim_Buffer,
+	prims:          ^base.Prim_Buffer,
 	pos_px:         [2]f32,
 	avail_width_px: f32,
 	font_size_px:   f32,
-	color:          Color_Rgba8_Packed,
+	color:          base.Color,
 	text:           string,
 	clip_px:        [4]f32  = {},
 	font_id:        Font_Id = .Sans_400,
@@ -1021,9 +1022,9 @@ test_text_draw_culls_glyphs_outside_the_clip :: proc(testing_ctx: ^testing.T) {
 	text_state: Text_State
 	text_init(&text_state)
 	defer text_shutdown(&text_state)
-	prims: Prim_Buffer
-	prim_init(&prims, 1024)
-	defer prim_shutdown(&prims)
+	prims: base.Prim_Buffer
+	base.prim_init(&prims, 1024)
+	defer base.prim_shutdown(&prims)
 
 	line := strings.repeat("x", 600)
 	defer delete(line)
@@ -1032,7 +1033,7 @@ test_text_draw_culls_glyphs_outside_the_clip :: proc(testing_ctx: ^testing.T) {
 	testing.expect(testing_ctx, abs(advance - full_px) < 0.5, "culling must not change the advance")
 	testing.expect(testing_ctx, prims.count > 5 && prims.count < 20, "only glyphs near the clip should be emitted")
 
-	prim_reset(&prims)
+	base.prim_reset(&prims)
 	_ = text_draw(&text_state, &prims, { 0, 200 }, 13.0, 0, line, { 0, 0, 100, 40 }, .Mono_400)
 	testing.expect_value(testing_ctx, prims.count, 0)
 }

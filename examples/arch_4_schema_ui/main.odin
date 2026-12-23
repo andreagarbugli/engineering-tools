@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:time"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Architecture Demo 4: Metadata / Reflection Schema-Driven UI + Dynamic Rules + Undo Patching
@@ -17,7 +18,7 @@ Control_Mode :: enum u8 {
 
 // Pure domain struct with `ui:"Label,unit,min=...,max=..."` schema tags. Zero hand-coded UI fields!
 Motor_Drive_Config :: struct {
-	name:       fw.Text_Buf(32) `ui:"Drive Name"`,
+	name:       base.Text_Buf(32) `ui:"Drive Name"`,
 	mode:       Control_Mode    `ui:"Control Mode"`,
 	target_rpm: u32             `ui:"Target Speed,rpm"`,
 	high_speed: bool            `ui:"High-Speed Mode (9000 RPM)"`,
@@ -66,7 +67,7 @@ App_State :: struct {
 	cfg:        Motor_Drive_Config,
 	locked:     bool,
 	generation: u64,
-	undo:       fw.Undo_Tree(Config_Patch),
+	undo:       base.Undo_Tree(Config_Patch),
 	start:      time.Tick,
 }
 
@@ -80,8 +81,8 @@ motor_set :: proc(state: ^App_State, wanted: Motor_Drive_Config) {
 
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	kit      := fw.app_kit(host)
-	key_undo := fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
-	key_redo := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
+	key_undo := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
+	key_redo := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 	btn_undo := false
 	btn_redo := false
 	is_edited: bool
@@ -96,8 +97,8 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		fw.kit_paragraph(kit, "Zero per-field UI code: `kit_inspect_struct` reflects struct tags + domain `motor_field_rule`. Switch Control Mode to Open_Loop (PID fields vanish), toggle High-Speed (max RPM raises to 9000), or lock safety: then Undo is locked too.", .Secondary)
 
 		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_lp = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
-			btn_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = state.locked || !fw.undo_tree_can_undo(&state.undo), size = .Sm }).clicked
-			btn_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = state.locked || !fw.undo_tree_can_redo(&state.undo), size = .Sm }).clicked
+			btn_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = state.locked || !base.undo_tree_can_undo(&state.undo), size = .Sm }).clicked
+			btn_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = state.locked || !base.undo_tree_can_redo(&state.undo), size = .Sm }).clicked
 			fw.kit_switch(kit, "Safety Interlock (Read-Only)", &state.locked)
 		}
 
@@ -110,7 +111,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 			if fw.kit_card(kit, { id = "state_card", width = fw.size_lp(300), pad_lp = { 14, 12 }, gap_lp = 6 }) {
 				fw.kit_heading(kit, "Live Domain Struct", 13.0)
-				fw.kit_mono_f(kit, "name       = %s", fw.text_buf_str(&state.cfg.name), tone = .Primary, size_lp = 11.5)
+				fw.kit_mono_f(kit, "name       = %s", base.text_buf_str(&state.cfg.name), tone = .Primary, size_lp = 11.5)
 				fw.kit_mono_f(kit, "mode       = %v", state.cfg.mode, tone = .Accent, size_lp = 11.5)
 				fw.kit_mono_f(kit, "target_rpm = %d", state.cfg.target_rpm, tone = .Secondary, size_lp = 11.5)
 				fw.kit_mono_f(kit, "high_speed = %v", state.cfg.high_speed, tone = .Secondary, size_lp = 11.5)
@@ -126,13 +127,13 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		before := state.cfg
 		motor_set(state, draft)
 		now_ms := time.duration_milliseconds(time.tick_diff(state.start, time.tick_now()))
-		_ = fw.undo_tree_push(&state.undo, Config_Patch{ before = before, after = state.cfg }, now_ms)
+		_ = base.undo_tree_push(&state.undo, Config_Patch{ before = before, after = state.cfg }, now_ms)
 	}
 	if key_undo || btn_undo {
-		if node, ok := fw.undo_tree_step_undo(&state.undo); ok do motor_set(state, node.payload.before)
+		if node, ok := base.undo_tree_step_undo(&state.undo); ok do motor_set(state, node.payload.before)
 	}
 	if key_redo || btn_redo {
-		if node, ok := fw.undo_tree_step_redo(&state.undo); ok do motor_set(state, node.payload.after)
+		if node, ok := base.undo_tree_step_redo(&state.undo); ok do motor_set(state, node.payload.after)
 	}
 }
 
@@ -145,7 +146,7 @@ main :: proc() {
 
 	state := App_State{
 		cfg = {
-			name       = fw.text_buf_make(32, "Axis_01_Spindle"),
+			name       = base.text_buf_make(32, "Axis_01_Spindle"),
 			mode       = .Velocity_PID,
 			target_rpm = 1450,
 			pid_kp     = 8.5,
@@ -156,8 +157,8 @@ main :: proc() {
 		generation = 1,
 		start      = time.tick_now(),
 	}
-	fw.undo_tree_init(&state.undo, 128)
-	defer fw.undo_tree_shutdown(&state.undo)
+	base.undo_tree_init(&state.undo, 128)
+	defer base.undo_tree_shutdown(&state.undo)
 
 	fw.app_run(&host, &state, arch_frame)
 }

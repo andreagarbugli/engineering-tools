@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Demo: 7 themes, made by the app
@@ -33,7 +34,7 @@ Theme_Demo_State :: struct {
 	flat_mode:      bool,
 	radius_lp:      f32,
 	shadow_blur_lp: f32,
-	sample_name:    fw.Text_Buf(64),
+	sample_name:    base.Text_Buf(64),
 	sample_port:    u32,
 	sample_enabled: bool,
 	click_count:    int,
@@ -48,18 +49,18 @@ make_custom_theme :: proc(
 ) -> fw.UI_Theme {
 	return fw.theme_from_palette({
 		kind      = kind,
-		ground    = fw.hex_rgba(ground_hex),
-		isle      = fw.hex_rgba(isle_hex),
-		sheet     = fw.hex_rgba(sheet_hex),
-		well      = fw.hex_rgba(well_hex),
-		face      = fw.hex_rgba(face_hex),
-		edge      = fw.hex_rgba(edge_hex),
-		ink       = fw.hex_rgba(ink_hex),
-		ink2      = fw.hex_rgba(ink2_hex),
-		dim       = fw.hex_rgba(dim_hex),
-		accent    = fw.hex_rgba(accent_hex),
-		on_accent = fw.hex_rgba(on_accent_hex),
-		danger    = fw.hex_rgba(danger_hex),
+		ground    = base.hex_rgba(ground_hex),
+		isle      = base.hex_rgba(isle_hex),
+		sheet     = base.hex_rgba(sheet_hex),
+		well      = base.hex_rgba(well_hex),
+		face      = base.hex_rgba(face_hex),
+		edge      = base.hex_rgba(edge_hex),
+		ink       = base.hex_rgba(ink_hex),
+		ink2      = base.hex_rgba(ink2_hex),
+		dim       = base.hex_rgba(dim_hex),
+		accent    = base.hex_rgba(accent_hex),
+		on_accent = base.hex_rgba(on_accent_hex),
+		danger    = base.hex_rgba(danger_hex),
 	})
 }
 
@@ -116,7 +117,7 @@ build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
 	return theme
 }
 
-draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: fw.Color_Rgba8_Packed) {
+draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: base.Color) {
 	if fw.kit_row(kit, {id = label, gap_lp = 6, cross_align = .Center}) {
 		_ = fw.ui_push_box(
 			kit.ui,
@@ -127,8 +128,8 @@ draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: fw.Color_Rgba8_Packed)
 				style = fw.UI_Box_Style{
 					fill_color   = color,
 					border_color = kit.theme.edge2,
-					borders_px   = fw.borders_all(1),
-					radii_lp     = fw.radii_all(4),
+					borders_px   = base.borders_all(1),
+					radii_lp     = base.radii_all(4),
 				},
 			},
 		)
@@ -137,7 +138,7 @@ draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: fw.Color_Rgba8_Packed)
 }
 
 demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
-	if fw.input_consume_key_press(&host.os.events, .F12) {
+	if base.input_consume_key_press(&host.os.events, .F12) {
 		if host.ui.debug_flags == {} {
 			host.ui.debug_flags = {.Highlight_Overflow, .Highlight_Duplicate_Ids}
 		} else {
@@ -240,7 +241,7 @@ main :: proc() {
 		preset         = .Nord,
 		radius_lp      = 6.0,
 		shadow_blur_lp = 6.0,
-		sample_name    = fw.text_buf_make(64, "plc-gateway.internal"),
+		sample_name    = base.text_buf_make(64, "plc-gateway.internal"),
 		sample_port    = 4840,
 		sample_enabled = true,
 	}

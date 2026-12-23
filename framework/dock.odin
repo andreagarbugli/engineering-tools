@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:strings"
+import "base"
 
 // =================================================================================================
 // Dock Tree: splits and tab groups, without any UI
@@ -48,14 +49,14 @@ Dock_Node :: struct {
     active_tab:  int,
 
     // Physical px, from dock_solve_rects
-    rect:        UI_Rect,
+    rect:        base.Rect,
 }
 
 Dock_Splitter :: struct {
     split_node:     i32,
     left_child_pos: int, // Between children[pos] and children[pos + 1]
     axis:           Dock_Axis,
-    rect:           UI_Rect,
+    rect:           base.Rect,
 }
 
 Dock_Tree :: struct {
@@ -102,9 +103,9 @@ Dock_Drop_Zone :: enum u8 {
 
 Dock_Drop_Target :: struct {
     zone:         Dock_Drop_Zone,
-    target_group: i32,     // 0 for .None and .Outer_*
-    insert_index: int,     // For .Tab_Insert
-    preview_rect: UI_Rect, // Physical px
+    target_group: i32,       // 0 for .None and .Outer_*
+    insert_index: int,       // For .Tab_Insert
+    preview_rect: base.Rect, // Physical px
 }
 
 Dock_Drag_State :: struct {
@@ -114,7 +115,7 @@ Dock_Drag_State :: struct {
     view_id:         string,
 
     // Animated preview
-    preview_rect:    UI_Rect,
+    preview_rect:    base.Rect,
     preview_alpha:   f32,
     preview_inited:  bool,
     last_zone:       Dock_Drop_Zone,
@@ -134,11 +135,11 @@ Dock_State :: struct {
 
     active_workspace:    int,
     active_tree:         Dock_Tree, // On screen; goes back to its workspace's `live` on a switch
-    active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]UI_Rect,
+    active_tab_rects:    [DOCK_NODE_CAPACITY][DOCK_TABS_PER_GROUP_MAX]base.Rect,
     drag:                     Dock_Drag_State,
     splitter_grab_px:         f32, // Offset of the cursor when grabbed, so nothing jumps
     add_popup_group:          i32, // DOCK_NODE_NIL = closed, also below
-    add_popup_anchor:         UI_Rect,
+    add_popup_anchor:         base.Rect,
     settings_popup_group:     i32,
     pending_reveal_group:     i32, // Scroll its active tab into view
 
@@ -469,7 +470,7 @@ dock_layout_from_json :: proc(dock: ^Dock_State, raw_json: []byte) -> (ok: bool)
 // Rect Solver
 // =================================================================================================
 
-dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
+dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: base.Rect, gap_px: f32) {
     assert(tree != nil)
     tree.splitter_count = 0
     if tree.root == DOCK_NODE_NIL do return
@@ -519,14 +520,14 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
             }
 
             if node.axis == .Row {
-                child.rect = UI_Rect{
+                child.rect = base.Rect{
                     x_px      = cursor_px,
                     y_px      = node.rect.y_px,
                     width_px  = span_px,
                     height_px = node.rect.height_px,
                 }
             } else {
-                child.rect = UI_Rect{
+                child.rect = base.Rect{
                     x_px      = node.rect.x_px,
                     y_px      = cursor_px,
                     width_px  = node.rect.width_px,
@@ -535,7 +536,7 @@ dock_solve_rects :: proc(tree: ^Dock_Tree, bounds: UI_Rect, gap_px: f32) {
             }
 
             if ci < node.child_count - 1 && tree.splitter_count < DOCK_SPLITTER_MAX {
-                sp_rect: UI_Rect
+                sp_rect: base.Rect
                 if node.axis == .Row {
                     sp_rect = { cursor_px + span_px, node.rect.y_px, gap_px, node.rect.height_px }
                 } else {
@@ -959,7 +960,7 @@ DOCK_OUTER_ZONES :: [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .O
 
 // For drawing and hit testing. Empty = not offered.
 @(require_results)
-dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
+dock_guide_cell_rect :: proc(area: base.Rect, zone: Dock_Drop_Zone, scale: f32) -> base.Rect {
     cell_px  := DOCK_GUIDE_CELL_LP * scale
     step_px  := cell_px + DOCK_GUIDE_GAP_LP * scale
     strip_px := DOCK_STRIP_H_LP * scale
@@ -987,7 +988,7 @@ dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) ->
 }
 
 @(require_results)
-dock_outer_cell_in_reach :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, cursor_px: [2]f32, scale: f32) -> bool {
+dock_outer_cell_in_reach :: proc(bounds: base.Rect, zone: Dock_Drop_Zone, cursor_px: [2]f32, scale: f32) -> bool {
     reach_px := DOCK_GUIDE_REACH_LP * scale
     #partial switch zone {
     case .Outer_Left:   return cursor_px.x < bounds.x_px + reach_px
@@ -999,7 +1000,7 @@ dock_outer_cell_in_reach :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, cursor_p
 }
 
 @(private = "file")
-dock_zone_preview_rect :: proc(bounds: UI_Rect, r: UI_Rect, zone: Dock_Drop_Zone) -> UI_Rect {
+dock_zone_preview_rect :: proc(bounds: base.Rect, r: base.Rect, zone: Dock_Drop_Zone) -> base.Rect {
     #partial switch zone {
     case .Center:       return r
     case .Left:         return { r.x_px, r.y_px, r.width_px * 0.5, r.height_px }
@@ -1020,7 +1021,7 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
     for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
         g := &tree.nodes[node_idx]
         if g.kind != .Group || g.rect.width_px <= 0 || g.rect.height_px <= 0 do continue
-        if ui_rect_contains(g.rect, cursor_px) do return node_idx
+        if base.rect_contains(g.rect, cursor_px) do return node_idx
     }
 
     best_idx: i32 = DOCK_NODE_NIL
@@ -1028,13 +1029,13 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
     for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
         g := &tree.nodes[node_idx]
         if g.kind != .Group || g.rect.width_px <= 0 || g.rect.height_px <= 0 do continue
-        expanded := UI_Rect{
+        expanded := base.Rect{
             g.rect.x_px - gap_tol_px,
             g.rect.y_px - gap_tol_px,
             g.rect.width_px + gap_tol_px * 2,
             g.rect.height_px + gap_tol_px * 2,
         }
-        if !ui_rect_contains(expanded, cursor_px) do continue
+        if !base.rect_contains(expanded, cursor_px) do continue
 
         cx := clamp(cursor_px.x, g.rect.x_px, g.rect.x_px + g.rect.width_px)
         cy := clamp(cursor_px.y, g.rect.y_px, g.rect.y_px + g.rect.height_px)
@@ -1053,7 +1054,7 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
 @(require_results)
 dock_hit_test_drop :: proc(
     dock:          ^Dock_State,
-    bounds:        UI_Rect,
+    bounds:        base.Rect,
     cursor_px:     [2]f32,
     src_group:     i32,
     src_tab:       int,
@@ -1063,13 +1064,13 @@ dock_hit_test_drop :: proc(
 ) -> Dock_Drop_Target {
     assert(dock != nil)
     tree := &dock.active_tree
-    if !ui_rect_contains(bounds, cursor_px) do return {}
+    if !base.rect_contains(bounds, cursor_px) do return {}
 
     // 1. Guide cells at the workspace edges
     can_outer := tree.maximized_group == DOCK_NODE_NIL && (dock_group_count(tree) > 1 || src_tab_count > 1)
     if can_outer && bounds.width_px > 0 && bounds.height_px > 0 {
         for oz in DOCK_OUTER_ZONES {
-            if ui_rect_contains(dock_guide_cell_rect(bounds, oz, scale), cursor_px) {
+            if base.rect_contains(dock_guide_cell_rect(bounds, oz, scale), cursor_px) {
                 return Dock_Drop_Target{
                     zone         = oz,
                     target_group = DOCK_NODE_NIL,
@@ -1129,7 +1130,7 @@ dock_hit_test_drop :: proc(
     // 3. Guide cells in the middle of the pane
     for zone in DOCK_PANE_ZONES {
         if zone == .Center && hovered_group == src_group do continue
-        if ui_rect_contains(dock_guide_cell_rect(r, zone, scale), cursor_px) {
+        if base.rect_contains(dock_guide_cell_rect(r, zone, scale), cursor_px) {
             return Dock_Drop_Target{ zone = zone, target_group = hovered_group, preview_rect = dock_zone_preview_rect(bounds, r, zone) }
         }
     }

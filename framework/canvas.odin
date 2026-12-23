@@ -1,6 +1,7 @@
 package framework
 
 import "core:math"
+import "base"
 
 // =================================================================================================
 // Canvas: pan and zoom over a world of any size
@@ -42,7 +43,7 @@ Canvas_Map :: struct {
 }
 
 @(require_results)
-canvas_map :: proc(view: Canvas_View, rect: UI_Rect, dpi_scale: f32) -> Canvas_Map {
+canvas_map :: proc(view: Canvas_View, rect: base.Rect, dpi_scale: f32) -> Canvas_Map {
     assert(view.lp_per_unit.x > 0 && view.lp_per_unit.y > 0, "Canvas_View.lp_per_unit is not set")
     return {
         origin      = view.origin,
@@ -88,13 +89,13 @@ canvas_clip_px :: proc(box: ^UI_Box) -> [4]f32 {
 }
 
 // Moves the view so that `world` lies under `pos_px`.
-canvas_hold :: proc(view: ^Canvas_View, rect: UI_Rect, dpi_scale: f32, world: [2]f64, pos_px: [2]f32) {
+canvas_hold :: proc(view: ^Canvas_View, rect: base.Rect, dpi_scale: f32, world: [2]f64, pos_px: [2]f32) {
     m      := canvas_map(view^, rect, dpi_scale)
     offset := pos_px - m.min_px
     view.origin = world - [2]f64{ f64(offset.x), f64(offset.y) } / m.px_per_unit
 }
 
-canvas_fit :: proc(view: ^Canvas_View, rect: UI_Rect, dpi_scale: f32, desc: Canvas_Desc, world_min, world_max: [2]f64) {
+canvas_fit :: proc(view: ^Canvas_View, rect: base.Rect, dpi_scale: f32, desc: Canvas_Desc, world_min, world_max: [2]f64) {
     axes    := desc.zoom_axes if desc.zoom_axes != {} else { .Row, .Col }
     size_lp := [2]f64{ f64(rect.width_px), f64(rect.height_px) } / f64(dpi_scale)
     zoom    := desc.zoom_max
@@ -113,7 +114,7 @@ canvas_fit :: proc(view: ^Canvas_View, rect: UI_Rect, dpi_scale: f32, desc: Canv
 
 // Middle drag or Space + left drag pans, the wheel zooms. Other drags and clicks are in the signal.
 @(require_results)
-canvas_input :: proc(ui: ^UI_State, id: UI_Id, view: ^Canvas_View, desc: Canvas_Desc) -> UI_Signal {
+canvas_input :: proc(ui: ^UI_State, id: base.Id, view: ^Canvas_View, desc: Canvas_Desc) -> UI_Signal {
     assert(desc.zoom_min > 0 && desc.zoom_max > desc.zoom_min, "Canvas_Desc needs zoom_min and zoom_max")
     sig := ui_interact(ui, id, CANVAS_FLAGS)
     for &zoom in view.lp_per_unit do if zoom == 0 do zoom = 1

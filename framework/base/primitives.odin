@@ -1,4 +1,4 @@
-package framework
+package base
 
 import "core:math"
 import "core:mem"
@@ -29,7 +29,7 @@ Primitive_Flag :: enum u8 {
 }
 Primitive_Flags :: bit_set[Primitive_Flag; u8]
 
-Color_Rgba8_Packed :: distinct u32
+Color :: distinct u32
 
 Primitive_Instance :: struct {
 	pos_px:           [2]f32,
@@ -41,12 +41,12 @@ Primitive_Instance :: struct {
 	shadow_offset_px: [2]f32,
 	shadow_blur_px:   f32,
 	grad_stop:        f32, // 0 = solid, >= 1: 2 stops, between: 3 stops
-	fill_color:       Color_Rgba8_Packed,
-	fill_color_mid:   Color_Rgba8_Packed,
-	fill_color_end:   Color_Rgba8_Packed,
-	border_color:     Color_Rgba8_Packed,
-	shadow_color:     Color_Rgba8_Packed,
-	inset_color:      Color_Rgba8_Packed,
+	fill_color:       Color,
+	fill_color_mid:   Color,
+	fill_color_end:   Color,
+	border_color:     Color,
+	shadow_color:     Color,
+	inset_color:      Color,
 	inset_px:         f32,
 	kind:             Primitive_Kind,  // These three are kind_flags in HLSL
 	flags:            Primitive_Flags,
@@ -170,43 +170,43 @@ prim_glass_read_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
 // Colors & Geometry
 // =================================================================================================
 
-rgba8 :: proc(red, green, blue, alpha: u8) -> Color_Rgba8_Packed {
-	return cast(Color_Rgba8_Packed)(u32(red) | (u32(green) << 8) | (u32(blue) << 16) | (u32(alpha) << 24))
+rgba8 :: proc(red, green, blue, alpha: u8) -> Color {
+	return cast(Color)(u32(red) | (u32(green) << 8) | (u32(blue) << 16) | (u32(alpha) << 24))
 }
 
-hex_rgba :: proc(rgb: u32, alpha: u8 = 255) -> Color_Rgba8_Packed {
+hex_rgba :: proc(rgb: u32, alpha: u8 = 255) -> Color {
 	red   := cast(u8)((rgb >> 16) & 0xFF)
 	green := cast(u8)((rgb >> 8) & 0xFF)
 	blue  := cast(u8)(rgb & 0xFF)
 	return rgba8(red, green, blue, alpha)
 }
 
-color_with_alpha :: proc(color: Color_Rgba8_Packed, alpha: u8) -> Color_Rgba8_Packed {
-	return Color_Rgba8_Packed((u32(color) & 0x00FF_FFFF) | (u32(alpha) << 24))
+color_with_alpha :: proc(color: Color, alpha: u8) -> Color {
+	return Color((u32(color) & 0x00FF_FFFF) | (u32(alpha) << 24))
 }
 
-color_alpha :: proc(color: Color_Rgba8_Packed) -> u8 { return u8(u32(color) >> 24) }
+color_alpha :: proc(color: Color) -> u8 { return u8(u32(color) >> 24) }
 
 // 0 = `a`, 1 = `b`, in gamma space like the GPU's blending.
-color_mix :: proc(a, b: Color_Rgba8_Packed, t: f32) -> Color_Rgba8_Packed {
+color_mix :: proc(a, b: Color, t: f32) -> Color {
 	mixed: u32
 	for shift := uint(0); shift < 32; shift += 8 {
 		channel_a := f32((u32(a) >> shift) & 0xFF)
 		channel_b := f32((u32(b) >> shift) & 0xFF)
 		mixed |= u32(math.round(channel_a + (channel_b - channel_a) * clamp(t, 0, 1))) << shift
 	}
-	return Color_Rgba8_Packed(mixed)
+	return Color(mixed)
 }
 
-color_to_f32 :: proc(color: Color_Rgba8_Packed) -> [4]f32 {
+color_to_f32 :: proc(color: Color) -> [4]f32 {
 	bits := u32(color)
 	return { f32(bits & 0xFF), f32((bits >> 8) & 0xFF), f32((bits >> 16) & 0xFF), f32(bits >> 24) } / 255.0
 }
 
 // WCAG contrast of two opaque colors, 1 to 21.
 @(require_results)
-color_contrast :: proc(a, b: Color_Rgba8_Packed) -> f32 {
-	luminance :: proc(color: Color_Rgba8_Packed) -> f32 {
+color_contrast :: proc(a, b: Color) -> f32 {
+	luminance :: proc(color: Color) -> f32 {
 		rgba   := color_to_f32(color)
 		linear: [3]f32
 		for channel in 0 ..< 3 {
@@ -220,7 +220,7 @@ color_contrast :: proc(a, b: Color_Rgba8_Packed) -> f32 {
 }
 
 @(require_results)
-color_more_readable :: proc(background, text_a, text_b: Color_Rgba8_Packed) -> Color_Rgba8_Packed {
+color_more_readable :: proc(background, text_a, text_b: Color) -> Color {
 	return text_a if color_contrast(background, text_a) >= color_contrast(background, text_b) else text_b
 }
 

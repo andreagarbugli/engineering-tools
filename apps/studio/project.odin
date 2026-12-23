@@ -10,6 +10,8 @@ import "core:path/filepath"
 import "core:strings"
 
 import fw "../../framework"
+import "../../framework/base"
+import "../../framework/platform"
 
 // =================================================================================================
 // Project file: JSON with a line per stream and per line of script, so git shows what changed
@@ -42,14 +44,14 @@ Stream_Record :: struct {
 }
 
 Project_State :: struct {
-	path:            fw.Text_Buf(fw.OS_PATH_MAX), // "" = never saved
-	saved_revisions: [3]u64,                      // Model, script, notes
-	saved_hash:      u64,                         // Of the text that project_write makes
+	path:            base.Text_Buf(platform.PATH_MAX), // "" = never saved
+	saved_revisions: [3]u64,                           // Model, script, notes
+	saved_hash:      u64,                              // Of the text that project_write makes
 }
 
 stream_from_record :: proc(record: ^Stream_Record) -> TSN_Stream {
 	return {
-		name            = fw.text_buf_make(64, record.name),
+		name            = base.text_buf_make(64, record.name),
 		period_us       = record.period_us,
 		max_frame_bytes = record.max_frame_bytes,
 		pcp             = record.pcp,
@@ -64,7 +66,7 @@ project_revisions :: proc(app: ^App_State) -> [3]u64 {
 }
 
 project_name :: proc(app: ^App_State) -> string {
-	path := fw.text_buf_str(&app.project.path)
+	path := base.text_buf_str(&app.project.path)
 	return filepath.stem(path) if len(path) > 0 else "Untitled"
 }
 
@@ -82,7 +84,7 @@ project_write :: proc(app: ^App_State, allocator: mem.Allocator) -> (data: []u8,
 		stream := &slot.data
 		record := Stream_Record {
 			id              = u32(slot_idx),
-			name            = fw.text_buf_str(&stream.name),
+			name            = base.text_buf_str(&stream.name),
 			period_us       = stream.period_us,
 			max_frame_bytes = stream.max_frame_bytes,
 			pcp             = stream.pcp,
@@ -99,12 +101,12 @@ project_write :: proc(app: ^App_State, allocator: mem.Allocator) -> (data: []u8,
 }
 
 @(private = "file")
-project_write_lines :: proc(out: ^strings.Builder, key: string, buf: ^fw.Text_Buffer) {
+project_write_lines :: proc(out: ^strings.Builder, key: string, buf: ^base.Text_Buffer) {
 	fmt.sbprintf(out, "\"%s\": [", key)
-	for line_idx in 0 ..< fw.text_buffer_line_count(buf) {
-		start_byte, end_byte := fw.text_buffer_line_range(buf, line_idx)
+	for line_idx in 0 ..< base.text_buffer_line_count(buf) {
+		start_byte, end_byte := base.text_buffer_line_range(buf, line_idx)
 		strings.write_string(out, ",\n" if line_idx > 0 else "\n")
-		_ = json.marshal_to_builder(out, fw.text_buffer_view_range(buf, start_byte, end_byte))
+		_ = json.marshal_to_builder(out, base.text_buffer_view_range(buf, start_byte, end_byte))
 	}
 	strings.write_string(out, "\n],\n")
 }
@@ -147,7 +149,7 @@ project_set :: proc(app: ^App_State, file: Project_File, path: string, allocator
 }
 
 project_mark_saved :: proc(app: ^App_State, path: string, data: []u8) {
-	app.project.path            = fw.text_buf_make(fw.OS_PATH_MAX, path)
+	app.project.path            = base.text_buf_make(platform.PATH_MAX, path)
 	app.project.saved_revisions = project_revisions(app)
 	app.project.saved_hash      = xxhash.XXH3_64(data)
 }
@@ -170,9 +172,9 @@ Studio_Answer :: enum u8 {
 }
 
 studio_save :: proc(app: ^App_State, ask_path := false) -> (ok: bool) {
-	path := strings.clone(fw.text_buf_str(&app.project.path), context.temp_allocator) // project_mark_saved writes that buffer
+	path := strings.clone(base.text_buf_str(&app.project.path), context.temp_allocator) // project_mark_saved writes that buffer
 	if ask_path || len(path) == 0 {
-		path = fw.os_file_dialog(&app.host.os, app.host.window, .Save, "Haze project", PROJECT_EXTENSION, path)
+		path = platform.file_dialog(&app.host.os, app.host.window, .Save, "Haze project", PROJECT_EXTENSION, path)
 		if len(path) == 0 do return false // Cancelled
 	}
 	arena: virtual.Arena
@@ -182,7 +184,7 @@ studio_save :: proc(app: ^App_State, ask_path := false) -> (ok: bool) {
 		studio_show_problem(app, "Cannot save", "A value in it is not a number.")
 		return false
 	}
-	if err := fw.os_replace_file(path, data); err != nil {
+	if err := platform.replace_file(path, data); err != nil {
 		reason := "The folder does not exist." if err == os.General_Error.Not_Exist else os.error_string(err)
 		studio_show_problem(app, fmt.tprintf("Cannot save %s", filepath.base(path)), reason)
 		return false
@@ -196,7 +198,7 @@ studio_open :: proc(app: ^App_State, path: string) {
 	defer virtual.arena_destroy(&arena)
 	allocator := virtual.arena_allocator(&arena)
 	title     := fmt.tprintf("Cannot open %s", filepath.base(path))
-	if len(path) > fw.OS_PATH_MAX {
+	if len(path) > platform.PATH_MAX {
 		studio_show_problem(app, title, "Its path is too long.")
 		return
 	}
@@ -236,7 +238,7 @@ studio_leave_now :: proc(app: ^App_State) {
 	case .Exit: fw.app_quit(&app.host)
 	case .New:  project_set(app, {}, "", context.temp_allocator)
 	case .Open:
-		path := fw.os_file_dialog(&app.host.os, app.host.window, .Open, "Haze project", PROJECT_EXTENSION, "")
+		path := platform.file_dialog(&app.host.os, app.host.window, .Open, "Haze project", PROJECT_EXTENSION, "")
 		if len(path) > 0 do studio_open(app, path)
 	}
 }
@@ -250,8 +252,8 @@ studio_take_answer :: proc(app: ^App_State) {
 }
 
 studio_show_problem :: proc(app: ^App_State, title, text: string) {
-	app.problem_title = fw.text_buf_make(128, title)
-	app.problem       = fw.text_buf_make(256, text)
+	app.problem_title = base.text_buf_make(128, title)
+	app.problem       = base.text_buf_make(256, text)
 	fw.app_request_redraw(&app.host)
 }
 
@@ -262,8 +264,8 @@ studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	if !has_problem && app.leaving == .None do return
 	ui, t := k.ui, k.theme
 	rect  := studio_centered_rect(ui, QUESTION_SIZE_LP)
-	title := fw.text_buf_str(&app.problem_title) if has_problem else fmt.tprintf("Save the changes to %s?", project_name(app))
-	text  := fw.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
+	title := base.text_buf_str(&app.problem_title) if has_problem else fmt.tprintf("Save the changes to %s?", project_name(app))
+	text  := base.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
 
 	closes := false
 	if fw.ui_overlay(ui, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
@@ -281,11 +283,11 @@ studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 			}
 		}
 	}
-	if fw.input_consume_key_press(ui.events, .Enter) {
+	if base.input_consume_key_press(ui.events, .Enter) {
 		if has_problem do closes = true
 		else           do app.answer = .Save
 	}
-	if fw.input_consume_key_press(ui.events, .Escape) do closes = true
+	if base.input_consume_key_press(ui.events, .Escape) do closes = true
 	if closes {
 		if has_problem do app.problem = {}
 		else           do app.leaving = .None

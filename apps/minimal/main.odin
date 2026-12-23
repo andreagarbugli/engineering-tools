@@ -1,13 +1,14 @@
 package main
 
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // The smallest app: no docking, no JSON
 // =================================================================================================
 
 Minimal_State :: struct {
-	name:      fw.Text_Buf(64),
+	name:      base.Text_Buf(64),
 	dark_mode: bool,
 	clicks:    int,
 }
@@ -27,7 +28,7 @@ main :: proc() {
 		defer fw.app_shutdown(&app)
 
 		state := Minimal_State {
-			name = fw.text_buf_make(64, "Odin Framework Example"),
+			name = base.text_buf_make(64, "Odin Framework Example"),
 		}
 		fw.app_run(&app, &state, minimal_frame)
 	}

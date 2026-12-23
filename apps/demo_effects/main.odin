@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Demo: frosted and liquid glass
@@ -38,7 +39,7 @@ PHOTO_PNG :: #load("../../assets/test/kodim23.png") // In the exe, so it starts 
 draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	w := host.ui.viewport_size_px.x
 	h := host.ui.viewport_size_px.y
-	bg_prims: [128]fw.Primitive_Instance
+	bg_prims: [128]base.Primitive_Instance
 	count := 0
 
 	switch state.backdrop_mode {
@@ -57,11 +58,11 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 				pad  := (1.0 - keep) * 0.5
 				uv    = { pad, 0, 1 - pad, 1 }
 			}
-			bg_prims[count] = fw.Primitive_Instance{
+			bg_prims[count] = base.Primitive_Instance{
 				pos_px     = { 0, 0 },
 				size_px    = { w, h },
 				uv_rect    = uv,
-				fill_color = fw.rgba8(255, 255, 255, 255),
+				fill_color = base.rgba8(255, 255, 255, 255),
 				kind       = .Image,
 				tex_slot   = photo_slot,
 			}
@@ -69,32 +70,32 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		}
 
 	case 1: // Aurora
-		bg_prims[count] = fw.Primitive_Instance{
+		bg_prims[count] = base.Primitive_Instance{
 			pos_px         = { 0, 0 },
 			size_px        = { w, h },
 			grad_stop      = 0.55,
-			fill_color     = fw.hex_rgba(0x0b1024),
-			fill_color_mid = fw.hex_rgba(0x161233),
-			fill_color_end = fw.hex_rgba(0x091a24),
+			fill_color     = base.hex_rgba(0x0b1024),
+			fill_color_mid = base.hex_rgba(0x161233),
+			fill_color_end = base.hex_rgba(0x091a24),
 			kind           = .Rect,
 		}
 		count += 1
 
-		Orb :: struct { cx, cy, rx, ry, rad: f32, col: fw.Color_Rgba8_Packed, speed: f32 }
+		Orb :: struct { cx, cy, rx, ry, rad: f32, col: base.Color, speed: f32 }
 		orbs := [?]Orb{
-			{ 0.25, 0.35, 0.14, 0.10, 260, fw.rgba8(255, 70, 165, 215),  1.0 },
-			{ 0.72, 0.30, 0.12, 0.14, 290, fw.rgba8(48, 210, 255, 205), -0.8 },
-			{ 0.52, 0.72, 0.16, 0.08, 280, fw.rgba8(221, 222, 75, 195),  0.7 },
-			{ 0.80, 0.74, 0.10, 0.12, 230, fw.rgba8(148, 92, 255, 215), -1.1 },
-			{ 0.18, 0.75, 0.10, 0.10, 220, fw.rgba8(56, 224, 175, 200),  0.9 },
+			{ 0.25, 0.35, 0.14, 0.10, 260, base.rgba8(255, 70, 165, 215),  1.0 },
+			{ 0.72, 0.30, 0.12, 0.14, 290, base.rgba8(48, 210, 255, 205), -0.8 },
+			{ 0.52, 0.72, 0.16, 0.08, 280, base.rgba8(221, 222, 75, 195),  0.7 },
+			{ 0.80, 0.74, 0.10, 0.12, 230, base.rgba8(148, 92, 255, 215), -1.1 },
+			{ 0.18, 0.75, 0.10, 0.10, 220, base.rgba8(56, 224, 175, 200),  0.9 },
 		}
 		for orb in orbs {
 			ox := w * (orb.cx + orb.rx * math.cos(state.phase_rad * orb.speed))
 			oy := h * (orb.cy + orb.ry * math.sin(state.phase_rad * orb.speed * 1.3))
-			bg_prims[count] = fw.Primitive_Instance{
+			bg_prims[count] = base.Primitive_Instance{
 				pos_px           = { ox - orb.rad * 0.5, oy - orb.rad * 0.5 },
 				size_px          = { orb.rad, orb.rad },
-				radii_px         = fw.radii_all(orb.rad * 0.5),
+				radii_px         = base.radii_all(orb.rad * 0.5),
 				shadow_blur_px   = orb.rad * 0.55,
 				shadow_color     = orb.col,
 				fill_color       = orb.col,
@@ -107,23 +108,23 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		for ring_idx in 0 ..< 14 {
 			t  := f32(ring_idx) / 14.0
 			y0 := h * (0.12 + 0.76 * t) + math.sin(state.phase_rad + t * 6.0) * 18.0
-			bg_prims[count] = fw.Primitive_Instance{
+			bg_prims[count] = base.Primitive_Instance{
 				pos_px     = { 0, y0 },
 				size_px    = { w, y0 + math.cos(state.phase_rad * 0.7 + t * 4.0) * 40.0 },
 				radii_px   = { 2.0, 0, 0, 0 },
-				fill_color = fw.rgba8(255, 255, 255, 42),
+				fill_color = base.rgba8(255, 255, 255, 42),
 				kind       = .Capsule,
 			}
 			count += 1
 		}
 
 	case 2: // Grid
-		bg_prims[count] = fw.Primitive_Instance{
+		bg_prims[count] = base.Primitive_Instance{
 			pos_px         = { 0, 0 },
 			size_px        = { w, h },
 			grad_stop      = 1.0,
-			fill_color     = fw.hex_rgba(0x11131a),
-			fill_color_end = fw.hex_rgba(0x1c2030),
+			fill_color     = base.hex_rgba(0x11131a),
+			fill_color_end = base.hex_rgba(0x1c2030),
 			kind           = .Rect,
 		}
 		count += 1
@@ -131,20 +132,20 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		step := f32(44.0)
 		for gx := f32(0); gx < w && count < len(bg_prims) - 4; gx += step {
 			accent := int(gx / step) % 4 == 0
-			bg_prims[count] = fw.Primitive_Instance{
+			bg_prims[count] = base.Primitive_Instance{
 				pos_px     = { gx, 0 },
 				size_px    = { 2.0 if accent else 1.0, h },
-				fill_color = fw.rgba8(221, 222, 75, 160) if accent else fw.rgba8(140, 160, 210, 75),
+				fill_color = base.rgba8(221, 222, 75, 160) if accent else base.rgba8(140, 160, 210, 75),
 				kind       = .Rect,
 			}
 			count += 1
 		}
 		for gy := f32(0); gy < h && count < len(bg_prims) - 4; gy += step {
 			accent := int(gy / step) % 4 == 0
-			bg_prims[count] = fw.Primitive_Instance{
+			bg_prims[count] = base.Primitive_Instance{
 				pos_px     = { 0, gy },
 				size_px    = { w, 2.0 if accent else 1.0 },
-				fill_color = fw.rgba8(71, 197, 205, 160) if accent else fw.rgba8(140, 160, 210, 75),
+				fill_color = base.rgba8(71, 197, 205, 160) if accent else base.rgba8(140, 160, 210, 75),
 				kind       = .Rect,
 			}
 			count += 1
@@ -158,10 +159,10 @@ Glass_Draw_Ctx :: struct {
 	radii_lp:     f32,
 	blur_lp:      f32,
 	refract:      f32,
-	tint:         fw.Color_Rgba8_Packed,
-	specular:     fw.Color_Rgba8_Packed,
-	border_color: fw.Color_Rgba8_Packed,
-	shadow_color: fw.Color_Rgba8_Packed,
+	tint:         base.Color,
+	specular:     base.Color,
+	border_color: base.Color,
+	shadow_color: base.Color,
 	shadow_blur:  f32,
 }
 
@@ -172,11 +173,11 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 	scale := max(ui.dpi_scale, 0.25)
 	rect  := box.rect
 
-	fw.ui_push_primitive(ui, fw.Primitive_Instance{
+	fw.ui_push_primitive(ui, base.Primitive_Instance{
 		pos_px           = { rect.x_px, rect.y_px },
 		size_px          = { rect.width_px, rect.height_px },
-		radii_px         = fw.radii_all(ctx.radii_lp * scale),
-		borders_px       = fw.borders_all(1.0),
+		radii_px         = base.radii_all(ctx.radii_lp * scale),
+		borders_px       = base.borders_all(1.0),
 		clip_px          = box.clip_px,
 		shadow_offset_px = { 0, 10.0 * scale },
 		shadow_blur_px   = ctx.shadow_blur * scale,
@@ -197,9 +198,9 @@ attach_glass_backdrop :: proc(
 	radii_lp:     f32,
 	blur_lp:      f32,
 	refract:      f32,
-	tint:         fw.Color_Rgba8_Packed,
-	specular:     fw.Color_Rgba8_Packed,
-	border_color: fw.Color_Rgba8_Packed,
+	tint:         base.Color,
+	specular:     base.Color,
+	border_color: base.Color,
 	shadow_blur:  f32 = 24.0,
 ) {
 	box_idx := ui.parent_stack[ui.parent_depth - 1]
@@ -211,7 +212,7 @@ attach_glass_backdrop :: proc(
 		tint         = tint,
 		specular     = specular,
 		border_color = border_color,
-		shadow_color = fw.rgba8(0, 0, 0, 145),
+		shadow_color = base.rgba8(0, 0, 0, 145),
 		shadow_blur  = shadow_blur,
 	}
 	ui.box_draws[box_idx].custom_draw      = glass_surface_draw
@@ -272,12 +273,12 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	clamp_pos(&state.lens_pos_px, lens_w, lens_h, host.ui.viewport_size_px)
 	clamp_pos(&state.pill_pos_px, pill_w, pill_h, host.ui.viewport_size_px)
 
-	glass_tint := fw.rgba8(14, 16, 24, u8(state.glass_tint_a * 255.0)) if state.dark_glass else fw.rgba8(245, 248, 255, u8(state.glass_tint_a * 255.0))
-	spec_color := fw.rgba8(255, 255, 255, u8(state.specular_a * 255.0))
-	rim_border := fw.rgba8(255, 255, 255, 58)
+	glass_tint := base.rgba8(14, 16, 24, u8(state.glass_tint_a * 255.0)) if state.dark_glass else base.rgba8(245, 248, 255, u8(state.glass_tint_a * 255.0))
+	spec_color := base.rgba8(255, 255, 255, u8(state.specular_a * 255.0))
+	rim_border := base.rgba8(255, 255, 255, 58)
 
 	// 1. Controls
-	ctrl_rect := fw.UI_Rect{ math.round(state.ctrl_pos_px.x), math.round(state.ctrl_pos_px.y), math.round(ctrl_w), math.round(ctrl_h) }
+	ctrl_rect := base.Rect{ math.round(state.ctrl_pos_px.x), math.round(state.ctrl_pos_px.y), math.round(ctrl_w), math.round(ctrl_h) }
 	if fw.ui_floating_col(&host.ui, ctrl_rect, { id = "acrylic_card", pad_lp = { 16, 14 }, gap_lp = 9, flags = { .Clip_Children } }) {
 		attach_glass_backdrop(&host.ui, state.corner_radius, state.frost_blur_lp, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
 
@@ -327,7 +328,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	}
 
 	// 2. Lens
-	lens_rect := fw.UI_Rect{ math.round(state.lens_pos_px.x), math.round(state.lens_pos_px.y), math.round(lens_w), math.round(lens_h) }
+	lens_rect := base.Rect{ math.round(state.lens_pos_px.x), math.round(state.lens_pos_px.y), math.round(lens_w), math.round(lens_h) }
 	lens_id   := fw.ui_id_from_string(&host.ui, "liquid_lens")
 	lens_sig  := fw.ui_interact(&host.ui, lens_id, { .Clickable, .Draggable })
 	if lens_sig.dragging {
@@ -337,8 +338,8 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		host.ui.desired_cursor = .Hand
 	}
 	if fw.ui_floating_col(&host.ui, lens_rect, { id_override = lens_id, pad_lp = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
-		lens_tint := fw.rgba8(255, 255, 255, 18)
-		attach_glass_backdrop(&host.ui, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, fw.rgba8(255, 255, 255, 85), 28.0)
+		lens_tint := base.rgba8(255, 255, 255, 18)
+		attach_glass_backdrop(&host.ui, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, base.rgba8(255, 255, 255, 85), 28.0)
 		fw.kit_spacer(kit)
 		fw.kit_heading(kit, "Liquid Glass Lens", 13.0)
 		fw.kit_mono(kit, "Drag over photo / grid", .Primary, 10.5)
@@ -346,7 +347,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	}
 
 	// 3. Bottom bar
-	pill_rect := fw.UI_Rect{ math.round(state.pill_pos_px.x), math.round(state.pill_pos_px.y), math.round(pill_w), math.round(pill_h) }
+	pill_rect := base.Rect{ math.round(state.pill_pos_px.x), math.round(state.pill_pos_px.y), math.round(pill_w), math.round(pill_h) }
 	pill_id   := fw.ui_id_from_string(&host.ui, "liquid_dock")
 	pill_sig  := fw.ui_interact(&host.ui, pill_id, { .Clickable, .Draggable })
 	if pill_sig.dragging {
@@ -356,8 +357,8 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		host.ui.desired_cursor = .Hand
 	}
 	if fw.ui_floating_col(&host.ui, pill_rect, { id_override = pill_id, pad_lp = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
-		pill_tint := fw.rgba8(18, 22, 32, 85) if state.dark_glass else fw.rgba8(255, 255, 255, 70)
-		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_lp * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, fw.rgba8(255, 255, 255, 80), 22.0)
+		pill_tint := base.rgba8(18, 22, 32, 85) if state.dark_glass else base.rgba8(255, 255, 255, 70)
+		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_lp * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, base.rgba8(255, 255, 255, 80), 22.0)
 		if fw.kit_row(kit, { id = "dock_btns", width = fw.size_grow(), height = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_badge(kit, "LIQUID", .Accent)
 			if fw.kit_button(kit, "Photo", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 0 }).clicked {

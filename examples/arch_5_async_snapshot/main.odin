@@ -6,6 +6,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Architecture Demo 5: Lock-Free Generation-Stamped Snapshot Worker + SPSC_Ring + app_wake
@@ -46,8 +47,8 @@ App_State :: struct {
 	jobs_completed:  u32,
 
 	// Lock-free channels, a semaphore the worker sleeps on, shutdown flag
-	jobs_in:         fw.SPSC_Ring(Solve_Job, 16),
-	results_out:     fw.SPSC_Ring(Solve_Result, 16),
+	jobs_in:         base.SPSC_Ring(Solve_Job, 16),
+	results_out:     base.SPSC_Ring(Solve_Result, 16),
 	wake_sema:       sync.Sema,
 	quit_flag:       bool,
 }
@@ -58,11 +59,11 @@ solver_worker_proc :: proc(thr: ^thread.Thread) {
 	for {
 		sync.sema_wait(&state.wake_sema) // No timer: an idle worker costs nothing
 		if sync.atomic_load_explicit(&state.quit_flag, .Acquire) do break
-		job, has_job := fw.spsc_pop(&state.jobs_in)
+		job, has_job := base.spsc_pop(&state.jobs_in)
 		if !has_job do continue // Already taken with an earlier one
 		// Coalesce bursty slider drags: if newer jobs are already queued, jump straight to latest!
 		for {
-			if newer, ok := fw.spsc_pop(&state.jobs_in); ok {
+			if newer, ok := base.spsc_pop(&state.jobs_in); ok {
 				job = newer
 			} else {
 				break
@@ -94,7 +95,7 @@ solver_worker_proc :: proc(thr: ^thread.Thread) {
 			avg_bucket   = sum / f32(BUCKET_COUNT),
 			bucket_loads = buckets,
 		}
-		_ = fw.spsc_push(&state.results_out, res)
+		_ = base.spsc_push(&state.results_out, res)
 		fw.app_wake(state.host) // Wakes idle Win32 message loop immediately!
 	}
 }
@@ -102,7 +103,7 @@ solver_worker_proc :: proc(thr: ^thread.Thread) {
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	// 1. Take every result, also an outdated one. During a drag all of them are: dropping those would freeze the view.
 	for {
-		res, ok := fw.spsc_pop(&state.results_out)
+		res, ok := base.spsc_pop(&state.results_out)
 		if !ok do break
 		state.jobs_completed += 1
 		state.active          = res // Results come in the order of the jobs
@@ -155,7 +156,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 			seed        = state.seed,
 			target_load = state.target_load,
 		}
-		if fw.spsc_push(&state.jobs_in, job) {
+		if base.spsc_push(&state.jobs_in, job) {
 			state.submitted_gen = state.doc_gen
 			sync.sema_post(&state.wake_sema)
 		}

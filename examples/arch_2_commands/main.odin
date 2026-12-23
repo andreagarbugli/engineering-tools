@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:time"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Architecture Demo 2: Unidirectional Data Flow + POD Command Queue + Branching Undo_Tree
@@ -66,8 +67,8 @@ doc_reduce :: proc(doc: ^Link_Doc, cmd: Link_Cmd, forward: bool) {
 }
 
 // Joins a quick change of the same slider into the last step. A step with later ones after it never changes.
-doc_commit :: proc(undo: ^fw.Undo_Tree(Link_Cmd), cmd: Link_Cmd, now_ms: f64) -> (joined: bool) {
-	last, is_leaf := fw.undo_tree_peek_leaf(undo)
+doc_commit :: proc(undo: ^base.Undo_Tree(Link_Cmd), cmd: Link_Cmd, now_ms: f64) -> (joined: bool) {
+	last, is_leaf := base.undo_tree_peek_leaf(undo)
 	if is_leaf && now_ms - last.timestamp_ms <= UNDO_JOIN_MS {
 		#partial switch &old in last.payload {
 		case Cmd_Set_Mtu:       if new, same := cmd.(Cmd_Set_Mtu); same       { old.after = new.after; joined = true }
@@ -78,7 +79,7 @@ doc_commit :: proc(undo: ^fw.Undo_Tree(Link_Cmd), cmd: Link_Cmd, now_ms: f64) ->
 	if joined {
 		last.timestamp_ms = now_ms
 	} else {
-		_ = fw.undo_tree_push(undo, cmd, now_ms)
+		_ = base.undo_tree_push(undo, cmd, now_ms)
 	}
 	return joined
 }
@@ -96,15 +97,15 @@ cmd_describe :: proc(cmd: Link_Cmd) -> string {
 
 App_State :: struct {
 	doc:       Link_Doc,
-	undo:      fw.Undo_Tree(Link_Cmd),
+	undo:      base.Undo_Tree(Link_Cmd),
 	queue:     Cmd_Queue,
-	log_ring:  [LOG_CAP]fw.Text_Buf(64),
+	log_ring:  [LOG_CAP]base.Text_Buf(64),
 	log_count: int,
 	start:     time.Tick,
 }
 
 log_push :: proc(state: ^App_State, text: string) {
-	entry := fw.text_buf_make(64, text)
+	entry := base.text_buf_make(64, text)
 	if state.log_count < LOG_CAP {
 		state.log_ring[state.log_count] = entry
 		state.log_count += 1
@@ -115,7 +116,7 @@ log_push :: proc(state: ^App_State, text: string) {
 }
 
 // Read-only UI projection: widgets NEVER mutate `doc`; they only enqueue POD commands!
-draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), state: ^App_State) -> (want_undo, want_redo: bool) {
+draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^base.Undo_Tree(Link_Cmd), state: ^App_State) -> (want_undo, want_redo: bool) {
 	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
 		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "2. Unidirectional Data Flow + POD Command Queue + Undo Tree", 15.0)
@@ -126,8 +127,8 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 		fw.kit_paragraph(kit, "UI treats Document as read-only and only pushes POD commands. Try editing, hitting Undo (Ctrl+Z), then editing again: the old branch stays in the Undo_Tree. A slider drag is one step. Only when all 256 steps are used, the oldest ones and the other branches go.", .Secondary)
 
 		if fw.kit_row(kit, { id = "toolbar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
-			want_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = !fw.undo_tree_can_undo(undo), size = .Sm }).clicked
-			want_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = !fw.undo_tree_can_redo(undo), size = .Sm }).clicked
+			want_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = !base.undo_tree_can_undo(undo), size = .Sm }).clicked
+			want_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = !base.undo_tree_can_redo(undo), size = .Sm }).clicked
 			if fw.kit_button(kit, "Preset: Fast 1G", { variant = .Primary, size = .Sm }).clicked {
 				cmd_push(&state.queue, Cmd_Apply_Preset{ before = doc^, after = { mtu_bytes = 1500, bandwidth_mb = 1000, jitter_us = 25, redundancy_on = true }, label = "Fast 1G" })
 			}
@@ -163,7 +164,7 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 					fw.kit_mono(kit, "(no commands yet — drag a slider or click a preset)", .Dim, 11.5)
 				}
 				for idx in 0 ..< state.log_count {
-					fw.kit_mono(kit, fw.text_buf_str(&state.log_ring[idx]), .Secondary, 11.5)
+					fw.kit_mono(kit, base.text_buf_str(&state.log_ring[idx]), .Secondary, 11.5)
 				}
 			}
 		}
@@ -174,8 +175,8 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	state.queue.count = 0
 
-	key_undo := fw.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
-	key_redo := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
+	key_undo := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
+	key_redo := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 	btn_undo, btn_redo := draw_ui(fw.app_kit(host), &state.doc, &state.undo, state)
 
 	// Drain phase: all mutations happen in one deterministic place after UI projection!
@@ -187,13 +188,13 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		log_push(state, fmt.tprintf("DO   %s", cmd_describe(state.undo.nodes[state.undo.head].payload)))
 	}
 	if key_undo || btn_undo {
-		if node, ok := fw.undo_tree_step_undo(&state.undo); ok {
+		if node, ok := base.undo_tree_step_undo(&state.undo); ok {
 			doc_reduce(&state.doc, node.payload, false)
 			log_push(state, fmt.tprintf("UNDO %s", cmd_describe(node.payload)))
 		}
 	}
 	if key_redo || btn_redo {
-		if node, ok := fw.undo_tree_step_redo(&state.undo); ok {
+		if node, ok := base.undo_tree_step_redo(&state.undo); ok {
 			doc_reduce(&state.doc, node.payload, true)
 			log_push(state, fmt.tprintf("REDO %s", cmd_describe(node.payload)))
 		}
@@ -211,8 +212,8 @@ main :: proc() {
 		doc   = { generation = 1, mtu_bytes = 1500, bandwidth_mb = 1000, jitter_us = 50, redundancy_on = true },
 		start = time.tick_now(),
 	}
-	fw.undo_tree_init(&state.undo, UNDO_CAP)
-	defer fw.undo_tree_shutdown(&state.undo)
+	base.undo_tree_init(&state.undo, UNDO_CAP)
+	defer base.undo_tree_shutdown(&state.undo)
 
 	fw.app_run(&host, &state, arch_frame)
 }

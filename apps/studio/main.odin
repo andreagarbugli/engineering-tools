@@ -13,13 +13,19 @@
   CODEBASE MAP (Compiler-Enforced Separation: `framework/` never imports `apps/`)
   -------------------------------------------------------------------------------
     framework/                   Reusable `package framework` (imported as `fw`)
-      os.odin                    Platform-agnostic window handles (generational), cursors, OS state.
-      os_windows.odin            Win32 backend: DPI v2, ~0% idle wait, live resize, clipboard, F11.
-      input.odin                 Fixed power-of-2 OS_Event_Queue (SPSC-ready) + Input_State.
+      base/                      Package `base`: what the other parts share. Imports none of them.
+        base.odin                Ids, rects and fixed text buffers.
+        input.odin               Event queue (fixed, power of 2), keys, buttons, Input_State.
+        primitives.odin          128-byte Primitive_Instance, draw buffer, colors.
+        packer.odin              Shelf packer for the glyph atlas.
+        text_buffer.odin         Gap buffer with a line index, for the code editor.
+        undo.odin                Undo tree: old branches are kept.
+        sync.odin                Lock-free queue between two threads.
+      platform/                  Package `platform`: windows, events, clipboard, files. Uses only `base`.
+        os.odin                  Same on every system: window handles (generational), state.
+        os_windows.odin          Win32: DPI v2, ~0% idle wait, live resize, clipboard, F11.
       rhi_d3d11.odin             D3D11 flip-model gamma-space backend, StructuredBuffer, R8 atlas.
       prim.hlsl                  Offline-compiled (fxc.exe in build.bat) uber-primitive SDF shader.
-      primitives.odin            128-byte Primitive_Instance draw buffer & color/geometry helpers.
-      packer.odin                Pure-Odin bucketed shelf packer for online glyph atlas packing.
       text.odin                  Lazy built-in IBM Plex TTFs (overridable), font-unit kb_text_shape
                                  run cache, stb_truetype 1/4-px subpixel raster, auto atlas reset.
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
@@ -98,7 +104,7 @@
 
   [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (COMPLETE!)]
   - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `UI_State` (~13 KB App),
-        automatic UI redraw tracking, `UI_ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
+        automatic UI redraw tracking, `ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
         `kit_*_f` formatting helpers (with explicit allocator), `kit_row/col/card/well`, `size_*`.
   - [x] Layer 2 (Docking & Overlays): Axis-agnostic 2D `.Scroll_X`/`.Scroll_Y`, `WM_MOUSEHWHEEL`
         touchpad scroll, automatic draggable 2D scrollbars, pinned tab-strip actions, edge overflow
@@ -113,7 +119,7 @@
         (`--shot <out.png> [dark|light]`), and `--bench [count | canvas]` GPU/CPU percentile harness.
 
   [DEFERRED / ON-DEMAND PLATFORM & LAYOUT POLISH]
-  - [x] Decoupled `UI_Platform_IO` (zero `^OS_State` in `UI_State`), chronological FIFO
+  - [x] Decoupled `UI_Platform_IO` (zero `^platform.State` in `UI_State`), chronological FIFO
         `UI_Edit_Action` keymap seam (macOS `Cmd` + custom mapper hook), Tier-2 `UI_Box.custom_draw`
         (0-frame resize lag, exact Z-order), `UI_Debug_Flags` (overflow magenta + dup-ID amber),
         headless UI tests, pure-Odin `core:image/png` + `core:unicode` + `core:hash`, RAD `build.bat`.
@@ -232,6 +238,8 @@ import "core:strings"
 import "core:time"
 
 import fw "../../framework"
+import "../../framework/base"
+import "../../framework/platform"
 
 // =================================================================================================
 // App State
@@ -270,8 +278,8 @@ App_State :: struct {
 	tree_row_count:     int,
 	tree_rev:           u64,
 	tree_dirty:         bool,
-	tree_root_badge:    fw.Text_Buf(16),
-	tree_shaper_badges: [TSN_Shaper_Kind]fw.Text_Buf(16),
+	tree_root_badge:    base.Text_Buf(16),
+	tree_shaper_badges: [TSN_Shaper_Kind]base.Text_Buf(16),
 	theme_kind:     fw.Theme_Kind,
 	flat_style:     bool,
 	dock_desc:      fw.Dock_UI_Desc,
@@ -281,8 +289,8 @@ App_State :: struct {
 	project:         Project_State,
 	leaving:         Studio_Leave,  // Waits for the answer about unsaved changes
 	answer:          Studio_Answer,
-	problem_title:   fw.Text_Buf(128),
-	problem:         fw.Text_Buf(256), // "" = none
+	problem_title:   base.Text_Buf(128),
+	problem:         base.Text_Buf(256), // "" = none
 }
 
 alloc_counter: Alloc_Counter
@@ -367,7 +375,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	for _ in 0 ..< 2 {
 		free_all(context.temp_allocator)
 		fw.text_begin_frame(&app.host.text)
-		fw.prim_reset(&app.host.prims)
+		base.prim_reset(&app.host.prims)
 		fw.ui_begin_frame(
 			&app.host.ui,
 			app.host.window,
@@ -382,9 +390,9 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 		_ = fw.ui_end_frame(&app.host.ui)
 	}
 
-	fw.rhi_set_clear_color(&app.host.rhi, fw.color_to_f32(app.host.theme.ground))
+	fw.rhi_set_clear_color(&app.host.rhi, base.color_to_f32(app.host.theme.ground))
 	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
-	ok := fw.rhi_capture_png(&app.host.rhi, fw.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
+	ok := fw.rhi_capture_png(&app.host.rhi, base.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
 
 	tree := strings.builder_make(context.temp_allocator)
 	fw.ui_write_tree(&app.host.ui, &tree)
@@ -398,7 +406,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 			out_path,
 			SHOT_W,
 			SHOT_H,
-			len(fw.prim_slice(&app.host.prims)),
+			len(base.prim_slice(&app.host.prims)),
 		)
 	} else {
 		fmt.eprintfln("shot_failed path=%s", out_path)
@@ -425,19 +433,19 @@ studio_run_bench :: proc(instance_count: int) {
 	}
 	defer fw.app_shutdown(app)
 
-	prims := make([]fw.Primitive_Instance, count)
+	prims := make([]base.Primitive_Instance, count)
 	defer delete(prims)
 
 	cols := max(int(BENCH_W) / 24, 1)
 	theme := fw.theme_make_dark()
-	fw.rhi_set_clear_color(&app.rhi, fw.color_to_f32(theme.ground))
+	fw.rhi_set_clear_color(&app.rhi, base.color_to_f32(theme.ground))
 	fw.rhi_set_text_gamma(&app.rhi, theme.text_gamma)
 
 	for i in 0 ..< count {
 		gx := f32((i % cols) * 24)
 		gy := f32(((i / cols) * 14) % int(BENCH_H - 16))
 		if i % 10 == 0 {
-			prims[i] = fw.Primitive_Instance {
+			prims[i] = base.Primitive_Instance {
 				pos_px     = {gx, gy + 6},
 				size_px    = {gx + 20, gy + 6},
 				radii_px   = {2.0, 0, 0, 0},
@@ -445,11 +453,11 @@ studio_run_bench :: proc(instance_count: int) {
 				kind       = .Capsule,
 			}
 		} else {
-			prims[i] = fw.Primitive_Instance {
+			prims[i] = base.Primitive_Instance {
 				pos_px       = {gx, gy},
 				size_px      = {20, 10},
-				radii_px     = fw.radii_all(3.0),
-				borders_px   = fw.borders_all(1.0) if (i % 4 == 0) else {},
+				radii_px     = base.radii_all(3.0),
+				borders_px   = base.borders_all(1.0) if (i % 4 == 0) else {},
 				fill_color   = theme.isle if (i % 2 == 0) else theme.face1,
 				border_color = theme.edge,
 				kind         = .Rect,
@@ -599,7 +607,7 @@ main :: proc() {
 			studio_run_action(app, picked)
 			studio_take_answer(app)
 			studio_handle_keys(app)
-			if fw.os_should_quit(&app.host.os) do break
+			if platform.should_quit(&app.host.os) do break
 
 			app.host.frame_alloc_count = alloc_counter.alloc_frame_count
 			if fw.app_begin_frame(&app.host) {
@@ -625,7 +633,7 @@ studio_update_title :: proc(app: ^App_State) {
 	if app.title_workspace == app.dock.active_workspace do return
 	app.title_workspace = app.dock.active_workspace
 	name := app.dock.templates[app.dock.active_workspace].name
-	fw.os_window_set_title(&app.host.os, app.host.window, fmt.tprintf("%s — Engineering Tools", name))
+	platform.window_set_title(&app.host.os, app.host.window, fmt.tprintf("%s — Engineering Tools", name))
 }
 
 // =================================================================================================

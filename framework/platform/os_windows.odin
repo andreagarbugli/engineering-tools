@@ -1,9 +1,10 @@
-package framework
+package platform
 
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import w32 "core:sys/windows"
+import "../base"
 
 // =================================================================================================
 // Win32 Constants & Types
@@ -18,33 +19,33 @@ WM_CUSTOM_APP_WAKE      :: w32.WM_APP + 1
 CLIPBOARD_UNITS_MAX     :: 16 * 1024 * 1024
 CLIPBOARD_OPEN_TRY_MAX  :: 5
 
-_OS_Native_Window :: struct {
+_Native_Window :: struct {
     hwnd: w32.HWND,
 }
 
-_OS_Window :: struct {
+_Window :: struct {
     hwnd:            w32.HWND,
     saved_placement: w32.WINDOWPLACEMENT,
     default_imc:     HIMC, // Taken off the window while no caret is active
     mouse_tracked:   bool, // WM_MOUSELEAVE is armed; Windows disarms it after each one
 }
 
-_OS_State :: struct {
+_State :: struct {
     saved_context:    runtime.Context,
     prog_instance:    w32.HINSTANCE,
-    cursors:          [OS_Cursor]w32.HCURSOR,
-    capture_buttons:  Mouse_Button_Set,
+    cursors:          [base.Cursor]w32.HCURSOR,
+    capture_buttons:  base.Mouse_Button_Set,
     high_surrogate:   u16,
     class_registered: bool,
 }
 
 // WndProc has no user_data, so there is one global pointer.
 @(private = "file")
-w32_active_os: ^OS_State
+w32_active_os: ^State
 
-// Virtual key -> Key_Code.
+// Virtual key -> base.Key_Code.
 @(rodata)
-w32_vk_to_key := [256]Key_Code{
+w32_vk_to_key := [256]base.Key_Code{
     w32.VK_ESCAPE    = .Escape,
     w32.VK_TAB       = .Tab,
     w32.VK_RETURN    = .Enter,
@@ -90,7 +91,6 @@ w32_vk_to_key := [256]Key_Code{
 
 foreign import kernel32 "system:kernel32.lib"
 foreign import user32 "system:user32.lib"
-foreign import dwmapi "system:dwmapi.lib"
 foreign import imm32 "system:imm32.lib"
 
 HIMC :: distinct rawptr
@@ -111,13 +111,6 @@ W32_CANDIDATEFORM :: struct {
 W32_CFS_POINT   :: 0x0002
 W32_CFS_EXCLUDE :: 0x0080
 
-W32_DWM_MARGINS :: struct {
-    cxLeftWidth:    w32.c_int,
-    cxRightWidth:   w32.c_int,
-    cyTopHeight:    w32.c_int,
-    cyBottomHeight: w32.c_int,
-}
-
 W32_NCCALCSIZE_PARAMS :: struct {
     rgrc:  [3]w32.RECT,
     lppos: rawptr,
@@ -137,14 +130,6 @@ foreign user32 {
         dwWakeMask:     w32.DWORD,
         dwFlags:        w32.DWORD,
     ) -> w32.DWORD ---
-
-    GetSystemMetricsForDpi :: proc(nIndex: w32.c_int, dpi: w32.UINT) -> w32.c_int ---
-    IsZoomed               :: proc(hWnd: w32.HWND) -> w32.BOOL ---
-}
-
-@(default_calling_convention = "system")
-foreign dwmapi {
-    DwmExtendFrameIntoClientArea :: proc(hWnd: w32.HWND, pMarInset: ^W32_DWM_MARGINS) -> w32.HRESULT ---
 }
 
 @(default_calling_convention = "system")
@@ -182,12 +167,12 @@ w32_rect4_contains :: proc(rect: [4]i32, x, y: i32) -> bool {
 // =================================================================================================
 
 @(private = "file")
-w32_find_window_by_hwnd :: proc(os: ^OS_State, hwnd: w32.HWND) -> (win: ^OS_Window, handle: OS_Window_Handle) {
+w32_find_window_by_hwnd :: proc(os: ^State, hwnd: w32.HWND) -> (win: ^Window, handle: base.Window_Handle) {
     if os == nil || hwnd == nil do return nil, {}
-    for i in 0 ..< OS_WINDOW_CAPACITY {
+    for i in 0 ..< WINDOW_CAPACITY {
         slot := &os.windows[i]
         if slot.occupied && slot.hwnd == hwnd {
-            return slot, OS_Window_Handle{ index = u16(i), gen = slot.gen }
+            return slot, base.Window_Handle{ index = u16(i), gen = slot.gen }
         }
     }
     return nil, {}
@@ -195,8 +180,8 @@ w32_find_window_by_hwnd :: proc(os: ^OS_State, hwnd: w32.HWND) -> (win: ^OS_Wind
 
 // As of the current message. wparam would lack Alt and Super.
 @(private = "file")
-w32_current_modifiers :: proc() -> Key_Modifier_Set {
-    mods: Key_Modifier_Set
+w32_current_modifiers :: proc() -> base.Key_Modifier_Set {
+    mods: base.Key_Modifier_Set
     if w32.GetKeyState(w32.VK_SHIFT)   < 0 do mods += { .Shift }
     if w32.GetKeyState(w32.VK_CONTROL) < 0 do mods += { .Ctrl }
     if w32.GetKeyState(w32.VK_MENU)    < 0 do mods += { .Alt }
@@ -217,7 +202,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     if msg == w32.WM_NCCREATE {
         cs := cast(^w32.CREATESTRUCTW)uintptr(lparam)
         if cs != nil && cs.lpCreateParams != nil {
-            slot := cast(^OS_Window)cs.lpCreateParams
+            slot := cast(^Window)cs.lpCreateParams
             slot.hwnd = hwnd
         }
         return w32.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -256,12 +241,12 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_NCCALCSIZE:
         if wparam != 0 && .Custom_Title_Bar in win.flags && .FullScreen not_in win.flags {
             params := cast(^W32_NCCALCSIZE_PARAMS)uintptr(lparam)
-            if IsZoomed(hwnd) != w32.FALSE {
+            if w32.IsZoomed(hwnd) != w32.FALSE {
                 dpi       := w32.GetDpiForWindow(hwnd)
                 if dpi == 0 do dpi = 96
-                pad_frame := GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)
-                frame_x   := GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + pad_frame
-                frame_y   := GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + pad_frame
+                pad_frame := w32.GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)
+                frame_x   := w32.GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + pad_frame
+                frame_y   := w32.GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + pad_frame
                 params.rgrc[0].left   += frame_x
                 params.rgrc[0].right  -= frame_x
                 params.rgrc[0].top    += frame_y
@@ -281,11 +266,11 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
             dpi := w32.GetDpiForWindow(hwnd)
             if dpi == 0 do dpi = 96
-            border_x := max(i32(GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
-            border_y := max(i32(GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
+            border_x := max(i32(w32.GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + w32.GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
+            border_y := max(i32(w32.GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + w32.GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
             top_grip := min(border_y, 5) // Slim, so title bar buttons stay easy to click
 
-            maximized := IsZoomed(hwnd) != w32.FALSE
+            maximized := w32.IsZoomed(hwnd) != w32.FALSE
             if !maximized {
                 on_left   := pt.x < border_x
                 on_right  := pt.x >= crect.right - border_x
@@ -345,7 +330,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
     case w32.WM_NCLBUTTONUP:
         if .Custom_Title_Bar in win.flags && wparam == W32_HTMAXBUTTON {
-            os_window_toggle_maximize(os, handle)
+            window_toggle_maximize(os, handle)
             result = 0
         } else {
             result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -363,7 +348,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_MOUSELEAVE:
         // Without this the last button stays lit after the mouse left the window.
         win.mouse_tracked = false
-        os_event_push(&os.events, OS_Event{ kind = .Mouse_Leave, window = handle })
+        base.event_push(&os.events, base.Event{ kind = .Mouse_Leave, window = handle })
         os.needs_redraw = true
 
     case w32.WM_MOUSEMOVE:
@@ -379,7 +364,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         screen_pt   := w32.POINT{ x = client_x_px, y = client_y_px }
         w32.ClientToScreen(hwnd, &screen_pt)
 
-        os_event_push(&os.events, OS_Event{
+        base.event_push(&os.events, base.Event{
             kind          = .Mouse_Move,
             window        = handle,
             modifiers     = w32_current_modifiers(),
@@ -391,7 +376,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP,
          w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP,
          w32.WM_MBUTTONDOWN, w32.WM_MBUTTONUP:
-        button: Mouse_Button
+        button: base.Mouse_Button
         switch msg {
         case w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP: button = .Left
         case w32.WM_RBUTTONDOWN, w32.WM_RBUTTONUP: button = .Right
@@ -416,7 +401,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         screen_pt   := w32.POINT{ x = client_x_px, y = client_y_px }
         w32.ClientToScreen(hwnd, &screen_pt)
 
-        os_event_push(&os.events, OS_Event{
+        base.event_push(&os.events, base.Event{
             kind          = .Mouse_Button,
             window        = handle,
             modifiers     = w32_current_modifiers(),
@@ -436,7 +421,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
         wheel_notches := f32(w32.GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA_NOTCH
         wheel_delta   := [2]f32{ wheel_notches, 0 } if msg == w32.WM_MOUSEHWHEEL else [2]f32{ 0, wheel_notches }
-        os_event_push(&os.events, OS_Event{
+        base.event_push(&os.events, base.Event{
             kind          = .Mouse_Wheel,
             window        = handle,
             modifiers     = w32_current_modifiers(),
@@ -457,7 +442,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         }
 
         if key != .None {
-            os_event_push(&os.events, OS_Event{
+            base.event_push(&os.events, base.Event{
                 kind      = .Key,
                 window    = handle,
                 modifiers = w32_current_modifiers(),
@@ -485,7 +470,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             if os.high_surrogate != 0 {
                 high := u32(os.high_surrogate - 0xD800)
                 low  := u32(code_unit - 0xDC00)
-                os_event_push(&os.events, OS_Event{
+                base.event_push(&os.events, base.Event{
                     kind      = .Text_Char,
                     window    = handle,
                     modifiers = w32_current_modifiers(),
@@ -497,7 +482,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         } else {
             os.high_surrogate = 0
             if code_unit >= 0x20 && code_unit != 0x7F {
-                os_event_push(&os.events, OS_Event{
+                base.event_push(&os.events, base.Event{
                     kind      = .Text_Char,
                     window    = handle,
                     modifiers = w32_current_modifiers(),
@@ -513,7 +498,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             w32.ReleaseCapture()
         }
         os.high_surrogate = 0
-        os_event_push(&os.events, OS_Event{
+        base.event_push(&os.events, base.Event{
             kind   = .Focus_Lost,
             window = handle,
         })
@@ -586,9 +571,9 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 // =================================================================================================
 
 @(require_results)
-os_init :: proc(os: ^OS_State) -> bool {
+init :: proc(os: ^State) -> bool {
     assert(os != nil)
-    os^ = OS_State{
+    os^ = State{
         needs_redraw  = true,
         saved_context = context,
         prog_instance = cast(w32.HINSTANCE)w32.GetModuleHandleW(nil),
@@ -625,7 +610,7 @@ os_init :: proc(os: ^OS_State) -> bool {
     return true
 }
 
-os_set_cursor :: proc(os: ^OS_State, cursor: OS_Cursor) {
+set_cursor :: proc(os: ^State, cursor: base.Cursor) {
     assert(os != nil)
     if os.cursor != cursor {
         os.cursor = cursor
@@ -633,7 +618,7 @@ os_set_cursor :: proc(os: ^OS_State, cursor: OS_Cursor) {
     }
 }
 
-os_shutdown :: proc(os: ^OS_State) {
+shutdown :: proc(os: ^State) {
     assert(os != nil)
     for &slot in os.windows {
         if slot.occupied && slot.hwnd != nil {
@@ -651,7 +636,7 @@ os_shutdown :: proc(os: ^OS_State) {
 
 // Logical px of the primary monitor, without the taskbar.
 @(require_results)
-os_screen_free_size_lp :: proc() -> [2]f32 {
+screen_free_size_lp :: proc() -> [2]f32 {
     work: w32.RECT
     if !w32.SystemParametersInfoW(w32.SPI_GETWORKAREA, 0, &work, 0) do return { 1280, 720 }
     dpi_scale := f32(w32.GetDpiForSystem()) / DPI_BASE
@@ -659,18 +644,18 @@ os_screen_free_size_lp :: proc() -> [2]f32 {
 }
 
 @(require_results)
-os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Window_Handle, ok: bool) {
+window_create :: proc(os: ^State, desc: Window_Desc) -> (handle: base.Window_Handle, ok: bool) {
     assert(os != nil)
 
     slot_index := -1
-    for i in 0 ..< OS_WINDOW_CAPACITY {
+    for i in 0 ..< WINDOW_CAPACITY {
         if !os.windows[i].occupied {
             slot_index = i
             break
         }
     }
     if slot_index < 0 {
-        fmt.eprintfln("cannot create window: OS_WINDOW_CAPACITY (%d) reached", OS_WINDOW_CAPACITY)
+        fmt.eprintfln("cannot create window: WINDOW_CAPACITY (%d) reached", WINDOW_CAPACITY)
         return {}, false
     }
 
@@ -681,21 +666,21 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
     dpi       := w32.GetDpiForSystem()
     dpi_scale := f32(dpi) / DPI_BASE
 
-    slot^ = OS_Window{
+    slot^ = Window{
         gen         = next_gen,
         occupied    = true,
         dpi_scale   = dpi_scale,
         flags       = ({ .Custom_Title_Bar } if .Custom_Title_Bar in desc.options else {}) + ({ .Asks_To_Close } if .Asks_To_Close in desc.options else {}),
         min_size_lp = {
-            desc.min_width_lp if desc.min_width_lp > 0 else OS_WINDOW_WIDTH_MIN_LP,
-            desc.min_height_lp if desc.min_height_lp > 0 else OS_WINDOW_HEIGHT_MIN_LP,
+            desc.min_width_lp if desc.min_width_lp > 0 else WINDOW_WIDTH_MIN_LP,
+            desc.min_height_lp if desc.min_height_lp > 0 else WINDOW_HEIGHT_MIN_LP,
         },
     }
 
     window_style := w32.WS_OVERLAPPEDWINDOW
     window_ex_style: w32.DWORD = 0
 
-    size_lp := os_screen_free_size_lp() * OS_WINDOW_DEFAULT_FRACTION
+    size_lp := screen_free_size_lp() * WINDOW_DEFAULT_FRACTION
     if desc.width_lp  > 0 do size_lp.x = desc.width_lp
     if desc.height_lp > 0 do size_lp.y = desc.height_lp
 
@@ -753,8 +738,8 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
 
     if .Custom_Title_Bar in desc.options {
         // 1 px of DWM frame keeps the rounded corners and the shadow.
-        margins := W32_DWM_MARGINS{ cyTopHeight = 1 }
-        DwmExtendFrameIntoClientArea(hwnd, &margins)
+        margins := w32.MARGINS{ cyTopHeight = 1 }
+        w32.DwmExtendFrameIntoClientArea(hwnd, &margins)
         w32.SetWindowPos(
             hwnd, nil, 0, 0, 0, 0,
             w32.SWP_NOMOVE | w32.SWP_NOSIZE | w32.SWP_NOZORDER | w32.SWP_FRAMECHANGED,
@@ -765,26 +750,26 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         }
     }
 
-    return OS_Window_Handle{ index = u16(slot_index), gen = slot.gen }, true
+    return base.Window_Handle{ index = u16(slot_index), gen = slot.gen }, true
 }
 
-os_window_destroy :: proc(os: ^OS_State, handle: OS_Window_Handle) {
-    win := os_window_get(os, handle)
+window_destroy :: proc(os: ^State, handle: base.Window_Handle) {
+    win := window_get(os, handle)
     if win.hwnd != nil {
         w32.DestroyWindow(win.hwnd)
     }
 }
 
-os_window_show :: proc(os: ^OS_State, handle: OS_Window_Handle) {
-    win := os_window_get(os, handle)
+window_show :: proc(os: ^State, handle: base.Window_Handle) {
+    win := window_get(os, handle)
     w32.ShowWindow(win.hwnd, w32.SW_SHOWNORMAL)
     w32.SetForegroundWindow(win.hwnd)
 }
 
 // Colours of the system title bar and window edge.
-os_window_set_dark_frame :: proc(os: ^OS_State, handle: OS_Window_Handle, dark: bool) {
+window_set_dark_frame :: proc(os: ^State, handle: base.Window_Handle, dark: bool) {
     DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
-    win   := os_window_get(os, handle)
+    win   := window_get(os, handle)
     value := w32.TRUE if dark else w32.FALSE
     w32.DwmSetWindowAttribute(win.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, size_of(value))
     if dark do win.flags += { .Dark_Frame }
@@ -792,8 +777,8 @@ os_window_set_dark_frame :: proc(os: ^OS_State, handle: OS_Window_Handle, dark: 
 }
 
 // The input method (IME) opens next to the caret, and is off without one or it swallows shortcuts.
-os_window_set_text_input :: proc(os: ^OS_State, handle: OS_Window_Handle, active: bool, caret_px: [2]f32, caret_height_px: f32) {
-    win := os_window_get(os, handle)
+window_set_text_input :: proc(os: ^State, handle: base.Window_Handle, active: bool, caret_px: [2]f32, caret_height_px: f32) {
+    win := window_get(os, handle)
     if active != (.Text_Input in win.flags) {
         ImmAssociateContext(win.hwnd, win.default_imc if active else nil)
         if active do win.flags += { .Text_Input }
@@ -817,22 +802,22 @@ os_window_set_text_input :: proc(os: ^OS_State, handle: OS_Window_Handle, active
     ImmSetCandidateWindow(imc, &candidate)
 }
 
-os_window_set_title :: proc(os: ^OS_State, handle: OS_Window_Handle, title: string) {
-    win := os_window_get(os, handle)
+window_set_title :: proc(os: ^State, handle: base.Window_Handle, title: string) {
+    win := window_get(os, handle)
     title_wstr := w32.utf8_to_wstring(title)
     w32.SetWindowTextW(win.hwnd, title_wstr)
 }
 
 // Blocks until the user has answered, so only between frames. "" = cancelled.
 @(require_results)
-os_file_dialog :: proc(os: ^OS_State, handle: OS_Window_Handle, kind: OS_File_Dialog, type_name, extension, path: string) -> string {
-    path_wstr: [OS_PATH_MAX / 3]u16 // At most 3 bytes each in UTF-8, so the result fits
+file_dialog :: proc(os: ^State, handle: base.Window_Handle, kind: File_Dialog, type_name, extension, path: string) -> string {
+    path_wstr: [PATH_MAX / 3]u16 // At most 3 bytes each in UTF-8, so the result fits
     _ = w32.utf8_to_utf16(path_wstr[:len(path_wstr) - 1], path)
     for &unit in path_wstr do if unit == '/' do unit = '\\' // The dialog does not open with a `/` in the name
     filter := fmt.tprintf("%s (*.%s)\x00*.%s\x00All files\x00*.*\x00", type_name, extension, extension)
     desc   := w32.OPENFILENAMEW{
         lStructSize = size_of(w32.OPENFILENAMEW),
-        hwndOwner   = os_window_get(os, handle).hwnd,
+        hwndOwner   = window_get(os, handle).hwnd,
         lpstrFilter = w32.utf8_to_wstring(filter),
         lpstrFile   = raw_data(path_wstr[:]),
         nMaxFile    = len(path_wstr),
@@ -853,46 +838,46 @@ os_file_dialog :: proc(os: ^OS_State, handle: OS_Window_Handle, kind: OS_File_Di
     return result if err == nil else ""
 }
 
-os_window_minimize :: proc(os: ^OS_State, handle: OS_Window_Handle) {
-    win := os_window_get(os, handle)
+window_minimize :: proc(os: ^State, handle: base.Window_Handle) {
+    win := window_get(os, handle)
     w32.ShowWindow(win.hwnd, w32.SW_MINIMIZE)
 }
 
-os_window_toggle_maximize :: proc(os: ^OS_State, handle: OS_Window_Handle) {
-    win := os_window_get(os, handle)
-    if IsZoomed(win.hwnd) != w32.FALSE {
+window_toggle_maximize :: proc(os: ^State, handle: base.Window_Handle) {
+    win := window_get(os, handle)
+    if w32.IsZoomed(win.hwnd) != w32.FALSE {
         w32.ShowWindow(win.hwnd, w32.SW_RESTORE)
     } else {
         w32.ShowWindow(win.hwnd, w32.SW_MAXIMIZE)
     }
 }
 
-os_window_close :: proc(os: ^OS_State, handle: OS_Window_Handle) {
-    win := os_window_get(os, handle)
+window_close :: proc(os: ^State, handle: base.Window_Handle) {
+    win := window_get(os, handle)
     w32.PostMessageW(win.hwnd, w32.WM_CLOSE, 0, 0)
 }
 
 @(require_results)
-os_window_is_maximized :: proc(os: ^OS_State, handle: OS_Window_Handle) -> bool {
-    win := os_window_get(os, handle)
+window_is_maximized :: proc(os: ^State, handle: base.Window_Handle) -> bool {
+    win := window_get(os, handle)
     return .Maximized in win.flags
 }
 
 @(require_results)
-os_window_native_handle :: proc(os: ^OS_State, handle: OS_Window_Handle) -> OS_Native_Window {
-    win := os_window_get(os, handle)
-    return OS_Native_Window{ hwnd = win.hwnd }
+window_native_handle :: proc(os: ^State, handle: base.Window_Handle) -> Native_Window {
+    win := window_get(os, handle)
+    return Native_Window{ hwnd = win.hwnd }
 }
 
 // False = `timeout_ms` passed.
 @(require_results)
-os_wait_events :: proc(os: ^OS_State, timeout_ms: u32 = max(u32)) -> (woken: bool) {
+wait_events :: proc(os: ^State, timeout_ms: u32 = max(u32)) -> (woken: bool) {
     _ = os
     return MsgWaitForMultipleObjectsEx(0, nil, w32.DWORD(timeout_ms), w32.QS_ALLINPUT, MWMO_INPUTAVAILABLE) != w32.WAIT_TIMEOUT
 }
 
 @(require_results)
-os_process_info :: proc() -> (info: OS_Process_Info) {
+process_info :: proc() -> (info: Process_Info) {
     process  := w32.GetCurrentProcess()
     counters := w32.PROCESS_MEMORY_COUNTERS_EX2{ cb = size_of(w32.PROCESS_MEMORY_COUNTERS_EX2) }
     if !w32.GetProcessMemoryInfo(process, &counters.counter, counters.cb) {
@@ -908,12 +893,12 @@ os_process_info :: proc() -> (info: OS_Process_Info) {
 
 // Frees RAM for other programs. The memory stays ours: Windows keeps the contents and brings each page back on its
 // next use.
-os_release_ram_pages :: proc() {
+release_ram_pages :: proc() {
     _ = w32.SetProcessWorkingSetSizeEx(w32.GetCurrentProcess(), max(w32.SIZE_T), max(w32.SIZE_T), 0)
 }
 
-os_wake :: proc(os: ^OS_State, handle: OS_Window_Handle){
-    if os_window_handle_is_valid(os, handle) {
+wake :: proc(os: ^State, handle: base.Window_Handle){
+    if window_handle_is_valid(os, handle) {
         win := &os.windows[handle.index]
         if win.hwnd != nil {
             w32.PostMessageW(win.hwnd, WM_CUSTOM_APP_WAKE, 0, 0)
@@ -921,7 +906,7 @@ os_wake :: proc(os: ^OS_State, handle: OS_Window_Handle){
     }
 }
 
-os_pump_events :: proc(os: ^OS_State) {
+pump_events :: proc(os: ^State) {
     assert(os != nil)
     msg: w32.MSG
     for _ in 0 ..< WM_EVENTS_PER_FRAME_MAX {
@@ -935,8 +920,8 @@ os_pump_events :: proc(os: ^OS_State) {
     }
 }
 
-os_window_toggle_fullscreen :: proc(os: ^OS_State, handle: OS_Window_Handle) {
-    win   := os_window_get(os, handle)
+window_toggle_fullscreen :: proc(os: ^State, handle: base.Window_Handle) {
+    win   := window_get(os, handle)
     style := w32.GetWindowLongW(win.hwnd, w32.GWL_STYLE)
     if .FullScreen in win.flags {
         w32.SetWindowLongW(win.hwnd, w32.GWL_STYLE, style | i32(w32.WS_OVERLAPPEDWINDOW))
@@ -974,12 +959,12 @@ w32_clipboard_open :: proc(hwnd: w32.HWND) -> bool {
 }
 
 @(require_results)
-os_clipboard_get :: proc(
-    os:        ^OS_State,
-    window:    OS_Window_Handle,
+clipboard_get :: proc(
+    os:        ^State,
+    window:    base.Window_Handle,
     allocator := context.temp_allocator,
 ) -> (text: string, ok: bool) {
-    win := os_window_get(os, window)
+    win := window_get(os, window)
     if !w32_clipboard_open(win.hwnd) do return "", false
     defer w32.CloseClipboard()
 
@@ -1003,8 +988,8 @@ os_clipboard_get :: proc(
     return str, true
 }
 
-os_clipboard_set :: proc(os: ^OS_State, window: OS_Window_Handle, text: string) -> bool {
-    win := os_window_get(os, window)
+clipboard_set :: proc(os: ^State, window: base.Window_Handle, text: string) -> bool {
+    win := window_get(os, window)
     if !w32_clipboard_open(win.hwnd) do return false
     defer w32.CloseClipboard()
 

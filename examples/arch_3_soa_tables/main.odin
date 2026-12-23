@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import fw "../../framework"
+import "../../framework/base"
 
 // =================================================================================================
 // Architecture Demo 3: Typed Generational Slot-Map + Hot/Cold SoA + Sparse Selection Bitmask
@@ -17,7 +18,7 @@ Node_Handle :: struct {
 }
 
 Node_Cold :: struct {
-	name:  fw.Text_Buf(24),
+	name:  base.Text_Buf(24),
 	group: string,
 }
 
@@ -50,7 +51,7 @@ table_spawn :: proc(tbl: ^Node_Table, rate_hz, load_pct: f32, group: string) -> 
 			tbl.gen[slot]      = max(tbl.gen[slot], 1)
 			tbl.rate_hz[slot]  = rate_hz
 			tbl.load_pct[slot] = load_pct
-			tbl.cold[slot]     = { name = fw.text_buf_make(24, fmt.tprintf("PLC_Node_%02d", tbl.next_serial)), group = group }
+			tbl.cold[slot]     = { name = base.text_buf_make(24, fmt.tprintf("PLC_Node_%02d", tbl.next_serial)), group = group }
 			tbl.live_count    += 1
 			return Node_Handle{ slot = slot, gen = tbl.gen[slot] }
 		}
@@ -133,7 +134,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 						else   do state.tbl.selected_mask &= ~(u64(1) << slot)
 					}
 					fw.kit_mono_f(kit, "[s=%02d g=%d]", slot, state.tbl.gen[slot], tone = .Dim, size_lp = 11.0)
-					fw.kit_label(kit, fw.text_buf_str(&state.tbl.cold[slot].name), .Primary)
+					fw.kit_label(kit, base.text_buf_str(&state.tbl.cold[slot].name), .Primary)
 					fw.kit_badge(kit, state.tbl.cold[slot].group, .Neutral)
 					fw.kit_spacer(kit)
 					fw.kit_mono_f(kit, "%.0f Hz | %.0f%%", state.tbl.rate_hz[slot], state.tbl.load_pct[slot], tone = .Accent if state.tbl.load_pct[slot] > 80 else .Secondary, size_lp = 11.5)
