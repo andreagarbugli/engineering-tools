@@ -26,11 +26,49 @@ UI_LAYER_COUNT                   :: 3    // 0 = normal, 1 = popups and dialogs, 
 UI_WHEEL_SCROLL_STEP_LP          :: f32(36.0)
 UI_SCROLLBAR_GUTTER_LP           :: f32(10.0)
 UI_DRAG_THRESHOLD_LP             :: f32(6.0)
+UI_SCROLLBAR_MIN_THUMB_LP        :: f32(20.0)
+UI_MENU_DEPTH_MAX                :: 4
 
 UI_Scrollbar_Mode :: enum u8 {
     Overlay_Auto_Hide, // Default: fades when idle
     Overlay,
     Gutter,            // Room of its own, never over the content
+}
+
+// 0 -> default.
+UI_Metrics :: struct {
+    wheel_scroll_step_lp:   f32, // 36 px
+    scrollbar_gutter_lp:    f32, // 10 px
+    scrollbar_min_thumb_lp: f32, // 20 px
+    drag_threshold_lp:      f32, // 6 px
+    table_x_scroll_pad_lp:  f32, // 0 -> depends on the scrollbar
+}
+
+@(require_results)
+ui_metric_wheel_step_lp :: proc(metrics: UI_Metrics) -> f32 {
+    return metrics.wheel_scroll_step_lp if metrics.wheel_scroll_step_lp > 0 else UI_WHEEL_SCROLL_STEP_LP
+}
+
+@(require_results)
+ui_metric_scrollbar_gutter_lp :: proc(metrics: UI_Metrics) -> f32 {
+    return metrics.scrollbar_gutter_lp if metrics.scrollbar_gutter_lp > 0 else UI_SCROLLBAR_GUTTER_LP
+}
+
+@(require_results)
+ui_metric_scrollbar_min_thumb_lp :: proc(metrics: UI_Metrics) -> f32 {
+    return metrics.scrollbar_min_thumb_lp if metrics.scrollbar_min_thumb_lp > 0 else UI_SCROLLBAR_MIN_THUMB_LP
+}
+
+@(require_results)
+ui_metric_drag_threshold_lp :: proc(metrics: UI_Metrics) -> f32 {
+    return metrics.drag_threshold_lp if metrics.drag_threshold_lp > 0 else UI_DRAG_THRESHOLD_LP
+}
+
+@(require_results)
+ui_metric_table_x_scroll_pad_lp :: proc(metrics: UI_Metrics, scrollbar_mode: UI_Scrollbar_Mode) -> f32 {
+    if metrics.table_x_scroll_pad_lp > 0 do return metrics.table_x_scroll_pad_lp
+    if scrollbar_mode == .Gutter do return 0.0
+    return ui_metric_scrollbar_gutter_lp(metrics) + 2.0
 }
 
 UI_Debug_Flag :: enum u8 {
@@ -57,16 +95,6 @@ UI_Desc :: struct {
     cache_capacity:        int, // Power of 2
     scroll_capacity:       int, // Power of 2
     wrapped_line_capacity: int,
-}
-
-UI_Id :: distinct u64
-UI_ID_NIL :: UI_Id(0)
-
-UI_Rect :: struct {
-    x_px:      f32,
-    y_px:      f32,
-    width_px:  f32,
-    height_px: f32,
 }
 
 // Units: _lp = logical px, what apps write; _px = real px on the screen. px = lp * dpi_scale
@@ -243,12 +271,6 @@ UI_Box_Draw :: struct {
     debug_hits:       UI_Debug_Flags, // This frame
 }
 
-// Bytes [start, end) of a box's text.
-UI_Text_Line :: struct {
-    start: u32,
-    end:   u32,
-}
-
 UI_Rect_Cache_Entry :: struct {
     id:       UI_Id,   // 0 = empty slot
     rect:     UI_Rect,
@@ -289,13 +311,28 @@ UI_Tooltip_State :: struct {
     cut_text:    Text_Buf(UI_TOOLTIP_TEXT_MAX),
 }
 
+// The open menu: only which rows are open. The items come in every frame.
+UI_Menu_State :: struct {
+    id:          UI_Id,                  // Of the box that owns it. 0 = closed
+    anchor:      UI_Rect,
+    align:       UI_Align,
+    layer:       u8,                     // Of the owner
+    level_count: int,                    // 1 + open submenus
+    cursor:      [UI_MENU_DEPTH_MAX]int, // Highlighted row of each level, or INDEX_NONE
+    by_mouse:    bool,                   // The cursor follows the mouse, else the keys
+    picks_first: bool,                   // Opened by a key: start on the first row
+    stepped:     bool,                   // Its owner was submitted this frame
+    bar_step:    int,                    // Left or Right with nowhere to go: next title of the menu bar
+    aim_px:      [2]f32,                 // Where the mouse left the row with the open submenu
+    wait_s:      f32,
+}
+
 UI_State :: struct {
     platform_io:          UI_Platform_IO,
     edit_action_mapper:   UI_Edit_Action_Mapper_Proc, // nil -> ui_default_edit_action_mapper
     edit_action_data:     rawptr,
-    prims:                ^Prim_Buffer,               // Not owned, like the next two
+    prims:                ^Prim_Buffer,               // Not owned, like the next one
     text:                 ^Text_State,
-    rhi:                  ^RHI_State,                 // nil in tests
     metrics:              UI_Metrics,                 // From the theme, each frame
     focus_ring_color:     Color_Rgba8_Packed,         // From the theme, each frame
     window:               OS_Window_Handle,
@@ -548,12 +585,6 @@ ui_display_label :: proc(text: string) -> string {
         return text[:idx]
     }
     return text
-}
-
-@(require_results)
-ui_rect_contains :: proc(rect: UI_Rect, pos_px: [2]f32) -> bool {
-    return pos_px.x >= rect.x_px && pos_px.x < rect.x_px + rect.width_px &&
-           pos_px.y >= rect.y_px && pos_px.y < rect.y_px + rect.height_px
 }
 
 // =================================================================================================

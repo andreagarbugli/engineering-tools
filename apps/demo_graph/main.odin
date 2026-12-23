@@ -1,10 +1,27 @@
 package main
 
+import "core:math"
+
 import fw "../../framework"
+
+GRID_STEP       :: f64(24)
+GRID_MAJOR      :: 4
+GRID_GAP_MIN_LP :: f64(12)
+GRID_LEVEL_MAX  :: 8
 
 GRAPH_CANVAS :: fw.Canvas_Desc {
 	zoom_min = 0.1,
 	zoom_max = 4,
+}
+
+Grid_Draw :: struct {
+    view:        fw.Canvas_View,
+    line_color:  fw.Color_Rgba8_Packed,
+    major_color: fw.Color_Rgba8_Packed,
+}
+
+graph_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr) {
+        
 }
 
 State :: struct {

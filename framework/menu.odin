@@ -10,7 +10,6 @@ import "core:unicode/utf8"
 
 UI_POPUP_MARGIN_LP :: f32(6) // To the edge of the window
 UI_POPUP_GAP_LP    :: f32(4) // To the anchor
-UI_MENU_DEPTH_MAX  :: 4
 
 UI_Popup_Side :: enum u8 {
     Below, // Above, when there is more room
@@ -92,22 +91,6 @@ ui_context_click :: proc(ui: ^UI_State, id: UI_Id) -> (anchor: UI_Rect, by_mouse
     if !input_consume_key_press(ui.events, .Menu) && !input_consume_key_press(ui.events, .F10, { .Shift }) do return {}, false, false
     rect, _ := ui_last_rect(ui, id)
     return rect, false, true
-}
-
-// The open menu: only which rows are open. The items come in every frame.
-UI_Menu_State :: struct {
-    id:          UI_Id,                  // Of the box that owns it. 0 = closed
-    anchor:      UI_Rect,
-    align:       UI_Align,
-    layer:       u8,                     // Of the owner
-    level_count: int,                    // 1 + open submenus
-    cursor:      [UI_MENU_DEPTH_MAX]int, // Highlighted row of each level, or INDEX_NONE
-    by_mouse:    bool,                   // The cursor follows the mouse, else the keys
-    picks_first: bool,                   // Opened by a key: start on the first row
-    stepped:     bool,                   // Its owner was submitted this frame
-    bar_step:    int,                    // Left or Right with nowhere to go: next title of the menu bar
-    aim_px:      [2]f32,                 // Where the mouse left the row with the open submenu
-    wait_s:      f32,
 }
 
 // =================================================================================================

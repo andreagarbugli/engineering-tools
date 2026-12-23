@@ -9,6 +9,19 @@ import "core:time"
 OS_EVENT_CAPACITY :: 256 // Power of 2
 #assert((OS_EVENT_CAPACITY & (OS_EVENT_CAPACITY - 1)) == 0)
 
+OS_Window_Handle :: struct {
+    index: u16,
+    gen:   u16, // Bumped on create and destroy; 0 = invalid
+}
+
+OS_Cursor :: enum u8 {
+    Arrow,
+    Hand,
+    IBeam,
+    Resize_EW,
+    Resize_NS,
+}
+
 Mouse_Button :: enum u8 {
     Left,
     Right,

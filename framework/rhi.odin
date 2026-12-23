@@ -4,10 +4,6 @@ package framework
 // RHI State & Backend-Independent Helpers
 // =================================================================================================
 
-// One byte per pixel. Doubles when the text on screen does not fit.
-GLYPH_ATLAS_SIZE_START_PX :: u16(1024)
-GLYPH_ATLAS_SIZE_MAX_PX   :: u16(2048)
-
 // Doubles up to primitives_capacity.
 RHI_PRIMS_ROOM_START :: u32(8_192)
 
@@ -169,4 +165,15 @@ rhi_texture_handle_make :: proc(slot, generation: u16) -> RHI_Texture_Handle {
 rhi_texture_handle_parts :: proc(handle: RHI_Texture_Handle) -> (slot: u16, generation: u16) {
     raw := u32(handle)
     return u16(raw & 0xFFFF), u16(raw >> 16)
+}
+
+// For this frame: a slot can get another texture later. {} for a stale handle.
+@(require_results)
+rhi_image :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (image: Image) {
+    slot, ok := rhi_texture_slot(rhi, handle)
+    if !ok do return {}
+    image.width_px, image.height_px, _, _ = rhi_texture_info(rhi, handle)
+    image.tex_slot = slot
+    image.flags    = rhi_texture_prim_flags(rhi, handle)
+    return image
 }

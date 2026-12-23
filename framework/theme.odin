@@ -11,42 +11,6 @@ Theme_Kind :: enum u8 {
     Light,
 }
 
-// 0 -> default.
-UI_Metrics :: struct {
-	wheel_scroll_step_lp:   f32, // 36 px
-	scrollbar_gutter_lp:    f32, // 10 px
-	scrollbar_min_thumb_lp: f32, // 20 px
-	drag_threshold_lp:      f32, // 6 px
-	table_x_scroll_pad_lp:  f32, // 0 -> depends on the scrollbar
-}
-
-@(require_results)
-ui_metric_wheel_step_lp :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.wheel_scroll_step_lp if metrics.wheel_scroll_step_lp > 0 else UI_WHEEL_SCROLL_STEP_LP
-}
-
-@(require_results)
-ui_metric_scrollbar_gutter_lp :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.scrollbar_gutter_lp if metrics.scrollbar_gutter_lp > 0 else UI_SCROLLBAR_GUTTER_LP
-}
-
-@(require_results)
-ui_metric_scrollbar_min_thumb_lp :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.scrollbar_min_thumb_lp if metrics.scrollbar_min_thumb_lp > 0 else UI_SCROLLBAR_MIN_THUMB_LP
-}
-
-@(require_results)
-ui_metric_drag_threshold_lp :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.drag_threshold_lp if metrics.drag_threshold_lp > 0 else UI_DRAG_THRESHOLD_LP
-}
-
-@(require_results)
-ui_metric_table_x_scroll_pad_lp :: proc(metrics: UI_Metrics, scrollbar_mode: UI_Scrollbar_Mode) -> f32 {
-	if metrics.table_x_scroll_pad_lp > 0 do return metrics.table_x_scroll_pad_lp
-	if scrollbar_mode == .Gutter do return 0.0
-	return ui_metric_scrollbar_gutter_lp(metrics) + 2.0
-}
-
 // Every button, tab and menu row takes its look from UI_Theme.controls.
 UI_Control_Role :: enum u8 {
     Default,

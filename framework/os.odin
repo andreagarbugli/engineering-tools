@@ -16,19 +16,6 @@ OS_WINDOW_HEIGHT_MIN_LP :: f32(200)
 
 OS_WINDOW_DEFAULT_FRACTION :: f32(0.8) // Of the free screen area
 
-OS_Cursor :: enum u8 {
-    Arrow,
-    Hand,
-    IBeam,
-    Resize_EW,
-    Resize_NS,
-}
-
-OS_Window_Handle :: struct {
-    index: u16,
-    gen:   u16, // Bumped on create and destroy; 0 = invalid
-}
-
 OS_File_Dialog :: enum u8 {
     Open,
     Save,

@@ -10,6 +10,10 @@ import "core:mem"
 // Per frame. A high limit is cheap: memory grows with what is drawn.
 PRIM_COUNT_INTERACTIVE_MAX :: 16_384
 
+// Of the glyph atlas, one byte per pixel. Doubles when the text on screen does not fit.
+GLYPH_ATLAS_SIZE_START_PX :: u16(1024)
+GLYPH_ATLAS_SIZE_MAX_PX   :: u16(2048)
+
 Primitive_Kind :: enum u8 {
     Rect    = 0,
     Capsule = 1,
@@ -54,6 +58,14 @@ Primitive_Instance :: struct {
 #assert(offset_of(Primitive_Instance, kind)     == 124)
 #assert(offset_of(Primitive_Instance, flags)    == 125)
 #assert(offset_of(Primitive_Instance, tex_slot) == 126)
+
+// A texture as the UI sees it, see rhi_image. {} = none.
+Image :: struct {
+    width_px:  u32,
+    height_px: u32,
+    tex_slot:  u16,
+    flags:     Primitive_Flags,
+}
 
 Prim_Buffer :: struct {
 	allocator:     mem.Allocator,

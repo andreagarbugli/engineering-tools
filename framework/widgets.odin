@@ -45,26 +45,6 @@ Kit_Button_Desc :: struct {
     tooltip:      string,
 }
 
-// UTF-8 text in a fixed buffer, for kit_text_field and kit_inspect_struct.
-Text_Buf :: struct($N: int) {
-    data: [N]u8,
-    len:  int,
-}
-
-@(require_results)
-text_buf_make :: proc($N: int, initial: string = "") -> (b: Text_Buf(N)) {
-    n := min(len(initial), N)
-    if n > 0 do copy(b.data[:], initial[:n])
-    b.len = n
-    return b
-}
-
-@(require_results)
-text_buf_str :: proc(b: ^Text_Buf($N)) -> string {
-    assert(b != nil)
-    return string(b.data[:clamp(b.len, 0, N)])
-}
-
 @(require_results)
 kit_make :: proc(ui: ^UI_State, theme: ^UI_Theme) -> UI_Kit {
     return UI_Kit{
@@ -734,7 +714,6 @@ kit_number_field_raw :: proc(
 // Scrollbars
 // =================================================================================================
 
-UI_SCROLLBAR_MIN_THUMB_LP :: f32(20.0)
 UI_SCROLLBAR_HIT_LP       :: f32(12.0) // The thumb itself is too thin to aim at
 
 // See `ui.scrollbar_mode`.
@@ -1472,6 +1451,54 @@ kit_tooltip_show :: proc(kit: UI_Kit) {
     })
 }
 
+// =================================================================================================
+// Icons & Images
+// =================================================================================================
+
+kit_icon :: proc(
+    kit:          UI_Kit,
+    icon:         UI_Icon,
+    icon_size_lp: f32      = 15.0,
+    tone:         Kit_Tone = .Secondary,
+) {
+    kit_icon_color(kit, icon, icon_size_lp, kit_tone_color(kit.theme, tone))
+}
+
+kit_icon_color :: proc(
+    kit:          UI_Kit,
+    icon:         UI_Icon,
+    icon_size_lp: f32,
+    color:        Color_Rgba8_Packed,
+) {
+    box_size := max(icon_size_lp, 12.0)
+    _ = ui_push_box(kit.ui, {
+        id    = ui_id_from_int(kit.ui, "__ico", int(icon)),
+        flags = { .Draw_Text },
+        size  = { size_lp(box_size), size_lp(box_size) },
+        text  = ui_icon_str(icon),
+        style = UI_Box_Style{
+            font_id       = .Icons,
+            font_size_lp  = icon_size_lp,
+            text_centered = true,
+            text_color    = color,
+        },
+    })
+}
+
+kit_icon_button :: proc(
+    kit:          UI_Kit,
+    id_str:       string,
+    icon:         UI_Icon,
+    desc:         Kit_Button_Desc = { variant = .Ghost, size = .Sm },
+    icon_size_lp: f32             = 14.0,
+    loc           := #caller_location,
+) -> UI_Signal {
+    width := desc.width if desc.width.kind != .Fit else size_lp(kit.theme.control_h_lp[desc.size])
+    return kit_button_box(
+        kit, ui_id_from_string(kit.ui, id_str, loc), ui_icon_str(icon), .Icons, icon_size_lp, width, { 0, 0 }, desc,
+    )
+}
+
 Kit_Image_Desc :: struct {
     width:         UI_Size,
     height:        UI_Size,
@@ -1516,24 +1543,20 @@ kit_image_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) 
 }
 
 kit_image :: proc(
-    kit:    UI_Kit,
-    handle: RHI_Texture_Handle,
-    desc:   Kit_Image_Desc = {},
-    loc     := #caller_location,
+    kit:   UI_Kit,
+    image: Image,
+    desc:  Kit_Image_Desc = {},
+    loc    := #caller_location,
 ) {
-    rhi := kit.ui.rhi
-    tex_w, tex_h, _, valid := rhi_texture_info(rhi, handle)
-    tex_slot, _ := rhi_texture_slot(rhi, handle)
-
-    width  := desc.width  if desc.width.kind  != .Fit else size_lp(f32(tex_w) if valid else 32.0)
-    height := desc.height if desc.height.kind != .Fit else size_lp(f32(tex_h) if valid else 32.0)
+    width  := desc.width  if desc.width.kind  != .Fit else size_lp(f32(image.width_px) if image.width_px > 0 else 32.0)
+    height := desc.height if desc.height.kind != .Fit else size_lp(f32(image.height_px) if image.height_px > 0 else 32.0)
     uv     := desc.uv_rect
     if uv == {} do uv = { 0, 0, 1, 1 }
 
     ctx := new(Kit_Image_Draw_Ctx, context.temp_allocator)
     ctx^ = Kit_Image_Draw_Ctx{
-        tex_slot     = tex_slot,
-        flags        = rhi_texture_prim_flags(rhi, handle) + ({ .Nearest } if desc.force_nearest else {}),
+        tex_slot     = image.tex_slot,
+        flags        = image.flags + ({ .Nearest } if desc.force_nearest else {}),
         uv_rect      = uv,
         radii_lp     = desc.radii_lp,
         border_px    = desc.border_px,

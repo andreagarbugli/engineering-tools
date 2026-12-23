@@ -98,6 +98,16 @@ app_clipboard_set :: proc(user_data: rawptr, text: string) -> bool {
 }
 
 @(private = "file")
+app_atlas_reserve :: proc(user_data: rawptr, size_px: u16) -> (actual_px: u16) {
+    return rhi_glyph_atlas_reserve(cast(^RHI_State)user_data, size_px)
+}
+
+@(private = "file")
+app_atlas_upload :: proc(user_data: rawptr, x_px, y_px, width_px, height_px: u16, pixels: [^]u8, row_pitch_bytes: u32) {
+    rhi_glyph_atlas_upload_rect(cast(^RHI_State)user_data, x_px, y_px, width_px, height_px, pixels, row_pitch_bytes)
+}
+
+@(private = "file")
 app_on_os_live_resize :: proc(user_data: rawptr, window: OS_Window_Handle) {
     app := cast(^App)user_data
     if app == nil || window != app.window || app.live_resize_proc == nil {
@@ -195,10 +205,9 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
 
     os_window_get(&app.os, app.window).needs_resize = false
 
-    text_init(&app.text, &app.rhi, {}, allocator)
+    text_init(&app.text, { user_data = &app.rhi, reserve = app_atlas_reserve, upload = app_atlas_upload }, {}, allocator)
     app.ui.prims   = &app.prims
     app.ui.text    = &app.text
-    app.ui.rhi     = &app.rhi
     app.ui.metrics = app.theme.metrics
 
     app.os.on_live_resize      = app_on_os_live_resize

@@ -446,27 +446,27 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 			if fw.kit_row(kit, {id = "img_strip", width = fw.size_grow(), gap_lp = 16, cross_align = .Center, flags = {.Wrap_Children}}) {
 				if fw.kit_col(kit, {id = "img_grad_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, state.tex_gradient, {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 10, border_px = 1})
+					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_gradient), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 10, border_px = 1})
 					fw.kit_mono(kit, "Linear + Radius", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_pix_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, state.tex_pixel_art, {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 6, border_px = 1})
+					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_pixel_art), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 6, border_px = 1})
 					fw.kit_mono(kit, "Nearest 8x8", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_icons_col", gap_lp = 4, cross_align = .Center}) {
 					if fw.kit_row(kit, {id = "tinted_icons", gap_lp = 8, cross_align = .Center}) {
-						fw.kit_image(kit, state.tex_icon_gear, {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.lime_line})
-						fw.kit_image(kit, state.tex_icon_gear, {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.ok})
-						fw.kit_image(kit, state.tex_icon_gear, {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.over})
+						fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.lime_line})
+						fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.ok})
+						fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.over})
 					}
 					fw.kit_mono(kit, "Theme-Tinted Icons", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_nil_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.RHI_TEXTURE_NIL, {width = fw.size_lp(48), height = fw.size_lp(48), radii_lp = 6, border_px = 1})
+					fw.kit_image(kit, fw.rhi_image(&host.rhi, fw.RHI_TEXTURE_NIL), {width = fw.size_lp(48), height = fw.size_lp(48), radii_lp = 6, border_px = 1})
 					fw.kit_mono(kit, "Nil Sentinel", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_rtt_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, state.tex_rtt_scope, {
+					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_rtt_scope), {
 						width        = fw.size_lp(f32(RTT_SCOPE_W_PX)),
 						height       = fw.size_lp(f32(RTT_SCOPE_H_PX)),
 						radii_lp     = 8,
@@ -476,7 +476,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					fw.kit_mono(kit, "Offscreen RTT Scope (rhi_submit_to_texture)", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_kodak_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, state.tex_kodak_png, {
+					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_kodak_png), {
 						width     = fw.size_lp(180),
 						height    = fw.size_lp(120),
 						radii_lp  = 8,
@@ -485,7 +485,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					fw.kit_mono(kit, "kodim23.png (PNG RGB)", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_dice_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, state.tex_dice_qoi, {
+					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_dice_qoi), {
 						width     = fw.size_lp(160),
 						height    = fw.size_lp(120),
 						radii_lp  = 8,

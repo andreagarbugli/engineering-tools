@@ -47,6 +47,12 @@ Font_Id :: enum u8 {
 	Icons,
 }
 
+// Bytes [start, end) of the whole text.
+UI_Text_Line :: struct {
+	start: u32,
+	end:   u32,
+}
+
 Text_Font :: struct {
 	loaded:    bool,
 	stb:       stbtt.fontinfo,
@@ -126,9 +132,16 @@ Shaped_Run :: struct {
 	total_advance_fu: i32,
 }
 
+// Where glyph pixels go. Keeps Text_State free of RHI_State; both nil = nowhere (tests).
+Glyph_Atlas_IO :: struct {
+	user_data: rawptr,
+	reserve:   proc(user_data: rawptr, size_px: u16) -> (actual_px: u16), // Keeps the pixels there are
+	upload:    proc(user_data: rawptr, x_px, y_px, width_px, height_px: u16, pixels: [^]u8, row_pitch_bytes: u32),
+}
+
 Text_State :: struct {
 	allocator:         mem.Allocator,
-	rhi:               ^RHI_State,
+	atlas_io:          Glyph_Atlas_IO,
 	font_table_mem:    []byte,
 	font_table_arena:  mem.Arena,
 	font_table_alloc:  mem.Allocator,
@@ -148,14 +161,15 @@ Text_State :: struct {
 
 text_init :: proc(
 	state:        ^Text_State,
-	rhi:          ^RHI_State = nil,
+	atlas_io:     Glyph_Atlas_IO = {},
 	custom_blobs: [Font_Id][]byte = {},
 	allocator:    mem.Allocator = context.allocator,
 ) {
 	assert(state != nil)
+	assert((atlas_io.reserve == nil) == (atlas_io.upload == nil))
 	state^ = {}
 	state.allocator = allocator
-	state.rhi       = rhi
+	state.atlas_io  = atlas_io
 
 	state.font_table_mem = make([]byte, TEXT_FONT_TABLE_ARENA_BYTES, allocator)
 	mem.arena_init(&state.font_table_arena, state.font_table_mem)
@@ -204,7 +218,7 @@ text_shutdown :: proc(state: ^Text_State) {
 text_reset_glyph_atlas :: proc(state: ^Text_State) {
 	assert(state != nil)
 	size_px := max(state.atlas_packer.width_px, GLYPH_ATLAS_SIZE_START_PX)
-	if state.rhi != nil do size_px = rhi_glyph_atlas_reserve(state.rhi, size_px) // Also after a lost device
+	if state.atlas_io.reserve != nil do size_px = state.atlas_io.reserve(state.atlas_io.user_data, size_px) // Also after a lost device
 	state.atlas_packer = Atlas_Packer{ width_px = size_px, height_px = size_px }
 	mem.zero_slice(state.glyph_cache)
 	state.glyph_cache_count  = 0
@@ -216,7 +230,7 @@ text_reset_glyph_atlas :: proc(state: ^Text_State) {
 text_grow_glyph_atlas :: proc(state: ^Text_State) -> bool {
 	size_px := state.atlas_packer.width_px * 2
 	if size_px > GLYPH_ATLAS_SIZE_MAX_PX do return false
-	if state.rhi != nil && rhi_glyph_atlas_reserve(state.rhi, size_px) < size_px do return false
+	if state.atlas_io.reserve != nil && state.atlas_io.reserve(state.atlas_io.user_data, size_px) < size_px do return false
 
 	state.atlas_packer.width_px  = size_px
 	state.atlas_packer.height_px = size_px
@@ -546,9 +560,9 @@ glyph_cache_get_or_rasterize :: proc(
 					c.int(key.glyph_index),
 				)
 
-				if state.rhi != nil {
-					rhi_glyph_atlas_upload_rect(
-						state.rhi,
+				if state.atlas_io.upload != nil {
+					state.atlas_io.upload(
+						state.atlas_io.user_data,
 						atlas_x_px, atlas_y_px, upload_w_px, upload_h_px,
 						&state.glyph_scratch[0], u32(pitch),
 					)
