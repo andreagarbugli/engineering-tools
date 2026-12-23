@@ -1,37 +1,26 @@
 package font
 
-import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:testing"
-
-import kbts  "vendor:kb_text_shape"
-import stbtt "vendor:stb/truetype"
 import "../base"
 
 // =================================================================================================
-// Text: embedded IBM Plex fonts, shaping, glyph atlas
+// Text: fonts, shaping, glyph atlas
 // =================================================================================================
 
-// Any of them can be replaced in init().
-SANS_400_TTF :: #load("fonts/ibm-plex-sans-latin-400.ttf")
-SANS_500_TTF :: #load("fonts/ibm-plex-sans-latin-500.ttf")
-SANS_600_TTF :: #load("fonts/ibm-plex-sans-latin-600.ttf")
-MONO_400_TTF :: #load("fonts/ibm-plex-mono-latin-400.ttf")
-MONO_500_TTF :: #load("fonts/ibm-plex-mono-latin-500.ttf")
-MONO_600_TTF :: #load("fonts/ibm-plex-mono-latin-600.ttf")
-ICONS_TTF    :: #load("fonts/system-uicons.ttf")
+// Both are public domain (The Unlicense). An app can give its own in init().
+DEFAULT_TTF :: #load("fonts/APL386.ttf") // github.com/abrudz/APL386: monospace, one weight
+ICONS_TTF   :: #load("fonts/system-uicons.ttf")
 
-GLYPH_CACHE_CAPACITY     :: 8192       // Power of 2
-GLYPH_SCRATCH_MAX_PX     :: 256        // Largest glyph
-SHAPE_MEM_PER_FONT_BYTES :: 96 * 1024
-FONT_TABLE_ARENA_BYTES   :: 256 * 1024
-RUN_CACHE_CAPACITY       :: 2048       // Per bank, power of 2
-RUN_GLYPH_POOL_CAPACITY  :: 32768      // Per bank
-RUN_BYTES_MAX            :: 16384      // What is longer is not shaped
-SHAPE_CHUNK_BYTES        :: 128        // See shape_chunk
+GLYPH_CACHE_CAPACITY    :: 8192       // Power of 2
+GLYPH_SCRATCH_MAX_PX    :: 256        // Largest glyph
+RUN_CACHE_CAPACITY      :: 2048       // Per bank, power of 2
+RUN_GLYPH_POOL_CAPACITY :: 32768      // Per bank
+RUN_BYTES_MAX           :: 16384      // What is longer is not shaped
+SHAPE_CHUNK_BYTES       :: 128        // Longer text is shaped in pieces
 #assert((GLYPH_CACHE_CAPACITY & (GLYPH_CACHE_CAPACITY - 1)) == 0)
 #assert((RUN_CACHE_CAPACITY & (RUN_CACHE_CAPACITY - 1)) == 0)
 #assert(RUN_BYTES_MAX * 2 <= RUN_GLYPH_POOL_CAPACITY)
@@ -55,13 +44,13 @@ Line :: struct {
 }
 
 Font :: struct {
-	loaded:    bool,
-	stb:       stbtt.fontinfo,
-	kb:        kbts.font,
-	shape_ctx: ^kbts.shape_context,
-	ascent:    f32,
-	descent:   f32,
-	line_gap:  f32,
+	loaded:       bool,
+	id:           Id,
+	ascent:       f32, // In font units, as descent and line_gap
+	descent:      f32,
+	line_gap:     f32,
+	units_per_em: f32,
+	using impl:   _Font,
 }
 
 Glyph_Key :: struct {
@@ -143,12 +132,9 @@ Glyph_Atlas_IO :: struct {
 State :: struct {
 	allocator:         mem.Allocator,
 	atlas_io:          Glyph_Atlas_IO,
-	font_table_mem:    []byte,
-	font_table_arena:  mem.Arena,
-	font_table_alloc:  mem.Allocator,
-	shape_memory:      []byte,
 	fonts:             [Id]Font,
 	font_blobs:        [Id][]byte,
+	font_slots:        [Id]Id, // Ids with the same file share one
 
 	atlas_packer:      base.Atlas_Packer,
 	atlas_generation:  u32, // Changed: UVs emitted before are stale
@@ -163,7 +149,7 @@ State :: struct {
 init :: proc(
 	state:        ^State,
 	atlas_io:     Glyph_Atlas_IO = {},
-	custom_blobs: [Id][]byte = {},
+	blobs:        [Id][]byte = {}, // TTF or OTF files, which must outlive the state
 	allocator:    mem.Allocator = context.allocator,
 ) {
 	assert(state != nil)
@@ -172,30 +158,33 @@ init :: proc(
 	state.allocator = allocator
 	state.atlas_io  = atlas_io
 
-	state.font_table_mem = make([]byte, FONT_TABLE_ARENA_BYTES, allocator)
-	mem.arena_init(&state.font_table_arena, state.font_table_mem)
-	state.font_table_alloc = mem.arena_allocator(&state.font_table_arena)
-
-	state.shape_memory    = make([]byte, len(Id) * SHAPE_MEM_PER_FONT_BYTES, allocator)
-	state.glyph_cache     = make([]Glyph_Entry, GLYPH_CACHE_CAPACITY, allocator)
-	state.glyph_scratch   = make([]u8, GLYPH_SCRATCH_MAX_PX * GLYPH_SCRATCH_MAX_PX, allocator)
+	state.glyph_cache   = make([]Glyph_Entry, GLYPH_CACHE_CAPACITY, allocator)
+	state.glyph_scratch = make([]u8, GLYPH_SCRATCH_MAX_PX * GLYPH_SCRATCH_MAX_PX, allocator)
 	for &bank in state.run_banks {
 		bank.entries     = make([]Shaped_Run_Entry, RUN_CACHE_CAPACITY, allocator)
 		bank.glyphs      = make([]Shaped_Glyph, RUN_GLYPH_POOL_CAPACITY, allocator)
 		bank.glyph_bytes = make([]u32, RUN_GLYPH_POOL_CAPACITY, allocator)
 	}
 
-	defaults := [Id][]byte{
-		.Sans_400 = SANS_400_TTF,
-		.Sans_500 = SANS_500_TTF,
-		.Sans_600 = SANS_600_TTF,
-		.Mono_400 = MONO_400_TTF,
-		.Mono_500 = MONO_500_TTF,
-		.Mono_600 = MONO_600_TTF,
-		.Icons    = ICONS_TTF,
-	}
+	// A missing weight uses the regular one, a missing regular the built-in font.
 	for id in Id {
-		state.font_blobs[id] = custom_blobs[id] if len(custom_blobs[id]) > 0 else defaults[id]
+		blob := blobs[id]
+		if len(blob) == 0 {
+			switch id {
+			case .Sans_400, .Sans_500, .Sans_600: blob = blobs[.Sans_400]
+			case .Mono_400, .Mono_500, .Mono_600: blob = blobs[.Mono_400]
+			case .Icons:                          blob = ICONS_TTF
+			}
+		}
+		if len(blob) == 0 do blob = DEFAULT_TTF
+		state.font_blobs[id] = blob
+
+		// The same file is loaded, shaped and rasterized once. Finds at least itself.
+		for other in Id {
+			if raw_data(state.font_blobs[other]) != raw_data(blob) do continue
+			state.font_slots[id] = other
+			break
+		}
 	}
 
 	reset_glyph_atlas(state)
@@ -210,8 +199,7 @@ shutdown :: proc(state: ^State) {
 	}
 	delete(state.glyph_scratch, state.allocator)
 	delete(state.glyph_cache, state.allocator)
-	delete(state.shape_memory, state.allocator)
-	delete(state.font_table_mem, state.allocator)
+	for &font in state.fonts do if font.loaded do font_unload(&font)
 	state^ = {}
 }
 
@@ -255,41 +243,16 @@ begin_frame :: proc(state: ^State) {
 }
 
 // On first use, from memory reserved at startup.
-@(private = "file")
+@(private)
 ensure_font :: proc(state: ^State, font_id: Id) -> ^Font {
-	font := &state.fonts[font_id]
+	slot := state.font_slots[font_id]
+	font := &state.fonts[slot]
 	if font.loaded do return font
 
-	blob := state.font_blobs[font_id]
-
-	stb_ok := stbtt.InitFont(&font.stb, raw_data(blob), 0)
-	assert(stb_ok != false)
-
-	ascent, descent, line_gap: c.int
-	stbtt.GetFontVMetrics(&font.stb, &ascent, &descent, &line_gap)
-	font.ascent   = f32(ascent)
-	font.descent  = f32(descent)
-	font.line_gap = f32(line_gap)
-
-	font.kb = kbts.FontFromMemory(
-		blob, 0,
-		kbts.AllocatorFromOdinAllocator(&state.font_table_alloc),
-	)
-	assert(kbts.FontIsValid(&font.kb) != false)
-
-	place_shape_context(state, font, font_id)
-
+	font.id = slot
+	font_load(font, state.font_blobs[slot])
 	font.loaded = true
 	return font
-}
-
-@(private = "file")
-place_shape_context :: proc(state: ^State, font: ^Font, font_id: Id) {
-	offset    := int(font_id) * SHAPE_MEM_PER_FONT_BYTES
-	mem_slice := state.shape_memory[offset : offset + SHAPE_MEM_PER_FONT_BYTES]
-	font.shape_ctx = kbts.PlaceShapeContextFixedMemory(mem_slice)
-	assert(font.shape_ctx != nil)
-	_ = kbts.ShapePushFont(font.shape_ctx, &font.kb)
 }
 
 @(private = "file")
@@ -362,14 +325,6 @@ run_view :: proc(bank: ^Shaped_Run_Bank, glyph_start, glyph_count: int, total_ad
 	}
 }
 
-@(private = "file")
-run_push_glyph :: proc(bank: ^Shaped_Run_Bank, glyph: Shaped_Glyph, source_byte: int) {
-	if bank.glyph_used >= len(bank.glyphs) do return
-	bank.glyphs[bank.glyph_used]      = glyph
-	bank.glyph_bytes[bank.glyph_used] = u32(source_byte)
-	bank.glyph_used += 1
-}
-
 // After the last space that fits, else at a rune boundary. Kerning is only lost at the cut.
 @(private, require_results)
 chunk_end :: proc(text: string, start: int) -> int {
@@ -385,64 +340,40 @@ chunk_end :: proc(text: string, start: int) -> int {
 }
 
 // Returns the advance in font units.
-// NOTE(garbu): the shaper has fixed memory, too little for a long line, and an error sticks to its context.
-// So on failure the context is rebuilt and this chunk gets one glyph per rune: no kerning, but text.
 @(private = "file")
 shape_chunk :: proc(
-	state:      ^State,
 	bank:       ^Shaped_Run_Bank,
 	font:       ^Font,
-	font_id:    Id,
 	text:       string,
 	start, end: int,
 ) -> (advance_fu: i32) {
-	glyph_start := bank.glyph_used
-
-	kbts.ShapeBegin(font.shape_ctx, .KBTS_DIRECTION_LTR, .DONT_KNOW)
-	kbts.ShapeUtf8(font.shape_ctx, text[start:end], .SOURCE_INDEX)
-	kbts.ShapeEnd(font.shape_ctx)
-	if kbts.ShapeError(font.shape_ctx) == .NONE {
-		for run in kbts.ShapeRun(font.shape_ctx) {
-			run := run
-			for shaped in kbts.GlyphIteratorNext(&run.Glyphs) {
-				source_byte := start
-				cp: kbts.shape_codepoint
-				if kbts.ShapeGetShapeCodepoint(font.shape_ctx, shaped.UserIdOrCodepointIndex, &cp) {
-					source_byte = clamp(start + int(cp.UserId), start, end)
-				}
-				run_push_glyph(bank, Shaped_Glyph{
-					id        = shaped.Id,
-					advance_x = i16(shaped.AdvanceX),
-					offset_x  = i16(shaped.OffsetX),
-					offset_y  = i16(shaped.OffsetY),
-				}, source_byte)
-				advance_fu += i32(shaped.AdvanceX)
-			}
+	glyphs      := bank.glyphs[bank.glyph_used:]
+	glyph_bytes := bank.glyph_bytes[bank.glyph_used:]
+	count, shaped_fu, ok := font_shape(font, text[start:end], glyphs, glyph_bytes)
+	advance_fu = shaped_fu
+	if !ok {
+		// One glyph per rune: no kerning, but text.
+		for ch, rune_offset in text[start:end] {
+			glyph := font_glyph(font, ch)
+			advance_fu += i32(glyph.advance_x)
+			if count == len(glyphs) do continue
+			glyphs[count]      = glyph
+			glyph_bytes[count] = u32(rune_offset)
+			count += 1
 		}
 	}
-	if kbts.ShapeError(font.shape_ctx) == .NONE do return advance_fu
-
-	place_shape_context(state, font, font_id)
-	bank.glyph_used = glyph_start
-	advance_fu      = 0
-	for ch, rune_offset in text[start:end] {
-		glyph_id := stbtt.FindGlyphIndex(&font.stb, ch)
-		advance, left_bearing: c.int
-		stbtt.GetGlyphHMetrics(&font.stb, glyph_id, &advance, &left_bearing)
-		run_push_glyph(bank, Shaped_Glyph{ id = u16(glyph_id), advance_x = i16(advance) }, start + rune_offset)
-		advance_fu += i32(advance)
-	}
+	for &source_byte in glyph_bytes[:count] do source_byte += u32(start)
+	bank.glyph_used += count
 	return advance_fu
 }
 
 @(private = "file")
 shape_cached :: proc(
-	state:   ^State,
-	font:    ^Font,
-	font_id: Id,
-	text:    string,
+	state: ^State,
+	font:  ^Font,
+	text:  string,
 ) -> Shaped_Run {
-	key  := run_key(font_id, text)
+	key  := run_key(font.id, text)
 	live := &state.run_banks[state.run_bank_live]
 	if hit := run_bank_find(live, key); hit != nil {
 		return run_view(live, int(hit.glyph_offset), int(hit.glyph_count), hit.total_advance_fu)
@@ -478,7 +409,7 @@ shape_cached :: proc(
 	} else {
 		for start := 0; start < shape_len; {
 			end := chunk_end(text[:shape_len], start)
-			total_advance_fu += shape_chunk(state, live, font, font_id, text, start, end)
+			total_advance_fu += shape_chunk(live, font, text, start, end)
 			start = end
 		}
 	}
@@ -499,7 +430,7 @@ glyph_key_hash :: proc(key: Glyph_Key) -> u64 {
 @(private = "file")
 glyph_cache_get_or_rasterize :: proc(
 	state: ^State,
-	font:  ^stbtt.fontinfo,
+	font:  ^Font,
 	key:   Glyph_Key,
 	scale: f32,
 ) -> ^Glyph_Entry {
@@ -518,13 +449,7 @@ glyph_cache_get_or_rasterize :: proc(
 			}
 
 			shift_x_px := f32(key.subpixel_x) * 0.25
-			box_x0, box_y0, box_x1, box_y1: c.int
-			stbtt.GetGlyphBitmapBoxSubpixel(
-				font, c.int(key.glyph_index),
-				scale, scale, shift_x_px, 0,
-				&box_x0, &box_y0, &box_x1, &box_y1,
-			)
-
+			box_x0, box_y0, box_x1, box_y1 := glyph_box(font, key.glyph_index, scale, shift_x_px)
 			glyph_width_px  := box_x1 - box_x0
 			glyph_height_px := box_y1 - box_y0
 
@@ -554,12 +479,7 @@ glyph_cache_get_or_rasterize :: proc(
 
 				pitch := int(upload_w_px)
 				mem.zero(&state.glyph_scratch[0], pitch * int(upload_h_px))
-				stbtt.MakeGlyphBitmapSubpixel(
-					font, &state.glyph_scratch[0],
-					glyph_width_px, glyph_height_px, c.int(pitch),
-					scale, scale, shift_x_px, 0,
-					c.int(key.glyph_index),
-				)
+				glyph_rasterize(font, key.glyph_index, scale, shift_x_px, state.glyph_scratch, glyph_width_px, glyph_height_px, i32(pitch))
 
 				if state.atlas_io.upload != nil {
 					state.atlas_io.upload(
@@ -611,14 +531,14 @@ measure :: proc(
 	if state == nil do return { 0, font_size_px }
 
 	font           := ensure_font(state, font_id)
-	scale          := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px)
+	scale          := font_size_px / font.units_per_em
 	line_height_px := (font.ascent - font.descent) * scale
 
 	if len(text) == 0 {
 		return { 0, line_height_px }
 	}
 
-	run := shape_cached(state, font, font_id, text)
+	run := shape_cached(state, font, text)
 	return { f32(run.total_advance_fu) * scale, line_height_px }
 }
 
@@ -634,8 +554,8 @@ byte_for_x :: proc(
 	if state == nil || len(text) == 0 || target_x_px <= 0 do return 0
 
 	font        := ensure_font(state, font_id)
-	scale       := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px)
-	run         := shape_cached(state, font, font_id, text)
+	scale       := font_size_px / font.units_per_em
+	run         := shape_cached(state, font, text)
 
 	pen_x_px := f32(0)
 	for glyph, glyph_idx in run.glyphs {
@@ -661,8 +581,8 @@ x_for_byte :: proc(
 	if state == nil || len(text) == 0 || byte_pos <= 0 do return 0
 
 	font       := ensure_font(state, font_id)
-	scale      := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px)
-	run        := shape_cached(state, font, font_id, text)
+	scale      := font_size_px / font.units_per_em
+	run        := shape_cached(state, font, text)
 	advance_fu := i32(0)
 	for glyph, glyph_idx in run.glyphs {
 		if int(run.glyph_bytes[glyph_idx]) >= byte_pos do break
@@ -687,7 +607,7 @@ wrap_hard_line :: proc(
 	if state == nil || len(out_spans) == 0 do return 0, font_size_px
 
 	font           := ensure_font(state, font_id)
-	scale          := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px)
+	scale          := font_size_px / font.units_per_em
 	line_height_px  = (font.ascent - font.descent) * scale
 
 	if len(hard_line) == 0 {
@@ -695,7 +615,7 @@ wrap_hard_line :: proc(
 		return 1, line_height_px
 	}
 
-	run         := shape_cached(state, font, font_id, hard_line)
+	run         := shape_cached(state, font, hard_line)
 	glyphs      := run.glyphs
 	glyph_bytes := run.glyph_bytes
 
@@ -794,7 +714,6 @@ emit_glyphs :: proc(
 	state:           ^State,
 	prims:           ^base.Prim_Buffer,
 	font:            ^Font,
-	font_id:         Id,
 	glyphs:          []Shaped_Glyph,
 	start_x_px:      f32,
 	baseline_y_px:   f32,
@@ -823,12 +742,12 @@ emit_glyphs :: proc(
 		base_x_px  := math.floor(glyph_x_q4 / 4.0)
 
 		key := Glyph_Key{
-			font_id         = font_id,
+			font_id         = font.id,
 			subpixel_x      = subpixel_x,
 			font_size_q4_px = font_size_q4_px,
 			glyph_index     = shaped.id,
 		}
-		entry := glyph_cache_get_or_rasterize(state, &font.stb, key, scale)
+		entry := glyph_cache_get_or_rasterize(state, font, key, scale)
 		if entry.width_px > 0 && entry.height_px > 0 {
 			base.prim_push(prims, base.Primitive_Instance{
 				pos_px     = { base_x_px + f32(entry.offset_x_px), math.round(glyph_y_px) + f32(entry.offset_y_px) },
@@ -859,12 +778,12 @@ draw :: proc(
 	if state == nil || prims == nil || len(text) == 0 do return 0
 
 	font            := ensure_font(state, font_id)
-	scale           := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px) // As CSS font-size
+	scale           := font_size_px / font.units_per_em // As CSS font-size
 	baseline_y_px   := math.round(pos_px.y + font.ascent * scale)
-	run             := shape_cached(state, font, font_id, text)
+	run             := shape_cached(state, font, text)
 	font_size_q4_px := u16(math.round(font_size_px * 4.0))
 
-	end_x_px := emit_glyphs(state, prims, font, font_id, run.glyphs, pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+	end_x_px := emit_glyphs(state, prims, font, run.glyphs, pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
 	return end_x_px - pos_px.x
 }
 
@@ -884,19 +803,19 @@ draw_ellipsis :: proc(
 
 	ELLIPSIS_STR :: "..."
 	font            := ensure_font(state, font_id)
-	scale           := stbtt.ScaleForMappingEmToPixels(&font.stb, font_size_px)
+	scale           := font_size_px / font.units_per_em
 	baseline_y_px   := math.round(pos_px.y + font.ascent * scale)
 	font_size_q4_px := u16(math.round(font_size_px * 4.0))
 
 	// Both stay valid if the second lookup swaps banks.
-	run          := shape_cached(state, font, font_id, text)
-	ell_run      := shape_cached(state, font, font_id, ELLIPSIS_STR)
+	run          := shape_cached(state, font, text)
+	ell_run      := shape_cached(state, font, ELLIPSIS_STR)
 	glyphs       := run.glyphs
 	ell_glyphs   := ell_run.glyphs
 	ell_width_px := f32(ell_run.total_advance_fu) * scale
 
 	if avail_width_px <= ell_width_px {
-		_ = emit_glyphs(state, prims, font, font_id, ell_glyphs, pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+		_ = emit_glyphs(state, prims, font, ell_glyphs, pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
 		return
 	}
 
@@ -910,8 +829,8 @@ draw_ellipsis :: proc(
 			used_px   += next_adv_px
 			fit_count += 1
 		}
-		pen_x_px := emit_glyphs(state, prims, font, font_id, glyphs[:fit_count], pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
-		_ = emit_glyphs(state, prims, font, font_id, ell_glyphs, pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+		pen_x_px := emit_glyphs(state, prims, font, glyphs[:fit_count], pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+		_ = emit_glyphs(state, prims, font, ell_glyphs, pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
 	} else {
 		half_budget_px := budget_px * 0.5
 		head_count := 0
@@ -930,9 +849,9 @@ draw_ellipsis :: proc(
 			tail_px    += prev_adv_px
 			tail_start -= 1
 		}
-		pen_x_px := emit_glyphs(state, prims, font, font_id, glyphs[:head_count], pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
-		pen_x_px  = emit_glyphs(state, prims, font, font_id, ell_glyphs, pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
-		_ = emit_glyphs(state, prims, font, font_id, glyphs[tail_start:], pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+		pen_x_px := emit_glyphs(state, prims, font, glyphs[:head_count], pos_px.x, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+		pen_x_px  = emit_glyphs(state, prims, font, ell_glyphs, pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
+		_ = emit_glyphs(state, prims, font, glyphs[tail_start:], pen_x_px, baseline_y_px, scale, font_size_q4_px, color, clip_px)
 	}
 }
 
@@ -1063,4 +982,29 @@ test_glyph_atlas_grows_and_keeps_its_glyphs :: proc(t: ^testing.T) {
 	_ = draw(&text_state, &prims, { 0, 10 }, 40, 0, "A", {}, .Sans_600)
 	testing.expect_value(t, text_state.glyph_cache_count, glyph_count)
 	testing.expect_value(t, prims.items[0].uv_rect.xy * f32(atlas.width_px), first_px)
+}
+
+@(test)
+test_fonts_an_app_leaves_out_share_one_that_it_gives :: proc(t: ^testing.T) {
+	sans_400, mono_600: [4]byte // Only compared, never loaded
+	state: State
+	init(&state, blobs = #partial [Id][]byte{ .Sans_400 = sans_400[:], .Mono_600 = mono_600[:] })
+	defer shutdown(&state)
+	testing.expect_value(t, state.font_slots, [Id]Id{
+		.Sans_400 = .Sans_400, .Sans_500 = .Sans_400, .Sans_600 = .Sans_400,
+		.Mono_400 = .Mono_400, .Mono_500 = .Mono_400, .Mono_600 = .Mono_600,
+		.Icons    = .Icons,
+	})
+	testing.expect_value(t, len(state.font_blobs[.Mono_400]), len(DEFAULT_TTF))
+}
+
+// This once crashed: every change of alphabet takes more of the shaper's memory.
+@(test)
+test_text_that_changes_alphabet_all_the_time :: proc(t: ^testing.T) {
+	state: State
+	init(&state)
+	defer shutdown(&state)
+	text := strings.repeat("aП", SHAPE_CHUNK_BYTES, context.temp_allocator)
+	width_px := measure(&state, 13, text).x
+	testing.expect(t, width_px > measure(&state, 13, "aП").x * (SHAPE_CHUNK_BYTES - 1))
 }

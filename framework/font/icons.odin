@@ -2,7 +2,6 @@ package font
 
 import "core:testing"
 import "core:unicode/utf8"
-import stbtt "vendor:stb/truetype"
 
 // =================================================================================================
 // Icons: System UIcons (The Unlicense), drawn from the glyph atlas
@@ -115,11 +114,12 @@ icon_rune_str :: proc(codepoint: rune) -> string {
 
 @(test)
 test_embedded_system_uicons_all_glyphs_present :: proc(testing_ctx: ^testing.T) {
-	info: stbtt.fontinfo
-	testing.expect(testing_ctx, stbtt.InitFont(&info, raw_data(ICONS_TTF), 0) != false)
+	state: State
+	init(&state)
+	defer shutdown(&state)
+	icon_font := ensure_font(&state, .Icons)
 
 	for icon in Icon {
-		glyph_idx := stbtt.FindGlyphIndex(&info, rune(icon))
-		testing.expectf(testing_ctx, glyph_idx != 0, "Icon.%v (0x%04X) missing from system-uicons.ttf", icon, u32(icon))
+		testing.expectf(testing_ctx, font_glyph(icon_font, rune(icon)).id != 0, "Icon.%v (0x%04X) missing from system-uicons.ttf", icon, u32(icon))
 	}
 }

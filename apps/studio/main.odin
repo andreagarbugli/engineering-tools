@@ -30,10 +30,11 @@
         image.odin               PNG and QOI files to textures.
         prim.hlsl                Offline-compiled (fxc.exe in build.bat) uber-primitive SDF shader.
       font/                      Package `font`: shapes, measures and draws text. Uses only `base`.
-        text.odin                Lazy built-in IBM Plex TTFs (overridable), font-unit kb_text_shape
-                                 run cache, stb_truetype 1/4-px subpixel raster, auto atlas reset.
+        text.odin                Fonts of the app or the built-in one, font-unit run cache,
+                                 1/4-px subpixel glyph cache, auto atlas reset.
+        text_kb_stb.odin         The only file that calls kb_text_shape and stb_truetype.
         icons.odin               Names for the glyphs of the icon font.
-        fonts/                   Built-in default IBM Plex Sans & Mono TTFs, System UIcons.
+        fonts/                   Built in, both public domain: APL386 (text), System UIcons.
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
       ui.odin                    Theme-agnostic immediate-mode core: flat box tree, RAD flags,
                                  2-pass non-recursive Flexbox, scroll/rect caches, anims, text edit.
@@ -96,7 +97,7 @@
   [DONE]
   - [x] M0: Win32 multi-window OS layer, DPI v2, wait-idle loop, live resize, cursors, clipboard, F11.
   - [x] M1: D3D11 gamma-space pipeline, offline fxc shaders, 128 B uber-primitive + [branch] hints.
-  - [x] M2: Lazy built-in IBM Plex TTFs, font-unit kb_text_shape cache, stb_truetype 1/4-px subpixel
+  - [x] M2: Lazy built-in TTFs, font-unit kb_text_shape cache, stb_truetype 1/4-px subpixel
             rasterization, shelf packer, direct per-glyph GPU upload, auto atlas reset.
   - [x] UI Core: Flat box tree, POD UI_Box_Desc (`if ui_row(ui, {...})`), RAD UI_Box_Flags,
                  non-recursive 2-pass Flexbox, scrollable containers + draggable scrollbar thumb,

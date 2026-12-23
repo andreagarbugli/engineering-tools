@@ -54,7 +54,7 @@ compute_summary :: proc(loads: []f32) -> Worker_Stats {
 DEMO_SAMPLE_PLAIN_TEXT :: `Plain Multi-Line Text Area Mode (tokenize_line = nil)
 
 This uses the exact same fw.kit_code_editor widget with:
-- Sans-serif proportional font (.Sans_400)
+- Normal text font (.Sans_400), proportional if the app gives one
 - No line-number gutter
 - No syntax highlighter callback
 

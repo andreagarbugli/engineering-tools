@@ -34,15 +34,16 @@ App_Options :: bit_set[App_Option; u8]
 
 App_Desc :: struct {
     title:         string,
-    width:         UI_Size,       // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
+    width:         UI_Size,         // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
     height:        UI_Size,
     options:       App_Options,
-    prim_capacity: u32,           // 0 -> base.PRIM_COUNT_INTERACTIVE_MAX
-    ui:            UI_Desc,       // 0 -> default
-    theme_kind:    Theme_Kind,    // Ignored if `theme` is set
+    prim_capacity: u32,             // 0 -> base.PRIM_COUNT_INTERACTIVE_MAX
+    ui:            UI_Desc,         // 0 -> default
+    theme_kind:    Theme_Kind,      // Ignored if `theme` is set
     theme:         UI_Theme,
+    fonts:         [font.Id][]byte, // Empty -> the built-in font
     devtools:      Devtools_Access,
-    debug_hud_key: base.Key_Code, // .None -> .F11
+    debug_hud_key: base.Key_Code,   // .None -> .F11
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -209,7 +210,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
 
     platform.window_get(&app.os, app.window).needs_resize = false
 
-    font.init(&app.text, { user_data = &app.rhi, reserve = app_atlas_reserve, upload = app_atlas_upload }, {}, allocator)
+    font.init(&app.text, { user_data = &app.rhi, reserve = app_atlas_reserve, upload = app_atlas_upload }, desc.fonts, allocator)
     app.ui.prims   = &app.prims
     app.ui.text    = &app.text
     app.ui.metrics = app.theme.metrics
