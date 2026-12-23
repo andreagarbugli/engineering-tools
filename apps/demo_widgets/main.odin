@@ -5,6 +5,7 @@ import "core:math"
 import "core:slice"
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/gfx"
 
 // =================================================================================================
 // Demo: every widget
@@ -61,12 +62,12 @@ Widgets_Demo_State :: struct {
 	device:           Sample_Device_Config,
 
 	// Images, Icons & Render-to-Texture
-	tex_gradient:     fw.RHI_Texture_Handle,
-	tex_pixel_art:    fw.RHI_Texture_Handle,
-	tex_icon_gear:    fw.RHI_Texture_Handle,
-	tex_rtt_scope:    fw.RHI_Texture_Handle,
-	tex_kodak_png:    fw.RHI_Texture_Handle,
-	tex_dice_qoi:     fw.RHI_Texture_Handle,
+	tex_gradient:     gfx.Texture_Handle,
+	tex_pixel_art:    gfx.Texture_Handle,
+	tex_icon_gear:    gfx.Texture_Handle,
+	tex_rtt_scope:    gfx.Texture_Handle,
+	tex_kodak_png:    gfx.Texture_Handle,
+	tex_dice_qoi:     gfx.Texture_Handle,
 	device_generation: u32,
 	animate_rtt:      bool,
 	rtt_phase_rad:    f32,
@@ -75,7 +76,7 @@ Widgets_Demo_State :: struct {
 RTT_SCOPE_W_PX :: u32(256)
 RTT_SCOPE_H_PX :: u32(96)
 
-demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
+demo_create_textures :: proc(rhi: ^gfx.State, state: ^Widgets_Demo_State) {
 	// 1. Gradient, bilinear
 	GRAD_SIZE :: 64
 	grad_pixels: [GRAD_SIZE * GRAD_SIZE * 4]u8
@@ -90,7 +91,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 			grad_pixels[off + 3] = 255
 		}
 	}
-	state.tex_gradient, _ = fw.rhi_texture_create(rhi, {
+	state.tex_gradient, _ = gfx.texture_create(rhi, {
 		width_px      = GRAD_SIZE,
 		height_px     = GRAD_SIZE,
 		filter        = .Linear,
@@ -110,7 +111,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 			pix_pixels[off + 3] = 255
 		}
 	}
-	state.tex_pixel_art, _ = fw.rhi_texture_create(rhi, {
+	state.tex_pixel_art, _ = gfx.texture_create(rhi, {
 		width_px      = PIX_SIZE,
 		height_px     = PIX_SIZE,
 		filter        = .Nearest,
@@ -135,7 +136,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 			icon_pixels[off + 3] = alpha
 		}
 	}
-	state.tex_icon_gear, _ = fw.rhi_texture_create(rhi, {
+	state.tex_icon_gear, _ = gfx.texture_create(rhi, {
 		width_px      = ICON_SIZE,
 		height_px     = ICON_SIZE,
 		filter        = .Linear,
@@ -143,7 +144,7 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 	})
 
 	// 4. Render target
-	state.tex_rtt_scope, _ = fw.rhi_texture_create(rhi, {
+	state.tex_rtt_scope, _ = gfx.texture_create(rhi, {
 		width_px      = RTT_SCOPE_W_PX,
 		height_px     = RTT_SCOPE_H_PX,
 		filter        = .Linear,
@@ -151,12 +152,12 @@ demo_create_textures :: proc(rhi: ^fw.RHI_State, state: ^Widgets_Demo_State) {
 	})
 
 	// 5. PNG and QOI, in the exe, so it starts from any folder
-	state.tex_kodak_png, _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/kodim23.png"))
-	state.tex_dice_qoi, _  = fw.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
+	state.tex_kodak_png, _ = gfx.image_load_from_bytes(rhi, #load("../../assets/test/kodim23.png"))
+	state.tex_dice_qoi, _  = gfx.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
 }
 
 demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
-	if state.tex_rtt_scope == fw.RHI_TEXTURE_NIL do return
+	if state.tex_rtt_scope == gfx.TEXTURE_NIL do return
 	if state.animate_rtt {
 		state.rtt_phase_rad += host.ui.dt_s * 3.0
 		fw.ui_request_redraw(&host.ui)
@@ -202,7 +203,7 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	}
 
 	clear_rgba := base.color_to_f32(host.theme.ground)
-	fw.rhi_submit_to_texture(&host.rhi, state.tex_rtt_scope, scope_prims[:count], clear_rgba)
+	gfx.submit_to_texture(&host.rhi, state.tex_rtt_scope, scope_prims[:count], clear_rgba)
 }
 
 // Menus, icon buttons and keys all end here, so they cannot do different things.
@@ -447,37 +448,37 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 			if fw.kit_row(kit, {id = "img_strip", width = fw.size_grow(), gap_lp = 16, cross_align = .Center, flags = {.Wrap_Children}}) {
 				if fw.kit_col(kit, {id = "img_grad_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_gradient), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 10, border_px = 1})
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_gradient), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 10, border_px = 1})
 					fw.kit_mono(kit, "Linear + Radius", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_pix_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_pixel_art), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 6, border_px = 1})
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_pixel_art), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 6, border_px = 1})
 					fw.kit_mono(kit, "Nearest 8x8", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_icons_col", gap_lp = 4, cross_align = .Center}) {
 					if fw.kit_row(kit, {id = "tinted_icons", gap_lp = 8, cross_align = .Center}) {
-						fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.lime_line})
-						fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.ok})
-						fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.over})
+						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.lime_line})
+						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.ok})
+						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.over})
 					}
 					fw.kit_mono(kit, "Theme-Tinted Icons", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_nil_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.rhi_image(&host.rhi, fw.RHI_TEXTURE_NIL), {width = fw.size_lp(48), height = fw.size_lp(48), radii_lp = 6, border_px = 1})
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, gfx.TEXTURE_NIL), {width = fw.size_lp(48), height = fw.size_lp(48), radii_lp = 6, border_px = 1})
 					fw.kit_mono(kit, "Nil Sentinel", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_rtt_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_rtt_scope), {
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_rtt_scope), {
 						width        = fw.size_lp(f32(RTT_SCOPE_W_PX)),
 						height       = fw.size_lp(f32(RTT_SCOPE_H_PX)),
 						radii_lp     = 8,
 						border_px    = 1,
 						border_color = kit.theme.lit,
 					})
-					fw.kit_mono(kit, "Offscreen RTT Scope (rhi_submit_to_texture)", .Dim, 10.5)
+					fw.kit_mono(kit, "Offscreen RTT Scope (gfx.submit_to_texture)", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_kodak_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_kodak_png), {
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_kodak_png), {
 						width     = fw.size_lp(180),
 						height    = fw.size_lp(120),
 						radii_lp  = 8,
@@ -486,7 +487,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 					fw.kit_mono(kit, "kodim23.png (PNG RGB)", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_dice_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, fw.rhi_image(&host.rhi, state.tex_dice_qoi), {
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_dice_qoi), {
 						width     = fw.size_lp(160),
 						height    = fw.size_lp(120),
 						radii_lp  = 8,

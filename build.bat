@@ -43,7 +43,7 @@ if not "%need_shaders%"=="1" (
     if /i not "!last_shader_mode!"=="%mode%" set "need_shaders=1"
 )
 if not "%need_shaders%"=="1" (
-    powershell -NoProfile -Command "if ((Get-Item 'framework\prim.hlsl').LastWriteTimeUtc -gt (Get-Item 'build\prim_vs.cso').LastWriteTimeUtc -or (Get-Item 'framework\prim.hlsl').LastWriteTimeUtc -gt (Get-Item 'build\prim_ps.cso').LastWriteTimeUtc) { exit 1 } else { exit 0 }"
+    powershell -NoProfile -Command "if ((Get-Item 'framework\gfx\prim.hlsl').LastWriteTimeUtc -gt (Get-Item 'build\prim_vs.cso').LastWriteTimeUtc -or (Get-Item 'framework\gfx\prim.hlsl').LastWriteTimeUtc -gt (Get-Item 'build\prim_ps.cso').LastWriteTimeUtc) { exit 1 } else { exit 0 }"
     if errorlevel 1 set "need_shaders=1"
 )
 if "%need_shaders%"=="1" (
@@ -60,8 +60,8 @@ if "%need_shaders%"=="1" (
         echo ERROR: fxc.exe not found in PATH or Windows 10 SDK.
         exit /b 1
     )
-    "!fxc!" %fxc_flags% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso framework\prim.hlsl || exit /b 1
-    "!fxc!" %fxc_flags% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso framework\prim.hlsl || exit /b 1
+    "!fxc!" %fxc_flags% /T vs_5_0 /E vs_main /Fo build\prim_vs.cso framework\gfx\prim.hlsl || exit /b 1
+    "!fxc!" %fxc_flags% /T ps_5_0 /E ps_main /Fo build\prim_ps.cso framework\gfx\prim.hlsl || exit /b 1
     > build\.shader_mode echo %mode%
 )
 
@@ -72,6 +72,8 @@ rem --- 3. Unit tests ---
 if "%test%"=="1" (
     echo [test] framework\base
     odin test framework\base -out:build\test_base.exe -vet || exit /b 1
+    echo [test] framework\gfx
+    odin test framework\gfx -out:build\test_gfx.exe -vet || exit /b 1
     echo [test] framework
     odin test framework -out:build\test_framework.exe -vet || exit /b 1
     echo [test] apps\studio

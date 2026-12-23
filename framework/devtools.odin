@@ -6,6 +6,7 @@ import "core:reflect"
 import "core:strings"
 import "base"
 import "platform"
+import "gfx"
 
 // =================================================================================================
 // DevTools: docked to the right edge, with the box tree and the selected box or system facts.
@@ -243,7 +244,7 @@ devtools_fact :: proc(kit: UI_Kit, label, value: string) {
 @(private = "file")
 devtools_system :: proc(kit: UI_Kit, app: ^App) {
     MB :: 1.0 / f64(1024 * 1024)
-    gpu     := rhi_info(&app.rhi)
+    gpu     := gfx.info(&app.rhi)
     process := platform.process_info()
 
     devtools_fact(kit, "Graphics", gpu.backend)

@@ -6,6 +6,7 @@ import "core:mem"
 import "core:time"
 import "base"
 import "platform"
+import "gfx"
 
 APP_OCCLUDED_WAIT_MS        :: 100
 APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
@@ -59,7 +60,7 @@ DEBUG_HUD_KEY_DEFAULT :: base.Key_Code.F11
 
 App :: struct {
     os:                platform.State,
-    rhi:               RHI_State,
+    rhi:               gfx.State,
     prims:             base.Prim_Buffer,
     text:              Text_State,
     input:             base.Input_State,
@@ -101,12 +102,12 @@ app_clipboard_set :: proc(user_data: rawptr, text: string) -> bool {
 
 @(private = "file")
 app_atlas_reserve :: proc(user_data: rawptr, size_px: u16) -> (actual_px: u16) {
-    return rhi_glyph_atlas_reserve(cast(^RHI_State)user_data, size_px)
+    return gfx.glyph_atlas_reserve(cast(^gfx.State)user_data, size_px)
 }
 
 @(private = "file")
 app_atlas_upload :: proc(user_data: rawptr, x_px, y_px, width_px, height_px: u16, pixels: [^]u8, row_pitch_bytes: u32) {
-    rhi_glyph_atlas_upload_rect(cast(^RHI_State)user_data, x_px, y_px, width_px, height_px, pixels, row_pitch_bytes)
+    gfx.glyph_atlas_upload_rect(cast(^gfx.State)user_data, x_px, y_px, width_px, height_px, pixels, row_pitch_bytes)
 }
 
 @(private = "file")
@@ -137,7 +138,7 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: base.Window_Handle) {
 @(private = "file", require_results)
 app_recover_device :: proc(app: ^App) -> bool {
     for _ in 0 ..< APP_DEVICE_RECOVER_TRY_MAX {
-        if rhi_recreate(&app.rhi) {
+        if gfx.recreate(&app.rhi) {
             text_reset_glyph_atlas(&app.text)
             win := platform.window_get(&app.os, app.window)
             win.needs_resize       = false
@@ -202,8 +203,8 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     base.prim_init(&app.prims, prim_cap, allocator)
     defer if !ok do base.prim_shutdown(&app.prims)
 
-    if !rhi_init(&app.rhi, platform.window_native_handle(&app.os, app.window), prim_cap, .No_Driver_Threads in desc.options) do return false
-    defer if !ok do rhi_shutdown(&app.rhi)
+    if !gfx.init(&app.rhi, platform.window_native_handle(&app.os, app.window), prim_cap, .No_Driver_Threads in desc.options) do return false
+    defer if !ok do gfx.shutdown(&app.rhi)
 
     platform.window_get(&app.os, app.window).needs_resize = false
 
@@ -230,7 +231,7 @@ app_shutdown :: proc(app: ^App) {
     app.os.on_live_resize      = nil
     app.os.on_live_resize_data = nil
     text_shutdown(&app.text)
-    rhi_shutdown(&app.rhi)
+    gfx.shutdown(&app.rhi)
     base.prim_shutdown(&app.prims)
     platform.shutdown(&app.os)
     ui_shutdown(&app.ui)
@@ -292,7 +293,7 @@ app_set_live_resize :: proc(app: ^App, frame_proc: App_Frame_Proc, user_data: ra
 @(private = "file")
 app_release_unused_memory :: proc(app: ^App) {
     if .Memory_Released in app.flags do return
-    rhi_release_unused_memory(&app.rhi)
+    gfx.release_unused_memory(&app.rhi)
     app.flags += { .Memory_Released }
 }
 
@@ -358,7 +359,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
     }
 
     if win.needs_resize {
-        rhi_resize(&app.rhi, win.client_width_px, win.client_height_px)
+        gfx.resize(&app.rhi, win.client_width_px, win.client_height_px)
         win.needs_resize = false
     }
 
@@ -424,21 +425,21 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     }
     platform.set_cursor(&app.os, app.ui.desired_cursor)
 
-    rhi_set_clear_color(&app.rhi, base.color_to_f32(app.theme.ground))
-    rhi_set_text_gamma(&app.rhi, app.theme.text_gamma)
-    rhi_submit_frame(&app.rhi, base.prim_slice(&app.prims), win.client_width_px, win.client_height_px)
+    gfx.set_clear_color(&app.rhi, base.color_to_f32(app.theme.ground))
+    gfx.set_text_gamma(&app.rhi, app.theme.text_gamma)
+    gfx.submit_frame(&app.rhi, base.prim_slice(&app.prims), win.client_width_px, win.client_height_px)
 
     app.cpu_last_duration = time.tick_diff(app.frame_start_tick, time.tick_now())
-    draw_calls, instances := rhi_frame_stats(&app.rhi)
+    draw_calls, instances := gfx.frame_stats(&app.rhi)
     debug_hud_record_frame(
         &app.debug_hud,
         f32(time.duration_milliseconds(app.cpu_last_duration)),
-        rhi_gpu_last_ms(&app.rhi),
+        gfx.gpu_last_ms(&app.rhi),
         draw_calls,
         instances,
     )
     app.flags -= { .In_Frame }
-    switch rhi_present(&app.rhi, sync_interval) {
+    switch gfx.present(&app.rhi, sync_interval) {
     case .Ok:
     case .Occluded:
         // No vsync to wait for: without this an animation behind a locked screen spins a core.

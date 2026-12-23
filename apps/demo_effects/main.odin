@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/gfx"
 
 // =================================================================================================
 // Demo: frosted and liquid glass
@@ -28,7 +29,7 @@ Effects_Demo_State :: struct {
 	lens_pos_px:     [2]f32,
 	pill_pos_px:     [2]f32,
 
-	tex_photo:       fw.RHI_Texture_Handle,
+	tex_photo:       gfx.Texture_Handle,
 
 	device_generation: u32,
 }
@@ -44,8 +45,8 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 	switch state.backdrop_mode {
 	case 0: // Photo
-		if photo_slot, ok := fw.rhi_texture_slot(&host.rhi, state.tex_photo); ok {
-			pw, ph, _, _ := fw.rhi_texture_info(&host.rhi, state.tex_photo)
+		if photo_slot, ok := gfx.texture_slot(&host.rhi, state.tex_photo); ok {
+			pw, ph, _, _ := gfx.texture_info(&host.rhi, state.tex_photo)
 			img_aspect  := f32(pw) / max(f32(ph), 1.0)
 			view_aspect := w / max(h, 1.0)
 			uv := [4]f32{ 0, 0, 1, 1 }
@@ -189,7 +190,7 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 		inset_px         = ctx.blur_lp * scale,
 		kind             = .Image,
 		flags            = { .Glass },
-		tex_slot         = fw.RHI_TEXTURE_SLOT_SCENE,
+		tex_slot         = gfx.TEXTURE_SLOT_SCENE,
 	})
 }
 
@@ -222,7 +223,7 @@ attach_glass_backdrop :: proc(
 effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
-		state.tex_photo, _      = fw.image_load_from_bytes(&host.rhi, PHOTO_PNG)
+		state.tex_photo, _      = gfx.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 	}
 
 	if state.animate_bg {
@@ -393,7 +394,7 @@ main :: proc() {
 		dark_glass      = true,
 		prev_dark_glass = true,
 	}
-	state.tex_photo, _ = fw.image_load_from_bytes(&host.rhi, PHOTO_PNG)
+	state.tex_photo, _ = gfx.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 
 	fw.app_run(&host, &state, effects_frame)
 }

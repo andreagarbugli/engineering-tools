@@ -5,6 +5,7 @@ import "core:math"
 import "core:time"
 import "base"
 import "platform"
+import "gfx"
 
 // =================================================================================================
 // Debug HUD (F11)
@@ -137,7 +138,7 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	has_drops      := app.prims.dropped_count > 0 || ui.dropped_box_count > 0
 
 	cpu_ms := f32(time.duration_milliseconds(app.cpu_last_duration))
-	gpu_ms := rhi_gpu_last_ms(&app.rhi)
+	gpu_ms := gfx.gpu_last_ms(&app.rhi)
 	eff_ms := max(max(cpu_ms, gpu_ms), 0.01)
 	eff_hz := min(1000.0 / eff_ms, 9999.0)
 
@@ -167,7 +168,7 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
 	kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ui.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
 	kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
-	kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", text_run_cache_count(&app.text), TEXT_RUN_CACHE_CAPACITY * 2, rhi_texture_live_count(&app.rhi), RHI_TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", text_run_cache_count(&app.text), TEXT_RUN_CACHE_CAPACITY * 2, gfx.texture_live_count(&app.rhi), gfx.TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	if has_drops {
 		kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ui.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}

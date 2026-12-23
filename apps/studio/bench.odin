@@ -7,6 +7,7 @@ import "core:time"
 
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/gfx"
 
 // =================================================================================================
 // Canvas Benchmark (`--bench canvas`): made-up data with the load of the heavy views.
@@ -157,8 +158,8 @@ studio_run_bench_canvas :: proc() {
 	bench := new(Bench_Canvas)
 	defer free(bench)
 	bench.theme = fw.theme_make_dark()
-	fw.rhi_set_clear_color(&app.rhi, base.color_to_f32(bench.theme.ground))
-	fw.rhi_set_text_gamma(&app.rhi, bench.theme.text_gamma)
+	gfx.set_clear_color(&app.rhi, base.color_to_f32(bench.theme.ground))
+	gfx.set_text_gamma(&app.rhi, bench.theme.text_gamma)
 	when ODIN_DEBUG do fmt.println("bench: debug build, so there is no verdict. Use build.bat release studio.")
 
 	cpu_ms, gpu_ms: [BENCH_CANVAS_FRAMES]f64
@@ -196,11 +197,11 @@ studio_run_bench_canvas :: proc() {
 				},
 			}) {}
 			_ = fw.ui_end_frame(ui)
-			fw.rhi_submit_offscreen(&app.rhi, base.prim_slice(&app.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
+			gfx.submit_offscreen(&app.rhi, base.prim_slice(&app.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
 			elapsed := time.tick_since(start)
 			base.input_end_frame(&app.os.events)
 
-			gpu_frame_ms, has_gpu := fw.rhi_gpu_wait_last_ms(&app.rhi)
+			gpu_frame_ms, has_gpu := gfx.gpu_wait_last_ms(&app.rhi)
 			if frame < BENCH_CANVAS_WARMUP do continue
 			cpu_ms[frame - BENCH_CANVAS_WARMUP] = time.duration_milliseconds(elapsed)
 			if has_gpu {

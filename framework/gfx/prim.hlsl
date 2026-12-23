@@ -14,7 +14,7 @@
 #define PRIM_FEATURE_SHADOW (1u << 15)
 #define PRIM_FEATURE_MASK   (PRIM_FEATURE_GRAD | PRIM_FEATURE_INSET | PRIM_FEATURE_SHADOW)
 
-#define TEX_SLOT_SCENE 0xFFFFu // RHI_TEXTURE_SLOT_SCENE
+#define TEX_SLOT_SCENE 0xFFFFu // gfx.TEXTURE_SLOT_SCENE
 
 Texture2D<float>  glyph_atlas    : register(t1);
 Texture2D<float4> image_tex      : register(t2);

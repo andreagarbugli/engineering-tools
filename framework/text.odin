@@ -133,7 +133,7 @@ Shaped_Run :: struct {
 	total_advance_fu: i32,
 }
 
-// Where glyph pixels go. Keeps Text_State free of RHI_State; both nil = nowhere (tests).
+// Where glyph pixels go. Keeps Text_State free of gfx.State; both nil = nowhere (tests).
 Glyph_Atlas_IO :: struct {
 	user_data: rawptr,
 	reserve:   proc(user_data: rawptr, size_px: u16) -> (actual_px: u16), // Keeps the pixels there are

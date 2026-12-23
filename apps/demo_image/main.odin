@@ -4,20 +4,21 @@ import "core:fmt"
 import "core:math"
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/gfx"
 
 // =================================================================================================
 // Demo: image viewer
 // =================================================================================================
 
 Image_Viewer_State :: struct {
-	textures:         [3]fw.RHI_Texture_Handle,
+	textures:         [3]gfx.Texture_Handle,
 	names:            [3]string,
 	active_idx:       int,
 	prev_idx:         int,
 	view:             fw.Canvas_View, // 1 world unit = 1 texel
 	auto_nearest:     bool,
 	show_checker:     bool,
-	tex_checker:      fw.RHI_Texture_Handle,
+	tex_checker:      gfx.Texture_Handle,
 	device_generation: u32,
 }
 
@@ -27,7 +28,7 @@ VIEWER_KEEP_LP      :: f64(48) // Always in view, or a long drag loses the image
 
 CHECKER_TILE_PX :: 128
 
-make_checker_texture :: proc(rhi: ^fw.RHI_State) -> fw.RHI_Texture_Handle {
+make_checker_texture :: proc(rhi: ^gfx.State) -> gfx.Texture_Handle {
 	pixels := make([]u8, CHECKER_TILE_PX * CHECKER_TILE_PX * 4, context.temp_allocator)
 	for py in 0 ..< CHECKER_TILE_PX {
 		for px in 0 ..< CHECKER_TILE_PX {
@@ -40,7 +41,7 @@ make_checker_texture :: proc(rhi: ^fw.RHI_State) -> fw.RHI_Texture_Handle {
 			pixels[off + 3] = 255
 		}
 	}
-	tex, _ := fw.rhi_texture_create(rhi, {
+	tex, _ := gfx.texture_create(rhi, {
 		width_px      = CHECKER_TILE_PX,
 		height_px     = CHECKER_TILE_PX,
 		filter        = .Nearest,
@@ -121,11 +122,11 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 	})
 }
 
-viewer_load_textures :: proc(rhi: ^fw.RHI_State, state: ^Image_Viewer_State) {
+viewer_load_textures :: proc(rhi: ^gfx.State, state: ^Image_Viewer_State) {
 	// In the exe, so it starts from any folder
-	state.textures[0], _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/kodim23.png"))
-	state.textures[1], _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
-	state.textures[2], _ = fw.image_load_from_bytes(rhi, #load("../../assets/test/dice.png"))
+	state.textures[0], _ = gfx.image_load_from_bytes(rhi, #load("../../assets/test/kodim23.png"))
+	state.textures[1], _ = gfx.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
+	state.textures[2], _ = gfx.image_load_from_bytes(rhi, #load("../../assets/test/dice.png"))
 	state.tex_checker = make_checker_texture(rhi)
 }
 
@@ -153,7 +154,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 	}
 
 	tex := state.textures[state.active_idx]
-	tex_w, tex_h, _, has_tex := fw.rhi_texture_info(&host.rhi, tex)
+	tex_w, tex_h, _, has_tex := gfx.texture_info(&host.rhi, tex)
 	size_texels  := [2]f64{ f64(tex_w), f64(tex_h) }
 	cursor_texel := [2]i32{ -1, -1 }
 
@@ -201,8 +202,8 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 		px_per_texel := state.view.lp_per_unit.x * f64(ui.dpi_scale)
 		use_nearest  := state.auto_nearest && px_per_texel >= 4
 
-		tex_slot, _     := fw.rhi_texture_slot(&host.rhi, tex)
-		checker_slot, _ := fw.rhi_texture_slot(&host.rhi, state.tex_checker)
+		tex_slot, _     := gfx.texture_slot(&host.rhi, tex)
+		checker_slot, _ := gfx.texture_slot(&host.rhi, state.tex_checker)
 		draw_ctx        := new(Viewport_Draw_Ctx, context.temp_allocator)
 		draw_ctx^ = Viewport_Draw_Ctx{
 			view         = state.view,

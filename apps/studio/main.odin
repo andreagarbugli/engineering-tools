@@ -24,8 +24,11 @@
       platform/                  Package `platform`: windows, events, clipboard, files. Uses only `base`.
         os.odin                  Same on every system: window handles (generational), state.
         os_windows.odin          Win32: DPI v2, ~0% idle wait, live resize, clipboard, F11.
-      rhi_d3d11.odin             D3D11 flip-model gamma-space backend, StructuredBuffer, R8 atlas.
-      prim.hlsl                  Offline-compiled (fxc.exe in build.bat) uber-primitive SDF shader.
+      gfx/                       Package `gfx`: draws primitives. Uses only `base` and `platform`.
+        rhi.odin                 Same on every GPU API: state, texture handles, when glass copies.
+        rhi_d3d11.odin           D3D11 flip-model gamma-space backend, StructuredBuffer, R8 atlas.
+        image.odin               PNG and QOI files to textures.
+        prim.hlsl                Offline-compiled (fxc.exe in build.bat) uber-primitive SDF shader.
       text.odin                  Lazy built-in IBM Plex TTFs (overridable), font-unit kb_text_shape
                                  run cache, stb_truetype 1/4-px subpixel raster, auto atlas reset.
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
@@ -66,7 +69,7 @@
   - Rendering & Idle:
       * Render in gamma space to a non-sRGB R8G8B8A8_UNORM target (matches browser blends/text).
       * Redraw only on input, active animation (`ui_anim_*`), or new data (~0% idle CPU).
-      * GPU memory grows with what is drawn, and `rhi_release_unused_memory()` gives it back after
+      * GPU memory grows with what is drawn, and `gfx.release_unused_memory()` gives it back after
         30 s without a frame or when minimized.
   - Design System Rules:
       * Docking is the base; workspaces are layout templates over it, not separate modes.
@@ -113,7 +116,7 @@
         click-anywhere pane focus, Clay-style 5-pass split X/Y layout + shrink, zero-alloc
         `UI_Text_Overflow` (Clip/Wrap_Word/Wrap_Char/Ellipsis/Ellipsis_Middle), word nav/select/delete
         + multi-click selection, `text.odin` cache-load & mid-frame reset hardening.
-  - [x] Layer 4 (RHI, Shaders & Bench): `RHI_State` (`rhi.odin` + `using impl: _RHI_State` in
+  - [x] Layer 4 (RHI, Shaders & Bench): `gfx.State` (`rhi.odin` + `using impl: gfx._State` in
         `rhi_d3d11.odin`, zero RHI globals), explicit `prims: []Primitive_Instance` submission,
         3-slot D3D11 GPU timestamp ring (live `gpu ms` in HUD/title), offscreen RGBA8 PNG capture
         (`--shot <out.png> [dark|light]`), and `--bench [count | canvas]` GPU/CPU percentile harness.
@@ -154,7 +157,7 @@
         text-area mode), wired into `studio` (`script` + `log`) & `demo_data`.
         (Future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
         `core:diff` schedule/config diff view + Find/Replace via `core:text/match`.)
-  - [x] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `RHI_Texture_Handle` + RGBA8 SRV +
+  - [x] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `gfx.Texture_Handle` + RGBA8 SRV +
         `Primitive_Kind.Image` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
         unlocks Pattern A offscreen viewports + frosted/liquid glass effects) + embedded public-domain
         System UIcons TTF (`Font_Id.Icons`, `kit_icon`, `kit_icon_button`, The Unlicense).
@@ -163,7 +166,7 @@
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
         * Controls: breadcrumbs, toast notifications, search input, standalone 2-pane splitter & tabs,
           range slider, color picker (HSV), native Win32 file picker (`IFileOpenDialog`).
-        * Mid-UI Custom GPU Pass (`RHI_Pipeline` batch-flush callback for direct swapchain shaders).
+        * Mid-UI Custom GPU Pass (`gfx.Pipeline` batch-flush callback for direct swapchain shaders).
 
   [P2 — HEAVY CANVAS VIEWS (M4)]
   - [x] Shared base: middle/right buttons and wheel per box, `canvas.odin` (cursor-anchored zoom, pan, fit
@@ -182,7 +185,7 @@
   - [ ] Save a layout under a new name ("Mine N").
 
   [P4 — SECOND GPU BACKEND & PORTABILITY (M6)]
-  - [ ] OpenGL 4.5 / WGL backend behind the same `RHI_State` interface on the same Win32 window.
+  - [ ] OpenGL 4.5 / WGL backend behind the same `gfx.State` interface on the same Win32 window.
   - [ ] Verify `--shot` parity and `--bench` numbers across D3D11 and OpenGL.
 
   [POST-MVP / STUDY & EXPLORATIONS]
@@ -191,7 +194,7 @@
           atomic counters, saturating cores for solvers & 1M-span pyramids without fiber complexity)
         * Explicit state-machine Async I/O reactor (`IOCP` / `io_uring` / `nbio` on 1 I/O thread for
           hundreds of concurrent NETCONF/OPC-UA/telemetry connections)
-        * GPU Compute (`Dispatch` / async compute) once `RHI_State` splits into `rhi` + `ui_renderer`.
+        * GPU Compute (`Dispatch` / async compute) once `gfx.State` splits into `rhi` + `ui_renderer`.
   - [ ] Multiplayer & Deterministic / Isochronous Companion Packages (built on top of pure `model`
         + `App_Command` + `app_step` seam, never baked into core `framework/`):
         * Collaborative editing: command replication (authoritative server or CRDT), presence overlays,
@@ -240,6 +243,7 @@ import "core:time"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
+import "../../framework/gfx"
 
 // =================================================================================================
 // App State
@@ -390,9 +394,9 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 		_ = fw.ui_end_frame(&app.host.ui)
 	}
 
-	fw.rhi_set_clear_color(&app.host.rhi, base.color_to_f32(app.host.theme.ground))
-	fw.rhi_set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
-	ok := fw.rhi_capture_png(&app.host.rhi, base.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
+	gfx.set_clear_color(&app.host.rhi, base.color_to_f32(app.host.theme.ground))
+	gfx.set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
+	ok := gfx.capture_png(&app.host.rhi, base.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
 
 	tree := strings.builder_make(context.temp_allocator)
 	fw.ui_write_tree(&app.host.ui, &tree)
@@ -438,8 +442,8 @@ studio_run_bench :: proc(instance_count: int) {
 
 	cols := max(int(BENCH_W) / 24, 1)
 	theme := fw.theme_make_dark()
-	fw.rhi_set_clear_color(&app.rhi, base.color_to_f32(theme.ground))
-	fw.rhi_set_text_gamma(&app.rhi, theme.text_gamma)
+	gfx.set_clear_color(&app.rhi, base.color_to_f32(theme.ground))
+	gfx.set_text_gamma(&app.rhi, theme.text_gamma)
 
 	for i in 0 ..< count {
 		gx := f32((i % cols) * 24)
@@ -476,9 +480,9 @@ studio_run_bench :: proc(instance_count: int) {
 	for frame in 0 ..< (WARMUP_FRAMES + TIMED_FRAMES) {
 		alloc_counter.alloc_frame_count = 0
 		t0 := time.tick_now()
-		fw.rhi_submit_offscreen(&app.rhi, prims, BENCH_W, BENCH_H)
+		gfx.submit_offscreen(&app.rhi, prims, BENCH_W, BENCH_H)
 		t1 := time.tick_now()
-		gpu_ms, gpu_ok := fw.rhi_gpu_wait_last_ms(&app.rhi)
+		gpu_ms, gpu_ok := gfx.gpu_wait_last_ms(&app.rhi)
 
 		if frame >= WARMUP_FRAMES {
 			idx := frame - WARMUP_FRAMES

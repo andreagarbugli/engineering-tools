@@ -59,7 +59,7 @@ Primitive_Instance :: struct {
 #assert(offset_of(Primitive_Instance, flags)    == 125)
 #assert(offset_of(Primitive_Instance, tex_slot) == 126)
 
-// A texture as the UI sees it, see rhi_image. {} = none.
+// A texture as the UI sees it, see gfx.texture_image. {} = none.
 Image :: struct {
     width_px:  u32,
     height_px: u32,

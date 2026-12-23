@@ -1,4 +1,4 @@
-package framework
+package gfx
 
 import "core:fmt"
 import "core:image"
@@ -9,17 +9,17 @@ import w32 "core:sys/windows"
 import "core:time"
 import "vendor:directx/d3d11"
 import "vendor:directx/dxgi"
-import "base"
-import "platform"
+import "../base"
+import "../platform"
 
 // =================================================================================================
 // D3D11 Backend
 // =================================================================================================
 
-PRIM_VS_BYTECODE    :: #load("../build/prim_vs.cso")
-PRIM_PS_BYTECODE    :: #load("../build/prim_ps.cso")
-RHI_GPU_TIMER_SLOTS :: 3
-RHI_RELEASE_WAIT_MS :: 20
+PRIM_VS_BYTECODE :: #load("../../build/prim_vs.cso")
+PRIM_PS_BYTECODE :: #load("../../build/prim_ps.cso")
+GPU_TIMER_SLOTS  :: 3
+RELEASE_WAIT_MS  :: 20
 
 Frame_Constants :: struct {
     viewport_size_px: [2]f32,
@@ -29,7 +29,7 @@ Frame_Constants :: struct {
 #assert(size_of(Frame_Constants) % 16 == 0)
 
 @(private = "file")
-RHI_D3D11_Timer_Slot :: struct {
+D3D11_Timer_Slot :: struct {
     disjoint:  ^d3d11.IQuery,
     start:     ^d3d11.IQuery,
     end:       ^d3d11.IQuery,
@@ -37,22 +37,22 @@ RHI_D3D11_Timer_Slot :: struct {
 }
 
 @(private = "file")
-RHI_D3D11_Texture_Slot :: struct {
+D3D11_Texture_Slot :: struct {
     texture:    ^d3d11.ITexture2D,
     srv:        ^d3d11.IShaderResourceView,
     rtv:        ^d3d11.IRenderTargetView, // Only for desc.render_target
     width_px:   u32,
     height_px:  u32,
     generation: u16,
-    filter:     RHI_Texture_Filter,
+    filter:     Texture_Filter,
     in_use:     bool,
 }
 
-_RHI_State :: struct {
-    native_window:           platform.Native_Window, // For rhi_recreate
+_State :: struct {
+    native_window:           platform.Native_Window, // For recreate()
     dxgi_factory:            ^dxgi.IFactory2,
     dxgi_adapter:            ^dxgi.IAdapter,
-    driver_version:          dxgi.LARGE_INTEGER, // 0 until rhi_info asks
+    driver_version:          dxgi.LARGE_INTEGER, // 0 until info() asks
     device:                  ^d3d11.IDevice,
     device_context:          ^d3d11.IDeviceContext,
     dxgi_swapchain:          ^dxgi.ISwapChain1,
@@ -73,7 +73,7 @@ _RHI_State :: struct {
     glyph_sampler:           ^d3d11.ISamplerState,
 
     // 3 GPU timestamps in flight
-    timer_slots:             [RHI_GPU_TIMER_SLOTS]RHI_D3D11_Timer_Slot,
+    timer_slots:             [GPU_TIMER_SLOTS]D3D11_Timer_Slot,
     timer_write_idx:         u32,
     timer_last_submitted:    u32,
 
@@ -89,7 +89,7 @@ _RHI_State :: struct {
     scene_w_px:              i32,
     scene_h_px:              i32,
 
-    textures:                [RHI_TEXTURE_CAPACITY]RHI_D3D11_Texture_Slot,
+    textures:                [TEXTURE_CAPACITY]D3D11_Texture_Slot,
     linear_sampler:          ^d3d11.ISamplerState,
 }
 
@@ -97,9 +97,9 @@ _RHI_State :: struct {
 // Targets & GPU Timestamp Helpers
 // =================================================================================================
 
-// A lost device (driver update, GPU switch) is not a bug: rhi_recreate handles it. Other failures assert.
+// A lost device (driver update, GPU switch) is not a bug: recreate() handles it. Other failures assert.
 @(private = "file", require_results)
-rhi_check :: proc(rhi: ^RHI_State, hr: dxgi.HRESULT) -> bool {
+check :: proc(rhi: ^State, hr: dxgi.HRESULT) -> bool {
     if hr >= 0 do return true
     switch hr {
     case dxgi.ERROR_DEVICE_REMOVED, dxgi.ERROR_DEVICE_RESET, dxgi.ERROR_DEVICE_HUNG, dxgi.ERROR_DRIVER_INTERNAL_ERROR:
@@ -112,21 +112,21 @@ rhi_check :: proc(rhi: ^RHI_State, hr: dxgi.HRESULT) -> bool {
 }
 
 @(private = "file")
-rhi_swapchain_create_rtv :: proc(rhi: ^RHI_State) {
+swapchain_create_rtv :: proc(rhi: ^State) {
     back_buffer: ^d3d11.ITexture2D
     hr := rhi.dxgi_swapchain->GetBuffer(0, d3d11.ITexture2D_UUID, cast(^rawptr)&back_buffer)
-    if !rhi_check(rhi, hr) {
+    if !check(rhi, hr) {
         assert(rhi.device_lost, "swapchain GetBuffer failed")
         return
     }
     defer back_buffer->Release()
 
     hr = rhi.device->CreateRenderTargetView(back_buffer, nil, &rhi.swapchain_rtv)
-    assert(rhi_check(rhi, hr) || rhi.device_lost, "CreateRenderTargetView failed")
+    assert(check(rhi, hr) || rhi.device_lost, "CreateRenderTargetView failed")
 }
 
 @(private = "file")
-rhi_ensure_offscreen :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
+ensure_offscreen :: proc(rhi: ^State, width_px, height_px: i32) {
     assert(width_px > 0 && height_px > 0)
     if rhi.offscreen_tex != nil && rhi.offscreen_w_px == width_px && rhi.offscreen_h_px == height_px {
         return
@@ -161,7 +161,7 @@ rhi_ensure_offscreen :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
 }
 
 @(private = "file")
-rhi_release_scene_copy :: proc(rhi: ^RHI_State) {
+release_scene_copy :: proc(rhi: ^State) {
     if rhi.scene_srv != nil do rhi.scene_srv->Release()
     if rhi.scene_tex != nil do rhi.scene_tex->Release()
     rhi.scene_srv, rhi.scene_tex   = nil, nil
@@ -170,9 +170,9 @@ rhi_release_scene_copy :: proc(rhi: ^RHI_State) {
 
 // Copies `region_px` of `rtv` into the scene copy.
 @(private = "file")
-rhi_copy_scene :: proc(rhi: ^RHI_State, rtv: ^d3d11.IRenderTargetView, region_px: [4]f32, width_px, height_px: i32) {
+copy_scene :: proc(rhi: ^State, rtv: ^d3d11.IRenderTargetView, region_px: [4]f32, width_px, height_px: i32) {
     if rhi.scene_tex == nil || rhi.scene_w_px != width_px || rhi.scene_h_px != height_px {
-        rhi_release_scene_copy(rhi)
+        release_scene_copy(rhi)
 
         tex_desc := d3d11.TEXTURE2D_DESC{
             Width      = u32(width_px),
@@ -186,7 +186,7 @@ rhi_copy_scene :: proc(rhi: ^RHI_State, rtv: ^d3d11.IRenderTargetView, region_px
         }
         hr := rhi.device->CreateTexture2D(&tex_desc, nil, &rhi.scene_tex)
         if hr >= 0 do hr = rhi.device->CreateShaderResourceView(rhi.scene_tex, nil, &rhi.scene_srv)
-        if !rhi_check(rhi, hr) {
+        if !check(rhi, hr) {
             assert(rhi.device_lost, "scene copy texture failed")
             return
         }
@@ -209,7 +209,7 @@ rhi_copy_scene :: proc(rhi: ^RHI_State, rtv: ^d3d11.IRenderTargetView, region_px
 }
 
 @(private = "file")
-rhi_try_read_timer_slot :: proc(rhi: ^RHI_State, slot: ^RHI_D3D11_Timer_Slot, flags: d3d11.ASYNC_GETDATA_FLAGS) -> (ms: f32, ready: bool, valid: bool) {
+try_read_timer_slot :: proc(rhi: ^State, slot: ^D3D11_Timer_Slot, flags: d3d11.ASYNC_GETDATA_FLAGS) -> (ms: f32, ready: bool, valid: bool) {
     if !slot.in_flight || slot.disjoint == nil do return 0, false, false
 
     flags_u32 := transmute(u32)flags
@@ -234,9 +234,9 @@ rhi_try_read_timer_slot :: proc(rhi: ^RHI_State, slot: ^RHI_D3D11_Timer_Slot, fl
 }
 
 @(private = "file")
-rhi_poll_timers :: proc(rhi: ^RHI_State) {
+poll_timers :: proc(rhi: ^State) {
     for &slot in rhi.timer_slots {
-        ms, ready, valid := rhi_try_read_timer_slot(rhi, &slot, { .DONOTFLUSH })
+        ms, ready, valid := try_read_timer_slot(rhi, &slot, { .DONOTFLUSH })
         if ready && valid {
             rhi.gpu_last_ms = ms
         }
@@ -245,7 +245,7 @@ rhi_poll_timers :: proc(rhi: ^RHI_State) {
 
 // Waits for the last frame's GPU time (--bench).
 @(require_results)
-rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
+gpu_wait_last_ms :: proc(rhi: ^State) -> (ms: f32, ok: bool) {
     assert(rhi != nil && rhi.device_context != nil)
     slot := &rhi.timer_slots[rhi.timer_last_submitted]
     if !slot.in_flight do return rhi.gpu_last_ms, false
@@ -253,7 +253,7 @@ rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
     rhi.device_context->Flush()
     MAX_SPINS :: 1_000_000
     for _ in 0 ..< MAX_SPINS {
-        elapsed_ms, ready, valid := rhi_try_read_timer_slot(rhi, slot, {})
+        elapsed_ms, ready, valid := try_read_timer_slot(rhi, slot, {})
         if ready {
             if valid {
                 rhi.gpu_last_ms = elapsed_ms
@@ -270,8 +270,8 @@ rhi_gpu_wait_last_ms :: proc(rhi: ^RHI_State) -> (ms: f32, ok: bool) {
 // =================================================================================================
 
 @(require_results)
-rhi_init :: proc(
-    rhi:                 ^RHI_State,
+init :: proc(
+    rhi:                 ^State,
     native_window:       platform.Native_Window,
     primitives_capacity: u32,
     no_driver_threads:   bool = false,
@@ -280,14 +280,14 @@ rhi_init :: proc(
     assert(native_window.hwnd != nil)
     assert(primitives_capacity > 0)
 
-    rhi^ = RHI_State{
+    rhi^ = State{
         native_window       = native_window,
         clear_color         = { 0x0e / 255.0, 0x0e / 255.0, 0x10 / 255.0, 1.0 },
         text_gamma          = 0.78,
         primitives_capacity = primitives_capacity,
         no_driver_threads   = no_driver_threads,
     }
-    defer if !ok do rhi_shutdown(rhi)
+    defer if !ok do shutdown(rhi)
 
     device_flags := d3d11.CREATE_DEVICE_FLAGS{ .BGRA_SUPPORT }
     when ODIN_DEBUG {
@@ -355,7 +355,7 @@ rhi_init :: proc(
     }
 
     rhi.dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
-    rhi_swapchain_create_rtv(rhi)
+    swapchain_create_rtv(rhi)
 
     hr = rhi.device->CreateVertexShader(
         raw_data(PRIM_VS_BYTECODE), len(PRIM_VS_BYTECODE),
@@ -369,7 +369,7 @@ rhi_init :: proc(
     )
     assert(hr >= 0)
 
-    if !rhi_prims_set_room(rhi, rhi_prims_room(0, primitives_capacity)) do return false
+    if !prims_set_room(rhi, prims_room(0, primitives_capacity)) do return false
 
     cbuffer_desc := d3d11.BUFFER_DESC{
         ByteWidth      = size_of(Frame_Constants),
@@ -402,7 +402,7 @@ rhi_init :: proc(
     hr = rhi.device->CreateBlendState(&blend_desc, &rhi.blend_state)
     assert(hr >= 0)
 
-    if rhi_glyph_atlas_reserve(rhi, base.GLYPH_ATLAS_SIZE_START_PX) == 0 do return false
+    if glyph_atlas_reserve(rhi, base.GLYPH_ATLAS_SIZE_START_PX) == 0 do return false
 
     sampler_desc := d3d11.SAMPLER_DESC{
         Filter         = .MIN_MAG_MIP_POINT,
@@ -442,16 +442,16 @@ rhi_init :: proc(
 
 // After `device_lost`. Old texture handles stay invalid; whoever owned them uploads again.
 @(require_results)
-rhi_recreate :: proc(rhi: ^RHI_State) -> bool {
+recreate :: proc(rhi: ^State) -> bool {
     assert(rhi != nil && rhi.native_window.hwnd != nil)
     window            := rhi.native_window
     capacity          := rhi.primitives_capacity
     no_driver_threads := rhi.no_driver_threads
-    generations: [RHI_TEXTURE_CAPACITY]u16
+    generations: [TEXTURE_CAPACITY]u16
     for &slot, slot_idx in rhi.textures do generations[slot_idx] = slot.generation
 
-    rhi_shutdown(rhi)
-    ok := rhi_init(rhi, window, capacity, no_driver_threads)
+    shutdown(rhi)
+    ok := init(rhi, window, capacity, no_driver_threads)
     rhi.native_window       = window
     rhi.primitives_capacity = capacity
     rhi.no_driver_threads   = no_driver_threads
@@ -460,7 +460,7 @@ rhi_recreate :: proc(rhi: ^RHI_State) -> bool {
     return ok
 }
 
-rhi_shutdown :: proc(rhi: ^RHI_State) {
+shutdown :: proc(rhi: ^State) {
     assert(rhi != nil)
     if rhi.device_context != nil {
         // D3D11 destroys lazily, and a swapchain still in that queue blocks a second one on this window.
@@ -477,7 +477,7 @@ rhi_shutdown :: proc(rhi: ^RHI_State) {
         if tex_slot.srv != nil     do tex_slot.srv->Release()
         if tex_slot.texture != nil do tex_slot.texture->Release()
     }
-    rhi_release_scene_copy(rhi)
+    release_scene_copy(rhi)
     if rhi.offscreen_rtv != nil           do rhi.offscreen_rtv->Release()
     if rhi.offscreen_tex != nil           do rhi.offscreen_tex->Release()
     if rhi.linear_sampler != nil          do rhi.linear_sampler->Release()
@@ -500,7 +500,7 @@ rhi_shutdown :: proc(rhi: ^RHI_State) {
     rhi^ = {}
 }
 
-rhi_resize :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
+resize :: proc(rhi: ^State, width_px, height_px: i32) {
     assert(rhi != nil && rhi.device_context != nil && rhi.dxgi_swapchain != nil)
     assert(width_px > 0 && height_px > 0)
 
@@ -511,16 +511,16 @@ rhi_resize :: proc(rhi: ^RHI_State, width_px, height_px: i32) {
     }
 
     hr := rhi.dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, {})
-    if !rhi_check(rhi, hr) {
+    if !check(rhi, hr) {
         assert(rhi.device_lost, "ResizeBuffers failed")
         return
     }
 
-    rhi_swapchain_create_rtv(rhi)
+    swapchain_create_rtv(rhi)
 }
 
 // Blocks for about 30 ms, so only for an app that goes to sleep. The next frame makes what it needs again.
-rhi_release_unused_memory :: proc(rhi: ^RHI_State) {
+release_unused_memory :: proc(rhi: ^State) {
     assert(rhi != nil)
     if rhi.device == nil || rhi.device_lost do return
 
@@ -528,13 +528,13 @@ rhi_release_unused_memory :: proc(rhi: ^RHI_State) {
     rhi.device_context->ClearState()
 
     // Also if still in use: it is as large as the window, and quick to make.
-    rhi_release_scene_copy(rhi)
-    room := rhi_prims_room(rhi.frame_instance_count, rhi.primitives_capacity)
-    if room < rhi.primitives_room do _ = rhi_prims_set_room(rhi, room) // Failed: the old one still works
+    release_scene_copy(rhi)
+    room := prims_room(rhi.frame_instance_count, rhi.primitives_capacity)
+    if room < rhi.primitives_room do _ = prims_set_room(rhi, room) // Failed: the old one still works
 
     // Destroyed at the next Flush, on a thread of the driver. A wait too short only frees less.
     rhi.device_context->Flush()
-    time.sleep(RHI_RELEASE_WAIT_MS * time.Millisecond)
+    time.sleep(RELEASE_WAIT_MS * time.Millisecond)
 
     // Without Trim the driver keeps the memory for its next buffers.
     dxgi_dev3: ^dxgi.IDevice3
@@ -546,7 +546,7 @@ rhi_release_unused_memory :: proc(rhi: ^RHI_State) {
 
 // Strings live until the end of the frame.
 @(require_results)
-rhi_info :: proc(rhi: ^RHI_State) -> (info: RHI_Info) {
+info :: proc(rhi: ^State) -> (info: Info) {
     assert(rhi != nil)
     if rhi.device == nil do return {}
 
@@ -588,7 +588,7 @@ rhi_info :: proc(rhi: ^RHI_State) -> (info: RHI_Info) {
 
 // Returns the size there is. The pixels keep their place in the top left corner.
 @(require_results)
-rhi_glyph_atlas_reserve :: proc(rhi: ^RHI_State, size_px: u16) -> (actual_px: u16) {
+glyph_atlas_reserve :: proc(rhi: ^State, size_px: u16) -> (actual_px: u16) {
     assert(rhi != nil && rhi.device != nil)
     assert(size_px > 0 && size_px <= base.GLYPH_ATLAS_SIZE_MAX_PX)
     if size_px <= rhi.glyph_atlas_size_px do return rhi.glyph_atlas_size_px
@@ -604,9 +604,9 @@ rhi_glyph_atlas_reserve :: proc(rhi: ^RHI_State, size_px: u16) -> (actual_px: u1
         BindFlags  = { .SHADER_RESOURCE },
     }
     texture: ^d3d11.ITexture2D
-    if !rhi_check(rhi, rhi.device->CreateTexture2D(&atlas_desc, nil, &texture)) do return rhi.glyph_atlas_size_px
+    if !check(rhi, rhi.device->CreateTexture2D(&atlas_desc, nil, &texture)) do return rhi.glyph_atlas_size_px
     view: ^d3d11.IShaderResourceView
-    if !rhi_check(rhi, rhi.device->CreateShaderResourceView(texture, nil, &view)) {
+    if !check(rhi, rhi.device->CreateShaderResourceView(texture, nil, &view)) {
         texture->Release()
         return rhi.glyph_atlas_size_px
     }
@@ -622,8 +622,8 @@ rhi_glyph_atlas_reserve :: proc(rhi: ^RHI_State, size_px: u16) -> (actual_px: u1
     return size_px
 }
 
-rhi_glyph_atlas_upload_rect :: proc(
-    rhi:             ^RHI_State,
+glyph_atlas_upload_rect :: proc(
+    rhi:             ^State,
     x_px:            u16,
     y_px:            u16,
     width_px:        u16,
@@ -649,7 +649,7 @@ rhi_glyph_atlas_upload_rect :: proc(
 
 // Rewritten every frame, so there is nothing to copy.
 @(private = "file", require_results)
-rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
+prims_set_room :: proc(rhi: ^State, room: u32) -> bool {
     assert(room > 0 && room <= rhi.primitives_capacity)
     buffer_desc := d3d11.BUFFER_DESC{
         ByteWidth           = room * size_of(base.Primitive_Instance),
@@ -660,7 +660,7 @@ rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
         StructureByteStride = size_of(base.Primitive_Instance),
     }
     buffer: ^d3d11.IBuffer
-    if !rhi_check(rhi, rhi.device->CreateBuffer(&buffer_desc, nil, &buffer)) do return false
+    if !check(rhi, rhi.device->CreateBuffer(&buffer_desc, nil, &buffer)) do return false
 
     view_desc := d3d11.SHADER_RESOURCE_VIEW_DESC{
         Format        = .UNKNOWN, // Required for structured buffers
@@ -668,7 +668,7 @@ rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
         Buffer        = { FirstElement = 0, NumElements = room },
     }
     view: ^d3d11.IShaderResourceView
-    if !rhi_check(rhi, rhi.device->CreateShaderResourceView(buffer, &view_desc, &view)) {
+    if !check(rhi, rhi.device->CreateShaderResourceView(buffer, &view_desc, &view)) {
         buffer->Release()
         return false
     }
@@ -682,8 +682,8 @@ rhi_prims_set_room :: proc(rhi: ^RHI_State, room: u32) -> bool {
 }
 
 @(private = "file")
-rhi_render_to_rtv :: proc(
-    rhi:          ^RHI_State,
+render_to_rtv :: proc(
+    rhi:          ^State,
     rtv:          ^d3d11.IRenderTargetView,
     prims_wanted: []base.Primitive_Instance,
     width_px:     i32,
@@ -694,10 +694,10 @@ rhi_render_to_rtv :: proc(
     assert(width_px > 0 && height_px > 0)
 
     slot_idx: u32
-    slot:     ^RHI_D3D11_Timer_Slot
+    slot:     ^D3D11_Timer_Slot
     use_timer := false
     if record_timer {
-        rhi_poll_timers(rhi)
+        poll_timers(rhi)
         slot_idx  = rhi.timer_write_idx
         slot      = &rhi.timer_slots[slot_idx]
         use_timer = !slot.in_flight && slot.disjoint != nil
@@ -718,7 +718,7 @@ rhi_render_to_rtv :: proc(
     mapped: d3d11.MAPPED_SUBRESOURCE
     {
         hr := rhi.device_context->Map(rhi.frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)
-        if !rhi_check(rhi, hr) {
+        if !check(rhi, hr) {
             assert(rhi.device_lost, "Map frame constants failed")
             return
         }
@@ -749,12 +749,12 @@ rhi_render_to_rtv :: proc(
     prims := prims_wanted
     if u32(len(prims)) > rhi.primitives_room {
         // No memory: draw what fits.
-        if !rhi_prims_set_room(rhi, rhi_prims_room(u32(len(prims)), rhi.primitives_capacity)) do prims = prims[:rhi.primitives_room]
+        if !prims_set_room(rhi, prims_room(u32(len(prims)), rhi.primitives_capacity)) do prims = prims[:rhi.primitives_room]
     }
     if len(prims) > 0 {
         {
             hr := rhi.device_context->Map(rhi.primitives_buffer, 0, .WRITE_DISCARD, {}, &mapped)
-            if !rhi_check(rhi, hr) {
+            if !check(rhi, hr) {
                 assert(rhi.device_lost, "Map primitives failed")
                 return
             }
@@ -781,8 +781,8 @@ rhi_render_to_rtv :: proc(
 
         // One draw per run of primitives with the same texture.
         // NOTE(garbu): SV_InstanceID always starts at 0 in D3D11, so the offset goes through Frame_Constants.
-        rhi_flush_batch :: proc(
-            rhi:         ^RHI_State,
+        flush_batch :: proc(
+            rhi:         ^State,
             width_px:    i32,
             height_px:   i32,
             batch_start: u32,
@@ -792,7 +792,7 @@ rhi_render_to_rtv :: proc(
             if batch_start > 0 {
                 batch_mapped: d3d11.MAPPED_SUBRESOURCE
                 hr := rhi.device_context->Map(rhi.frame_cbuffer, 0, .WRITE_DISCARD, {}, &batch_mapped)
-                if !rhi_check(rhi, hr) {
+                if !check(rhi, hr) {
                     assert(rhi.device_lost, "Map batch constants failed")
                     return
                 }
@@ -820,33 +820,33 @@ rhi_render_to_rtv :: proc(
 
             copy_px:     [4]f32
             copy_needed: bool
-            if want_slot == RHI_TEXTURE_SLOT_SCENE {
-                assert(record_timer, "glass over the scene works in the window pass, not in rhi_submit_to_texture")
+            if want_slot == TEXTURE_SLOT_SCENE {
+                assert(record_timer, "glass over the scene works in the window pass, not in submit_to_texture")
                 copy_px, copy_needed = scene_copy_before_glass(&scene_plan, prims, prim_idx, { f32(width_px), f32(height_px) })
             }
             if want_slot == 0 || (want_slot == bound_slot && !copy_needed) do continue
 
             // The copy needs everything drawn before it.
             if (bound_slot != 0 || copy_needed) && prim_idx > batch_start {
-                rhi_flush_batch(rhi, width_px, height_px, batch_start, prim_idx - batch_start)
+                flush_batch(rhi, width_px, height_px, batch_start, prim_idx - batch_start)
                 draw_calls += 1
                 batch_start = prim_idx
             }
 
-            if copy_needed do rhi_copy_scene(rhi, rtv, copy_px, width_px, height_px)
+            if copy_needed do copy_scene(rhi, rtv, copy_px, width_px, height_px)
 
             bound_slot = want_slot
             tex_srv: ^d3d11.IShaderResourceView = nil
-            if want_slot == RHI_TEXTURE_SLOT_SCENE {
+            if want_slot == TEXTURE_SLOT_SCENE {
                 tex_srv = rhi.scene_srv
-            } else if int(want_slot) > 0 && int(want_slot) < RHI_TEXTURE_CAPACITY && rhi.textures[want_slot].in_use {
+            } else if int(want_slot) > 0 && int(want_slot) < TEXTURE_CAPACITY && rhi.textures[want_slot].in_use {
                 tex_srv = rhi.textures[want_slot].srv
             }
             rhi.device_context->PSSetShaderResources(2, 1, &tex_srv)
         }
 
         if prim_count > batch_start {
-            rhi_flush_batch(rhi, width_px, height_px, batch_start, prim_count - batch_start)
+            flush_batch(rhi, width_px, height_px, batch_start, prim_count - batch_start)
             draw_calls += 1
         }
         if record_timer {
@@ -861,51 +861,51 @@ rhi_render_to_rtv :: proc(
         rhi.device_context->End(slot.disjoint)
         slot.in_flight           = true
         rhi.timer_last_submitted = slot_idx
-        rhi.timer_write_idx      = (slot_idx + 1) % RHI_GPU_TIMER_SLOTS
+        rhi.timer_write_idx      = (slot_idx + 1) % GPU_TIMER_SLOTS
     }
 }
 
-rhi_submit_frame :: proc(rhi: ^RHI_State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
+submit_frame :: proc(rhi: ^State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
     if rhi.device_lost do return
-    rhi_render_to_rtv(rhi, rhi.swapchain_rtv, prims, width_px, height_px)
+    render_to_rtv(rhi, rhi.swapchain_rtv, prims, width_px, height_px)
 }
 
-rhi_submit_offscreen :: proc(rhi: ^RHI_State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
-    rhi_ensure_offscreen(rhi, width_px, height_px)
-    rhi_render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
+submit_offscreen :: proc(rhi: ^State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
+    ensure_offscreen(rhi, width_px, height_px)
+    render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
 }
 
 // Renders into a texture made with `render_target`, to show with kit_image.
-rhi_submit_to_texture :: proc(
-    rhi:        ^RHI_State,
-    handle:     RHI_Texture_Handle,
+submit_to_texture :: proc(
+    rhi:        ^State,
+    handle:     Texture_Handle,
     prims:      []base.Primitive_Instance,
     clear_rgba: [4]f32,
 ) {
     if rhi.device_lost do return
-    slot_idx, valid := rhi_texture_slot(rhi, handle)
+    slot_idx, valid := texture_slot(rhi, handle)
     if !valid do return
     entry := &rhi.textures[slot_idx]
-    assert(entry.rtv != nil, "rhi_submit_to_texture requires RHI_Texture_Desc.render_target = true")
+    assert(entry.rtv != nil, "submit_to_texture requires Texture_Desc.render_target = true")
 
     saved_clear := rhi.clear_color
     rhi.clear_color = clear_rgba
     defer rhi.clear_color = saved_clear
 
-    rhi_render_to_rtv(rhi, entry.rtv, prims, i32(entry.width_px), i32(entry.height_px), record_timer = false)
+    render_to_rtv(rhi, entry.rtv, prims, i32(entry.width_px), i32(entry.height_px), record_timer = false)
     rhi.device_context->OMSetRenderTargets(0, nil, nil)
 }
 
 // Renders offscreen and writes a PNG.
 @(require_results)
-rhi_capture_png :: proc(
-    rhi:       ^RHI_State,
+capture_png :: proc(
+    rhi:       ^State,
     prims:     []base.Primitive_Instance,
     width_px:  i32,
     height_px: i32,
     out_path:  string,
 ) -> bool {
-    rhi_submit_offscreen(rhi, prims, width_px, height_px)
+    submit_offscreen(rhi, prims, width_px, height_px)
 
     staging_desc := d3d11.TEXTURE2D_DESC{
         Width          = u32(width_px),
@@ -954,12 +954,12 @@ rhi_capture_png :: proc(
 }
 
 @(require_results)
-rhi_present :: proc(rhi: ^RHI_State, sync_interval: u32) -> RHI_Present_Result {
+present :: proc(rhi: ^State, sync_interval: u32) -> Present_Result {
     assert(rhi != nil && rhi.dxgi_swapchain != nil)
     if rhi.device_lost do return .Device_Lost
     hr := rhi.dxgi_swapchain->Present(sync_interval, {})
     if hr == dxgi.STATUS_OCCLUDED do return .Occluded
-    if !rhi_check(rhi, hr) {
+    if !check(rhi, hr) {
         assert(rhi.device_lost, "Present failed")
         return .Device_Lost
     }
@@ -969,18 +969,18 @@ rhi_present :: proc(rhi: ^RHI_State, sync_interval: u32) -> RHI_Present_Result {
 // Texture lifecycle
 
 @(require_results)
-rhi_texture_create :: proc(rhi: ^RHI_State, desc: RHI_Texture_Desc) -> (handle: RHI_Texture_Handle, ok: bool) {
+texture_create :: proc(rhi: ^State, desc: Texture_Desc) -> (handle: Texture_Handle, ok: bool) {
     assert(rhi != nil && rhi.device != nil)
-    if desc.width_px == 0 || desc.height_px == 0 do return RHI_TEXTURE_NIL, false
+    if desc.width_px == 0 || desc.height_px == 0 do return TEXTURE_NIL, false
 
     free_slot := u16(0)
-    for slot_idx in 1 ..< RHI_TEXTURE_CAPACITY {
+    for slot_idx in 1 ..< TEXTURE_CAPACITY {
         if !rhi.textures[slot_idx].in_use {
             free_slot = u16(slot_idx)
             break
         }
     }
-    if free_slot == 0 do return RHI_TEXTURE_NIL, false
+    if free_slot == 0 do return TEXTURE_NIL, false
 
     bind_flags := d3d11.BIND_FLAGS{ .SHADER_RESOURCE }
     if desc.render_target {
@@ -1011,27 +1011,27 @@ rhi_texture_create :: proc(rhi: ^RHI_State, desc: RHI_Texture_Desc) -> (handle: 
 
     tex: ^d3d11.ITexture2D
     if rhi.device->CreateTexture2D(&tex_desc, init_ptr, &tex) < 0 || tex == nil {
-        return RHI_TEXTURE_NIL, false
+        return TEXTURE_NIL, false
     }
     defer if !ok && tex != nil do tex->Release()
 
     srv: ^d3d11.IShaderResourceView
     if rhi.device->CreateShaderResourceView(tex, nil, &srv) < 0 || srv == nil {
-        return RHI_TEXTURE_NIL, false
+        return TEXTURE_NIL, false
     }
     defer if !ok && srv != nil do srv->Release()
 
     rtv: ^d3d11.IRenderTargetView
     if desc.render_target {
         if rhi.device->CreateRenderTargetView(tex, nil, &rtv) < 0 || rtv == nil {
-            return RHI_TEXTURE_NIL, false
+            return TEXTURE_NIL, false
         }
     }
 
     entry := &rhi.textures[free_slot]
     next_gen := entry.generation + 1
-    if next_gen == 0 do next_gen = 1 // Or slot 0 could make RHI_TEXTURE_NIL
-    entry^ = RHI_D3D11_Texture_Slot{
+    if next_gen == 0 do next_gen = 1 // Or slot 0 could make TEXTURE_NIL
+    entry^ = D3D11_Texture_Slot{
         texture    = tex,
         srv        = srv,
         rtv        = rtv,
@@ -1042,41 +1042,41 @@ rhi_texture_create :: proc(rhi: ^RHI_State, desc: RHI_Texture_Desc) -> (handle: 
         in_use     = true,
     }
     ok = true
-    return rhi_texture_handle_make(free_slot, next_gen), true
+    return texture_handle_make(free_slot, next_gen), true
 }
 
-rhi_texture_update :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle, rgba8_pixels: []u8) {
-    slot_idx, valid := rhi_texture_slot(rhi, handle)
+texture_update :: proc(rhi: ^State, handle: Texture_Handle, rgba8_pixels: []u8) {
+    slot_idx, valid := texture_slot(rhi, handle)
     if !valid do return
     entry := &rhi.textures[slot_idx]
     assert(len(rgba8_pixels) >= int(entry.width_px) * int(entry.height_px) * 4)
     rhi.device_context->UpdateSubresource(entry.texture, 0, nil, raw_data(rgba8_pixels), entry.width_px * 4, 0)
 }
 
-rhi_texture_destroy :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) {
-    slot_idx, valid := rhi_texture_slot(rhi, handle)
+texture_destroy :: proc(rhi: ^State, handle: Texture_Handle) {
+    slot_idx, valid := texture_slot(rhi, handle)
     if !valid do return
     entry := &rhi.textures[slot_idx]
     if entry.rtv != nil     do entry.rtv->Release()
     if entry.srv != nil     do entry.srv->Release()
     if entry.texture != nil do entry.texture->Release()
     saved_gen := entry.generation
-    entry^ = RHI_D3D11_Texture_Slot{ generation = saved_gen } // Keeps old handles invalid
+    entry^ = D3D11_Texture_Slot{ generation = saved_gen } // Keeps old handles invalid
 }
 
 @(require_results)
-rhi_texture_slot :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (slot: u16, valid: bool) {
-    if rhi == nil || handle == RHI_TEXTURE_NIL do return 0, false
-    slot_idx, gen := rhi_texture_handle_parts(handle)
-    if int(slot_idx) <= 0 || int(slot_idx) >= RHI_TEXTURE_CAPACITY do return 0, false
+texture_slot :: proc(rhi: ^State, handle: Texture_Handle) -> (slot: u16, valid: bool) {
+    if rhi == nil || handle == TEXTURE_NIL do return 0, false
+    slot_idx, gen := texture_handle_parts(handle)
+    if int(slot_idx) <= 0 || int(slot_idx) >= TEXTURE_CAPACITY do return 0, false
     entry := &rhi.textures[slot_idx]
     if !entry.in_use || entry.generation != gen do return 0, false
     return slot_idx, true
 }
 
 @(require_results)
-rhi_texture_info :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (width_px, height_px: u32, filter: RHI_Texture_Filter, valid: bool) {
-    slot_idx, ok := rhi_texture_slot(rhi, handle)
+texture_info :: proc(rhi: ^State, handle: Texture_Handle) -> (width_px, height_px: u32, filter: Texture_Filter, valid: bool) {
+    slot_idx, ok := texture_slot(rhi, handle)
     if !ok do return 0, 0, .Linear, false
     entry := &rhi.textures[slot_idx]
     return entry.width_px, entry.height_px, entry.filter, true
@@ -1084,8 +1084,8 @@ rhi_texture_info :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (width_
 
 // The flags an Image needs to show this texture right.
 @(require_results)
-rhi_texture_prim_flags :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (flags: base.Primitive_Flags) {
-    slot_idx, ok := rhi_texture_slot(rhi, handle)
+texture_prim_flags :: proc(rhi: ^State, handle: Texture_Handle) -> (flags: base.Primitive_Flags) {
+    slot_idx, ok := texture_slot(rhi, handle)
     if !ok do return {}
     if rhi.textures[slot_idx].filter == .Nearest do flags += { .Nearest }
     if rhi.textures[slot_idx].rtv != nil         do flags += { .Premultiplied }
@@ -1093,10 +1093,10 @@ rhi_texture_prim_flags :: proc(rhi: ^RHI_State, handle: RHI_Texture_Handle) -> (
 }
 
 @(require_results)
-rhi_texture_live_count :: proc(rhi: ^RHI_State) -> u32 {
+texture_live_count :: proc(rhi: ^State) -> u32 {
     if rhi == nil do return 0
     count := u32(0)
-    for slot_idx in 1 ..< RHI_TEXTURE_CAPACITY {
+    for slot_idx in 1 ..< TEXTURE_CAPACITY {
         if rhi.textures[slot_idx].in_use do count += 1
     }
     return count
