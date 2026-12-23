@@ -310,13 +310,12 @@ kit_devtools :: proc(app: ^App) {
     ui.overlay_depth       = UI_LAYER_COUNT - 2
     defer ui.overlay_depth = 0
 
-    if ui_overlay(ui, {
-        id            = "__devtools",
-        floating_rect = panel_rect,
-        pad_lp        = { 10, 8 },
-        gap_lp        = 6,
-        flags         = { .Clip_Children },
-        style         = { fill_color = theme.isle, border_color = theme.edge, borders_px = { 0, 0, 0, 1 } },
+    if ui_overlay(ui, panel_rect, {
+        id     = "__devtools",
+        pad_lp = { 10, 8 },
+        gap_lp = 6,
+        flags  = { .Clip_Children },
+        style  = { fill_color = theme.isle, border_color = theme.edge, borders_px = { 0, 0, 0, 1 } },
     }) {
         dt.grip_id = ui_id_from_string(ui, "dt_grip")
         grip      := ui_interact(ui, dt.grip_id, { .Clickable, .Draggable })

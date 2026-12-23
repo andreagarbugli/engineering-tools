@@ -182,7 +182,7 @@ studio_run_bench_canvas :: proc() {
 			fw.prim_reset(&app.prims)
 			fw.ui_begin_frame(ui, app.window, &app.input, &app.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
 			_ = fw.canvas_input(ui, fw.ui_id_from_string(ui, "canvas"), &bench.view, canvas_desc)
-			if fw.ui_box(ui, {
+			if fw.ui_box(ui, .Row, {
 				id               = "canvas",
 				flags            = fw.CANVAS_FLAGS,
 				width            = fw.size_grow(),

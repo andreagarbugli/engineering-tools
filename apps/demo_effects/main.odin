@@ -278,7 +278,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 	// 1. Controls
 	ctrl_rect := fw.UI_Rect{ math.round(state.ctrl_pos_px.x), math.round(state.ctrl_pos_px.y), math.round(ctrl_w), math.round(ctrl_h) }
-	if fw.ui_floating_col(&host.ui, { id = "acrylic_card", floating_rect = ctrl_rect, pad_lp = { 16, 14 }, gap_lp = 9, flags = { .Clip_Children } }) {
+	if fw.ui_floating_col(&host.ui, ctrl_rect, { id = "acrylic_card", pad_lp = { 16, 14 }, gap_lp = 9, flags = { .Clip_Children } }) {
 		attach_glass_backdrop(&host.ui, state.corner_radius, state.frost_blur_lp, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
 
 		hdr_id  := fw.ui_id_from_string(&host.ui, "ctrl_drag")
@@ -336,7 +336,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	} else if lens_sig.hovered {
 		host.ui.desired_cursor = .Hand
 	}
-	if fw.ui_floating_col(&host.ui, { id_override = lens_id, floating_rect = lens_rect, pad_lp = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
+	if fw.ui_floating_col(&host.ui, lens_rect, { id_override = lens_id, pad_lp = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		lens_tint := fw.rgba8(255, 255, 255, 18)
 		attach_glass_backdrop(&host.ui, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, fw.rgba8(255, 255, 255, 85), 28.0)
 		fw.kit_spacer(kit)
@@ -355,7 +355,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	} else if pill_sig.hovered {
 		host.ui.desired_cursor = .Hand
 	}
-	if fw.ui_floating_col(&host.ui, { id_override = pill_id, floating_rect = pill_rect, pad_lp = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
+	if fw.ui_floating_col(&host.ui, pill_rect, { id_override = pill_id, pad_lp = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		pill_tint := fw.rgba8(18, 22, 32, 85) if state.dark_glass else fw.rgba8(255, 255, 255, 70)
 		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_lp * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, fw.rgba8(255, 255, 255, 80), 22.0)
 		if fw.kit_row(kit, { id = "dock_btns", width = fw.size_grow(), height = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {

@@ -511,7 +511,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		}
 		modal_style := fw.style_popover(kit.theme)
 		modal_style.border_color = kit.theme.lime_line
-		if fw.ui_overlay(kit.ui, {id = "demo_modal", floating_rect = modal_rect, pad_lp = {16, 14}, gap_lp = 10, style = modal_style}, modal = true) {
+		if fw.ui_overlay(kit.ui, modal_rect, {id = "demo_modal", pad_lp = {16, 14}, gap_lp = 10, style = modal_style}, modal = true) {
 			fw.kit_heading(kit, "Modal Overlay Active", 14.0)
 			fw.kit_paragraph(kit, "Background buttons and scrolling are occluded automatically while this modal is open. Press Esc or click Close.", .Secondary)
 			fw.kit_spacer(kit)

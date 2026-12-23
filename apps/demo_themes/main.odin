@@ -201,7 +201,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 					fw.kit_switch(kit, "Active", &state.sample_enabled)
 				}
 
-				if fw.kit_well(kit, {id = "well_sample", axis = .Col, width = fw.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
+				if fw.kit_well(kit, {id = "well_sample", width = fw.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
 					fw.kit_mono_f(kit, "Active Theme: %s", THEME_PRESET_NAMES[state.preset], tone = .Accent)
 					fw.kit_mono_f(
 						kit,

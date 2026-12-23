@@ -189,7 +189,7 @@ kit_dock_group :: proc(
     toggle_max    := false
     group_id      := ui_id_from_int(ui, "dock_grp", int(group_idx))
 
-    if ui_floating_col(ui, { id_override = group_id, floating_rect = group.rect, style = pane_style, flags = { .Clip_Children } }) {
+    if ui_floating_col(ui, group.rect, { id_override = group_id, style = pane_style, flags = { .Clip_Children } }) {
         strip_style := UI_Box_Style{
             borders_px   = { 0, 0, 1, 0 },
             border_color = theme.hair,
@@ -992,13 +992,12 @@ kit_dock_workspace :: proc(
 
             pop_rect := ui_popup_rect(ui, dock.add_popup_anchor, { pop_w_px, pop_h_px }, align = .End)
 
-            if ui_overlay(ui, {
-                id            = "dock_add_popup",
-                floating_rect = pop_rect,
-                pad_lp        = { 8, 8 },
-                gap_lp        = 4,
-                style         = style_popover(theme),
-                flags         = { .Clip_Children },
+            if ui_overlay(ui, pop_rect, {
+                id     = "dock_add_popup",
+                pad_lp = { 8, 8 },
+                gap_lp = 4,
+                style  = style_popover(theme),
+                flags  = { .Clip_Children },
             }, modal = true) {
                 kit_mono(kit, "ADD VIEW TO PANE", .Dim, theme.text_lp[.Caption])
                 if ui_row(ui, { id = "add_cols", width = size_grow(), gap_lp = 4 }) {
@@ -1052,7 +1051,7 @@ kit_dock_workspace :: proc(
             }
 
             closes := false
-            if ui_overlay(ui, { id = "dock_settings_popup", floating_rect = pop_rect, style = style_popover(theme), flags = { .Clip_Children } }, modal = true) {
+            if ui_overlay(ui, pop_rect, { id = "dock_settings_popup", style = style_popover(theme), flags = { .Clip_Children } }, modal = true) {
                 head_style := UI_Box_Style{ border_color = theme.menu_edge, borders_px = { 0, 0, 1, 0 } }
                 if ui_row(ui, { id = "head", width = size_grow(), height = size_lp(DOCK_SETTINGS_HEAD_H_LP), pad_lp = { 10, 0 }, cross_align = .Center, style = head_style }) {
                     kit_heading(kit, info.title, theme.text_lp[.Control])

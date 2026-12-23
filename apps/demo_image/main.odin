@@ -213,7 +213,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			border_color = kit.theme.edge2,
 		}
 
-		if fw.ui_box(ui, {
+		if fw.ui_box(ui, .Row, {
 			id_override      = view_id,
 			flags            = fw.CANVAS_FLAGS,
 			width            = fw.size_grow(),

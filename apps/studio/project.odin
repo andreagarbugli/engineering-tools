@@ -266,7 +266,7 @@ studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	text  := fw.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
 
 	closes := false
-	if fw.ui_overlay(ui, {id = "question", floating_rect = rect, pad_lp = {18, 16}, gap_lp = 8, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
+	if fw.ui_overlay(ui, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
 		fw.kit_heading(k, title, t.text_lp[.Body])
 		fw.kit_paragraph(k, text, .Secondary)
 		fw.kit_spacer(k)

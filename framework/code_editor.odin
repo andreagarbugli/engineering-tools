@@ -1058,14 +1058,13 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 	close := false
 
 	if ui_push_container(ui, .Row, {
-		id            = "find_bar",
-		floating_rect = bar,
-		pad_lp        = { 6, 5 },
-		gap_lp        = 4,
-		cross_align   = .Center,
-		flags         = { .Floating, .Clickable, .Clip_Children }, // Clickable: the text below must not get its clicks
-		style         = style,
-	}) {
+		id          = "find_bar",
+		pad_lp      = { 6, 5 },
+		gap_lp      = 4,
+		cross_align = .Center,
+		flags       = { .Clickable, .Clip_Children }, // Clickable: the text below must not get its clicks
+		style       = style,
+	}, floating_rect = bar) {
 		field_id := ui_id_from_string(ui, "find_text")
 		if state.find_focus {
 			if _, laid_out := ui_last_rect(ui, field_id); laid_out {

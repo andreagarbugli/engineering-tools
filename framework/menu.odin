@@ -347,12 +347,11 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
         offset_px, _, _, _ := ui_scroll_info(ui, level.box_id)
         row_y_px := level.rect.y_px + MENU_PAD_LP * scale - offset_px.y
 
-        if ui_overlay(ui, {
-            id_override   = level.box_id,
-            floating_rect = level.rect,
-            pad_lp        = { MENU_PAD_LP, MENU_PAD_LP },
-            flags         = { .Scroll_Y },
-            style         = style_popover(theme),
+        if ui_overlay(ui, level.rect, {
+            id_override = level.box_id,
+            pad_lp      = { MENU_PAD_LP, MENU_PAD_LP },
+            flags       = { .Scroll_Y },
+            style       = style_popover(theme),
         }, modal = true) {
             for &item, row in level.items {
                 row_h_px  := math.round(menu_row_h_lp(theme, &item) * scale)

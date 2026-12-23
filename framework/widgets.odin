@@ -239,7 +239,7 @@ kit_well :: proc(kit: UI_Kit, desc: UI_Box_Desc = {}, loc := #caller_location) -
     well_desc := desc
     well_desc.style  = style_override(style_well(kit.theme), desc.style)
     well_desc.flags += { .Clip_Children }
-    return ui_push_container(kit.ui, well_desc.axis, well_desc, loc)
+    return ui_push_container(kit.ui, .Col, well_desc, loc)
 }
 
 @(deferred_in_out = kit_pop_container)

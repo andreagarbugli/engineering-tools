@@ -140,7 +140,7 @@ test_ui_pointer_goes_to_the_topmost_box :: proc(t: ^testing.T) {
     frame :: proc(rig: ^Test_Rig, clicks: ^Clicks) {
         kit := rig_begin(rig)
         if kit_button(kit, "Below", { width = size_lp(200) }).clicked do clicks.below += 1
-        if ui_overlay(kit.ui, { id = "panel", floating_rect = { 0, 0, 100, 24 } }) {
+        if ui_overlay(kit.ui, { 0, 0, 100, 24 }, { id = "panel" }) {
             if kit_button(kit, "Above", { width = size_lp(60) }).clicked do clicks.above += 1
         }
         rig_end(rig)

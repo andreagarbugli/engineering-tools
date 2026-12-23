@@ -244,13 +244,12 @@ kit_debug_hud :: proc(app: ^App) {
 	ui.overlay_depth    = UI_LAYER_COUNT - 2
 	defer ui.overlay_depth = prev_overlay_depth
 
-	if ui_overlay(ui, {
-		id            = "__debug_hud_panel",
-		floating_rect = hud_rect,
-		pad_lp        = { 10, 8 },
-		gap_lp        = 6,
-		flags         = { .Clip_Children },
-		style         = panel_style,
+	if ui_overlay(ui, hud_rect, {
+		id     = "__debug_hud_panel",
+		pad_lp = { 10, 8 },
+		gap_lp = 6,
+		flags  = { .Clip_Children },
+		style  = panel_style,
 	}) {
 		drag_id  := ui_id_from_string(ui, "__dbg_drag_hdr")
 		drag_sig := ui_interact(ui, drag_id, { .Clickable, .Draggable })

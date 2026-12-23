@@ -298,7 +298,7 @@ studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	rect    := studio_centered_rect(ui, {KEYS_PANEL_W_LP, min(KEYS_PANEL_HEAD_H_LP + f32(row_count) * KEYS_PANEL_ROW_H_LP + margin, room_lp)})
 
 	closes := false
-	if fw.ui_overlay(ui, {id = "keys_panel", floating_rect = rect, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
+	if fw.ui_overlay(ui, rect, {id = "keys_panel", style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
 		if fw.kit_row(k, {id = "head", width = fw.size_grow(), height = fw.size_lp(KEYS_PANEL_HEAD_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
 			fw.kit_heading(k, "Keyboard shortcuts", t.text_lp[.Control])
 			fw.kit_spacer(k)

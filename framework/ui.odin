@@ -169,20 +169,18 @@ UI_Box_Style :: struct {
     text_offset_y_lp: f32,  // e.g. while pressed
 }
 
-// Zero = .Row, .Fit, .Start. Logical px, except floating_rect.
+// Zero = .Fit, .Start. Logical px. What only some containers need, like the axis, is a parameter of theirs.
 UI_Box_Desc :: struct {
-    id:            string,
-    id_override:   UI_Id,        // Instead of `id`, already hashed
-    axis:          UI_Axis,      // Set by ui_row and ui_col
-    width:         UI_Size,
-    height:        UI_Size,
-    min_size_lp:   [2]f32,
-    pad_lp:        [2]f32,       // Horizontal, vertical
-    gap_lp:        f32,
-    cross_align:   UI_Align,
-    floating_rect: UI_Rect,      // Physical px, with .Floating
-    flags:         UI_Box_Flags,
-    style:         UI_Box_Style,
+    id:               string,
+    id_override:      UI_Id,                   // Instead of `id`, already hashed
+    width:            UI_Size,
+    height:           UI_Size,
+    min_size_lp:      [2]f32,
+    pad_lp:           [2]f32,                  // Horizontal, vertical
+    gap_lp:           f32,
+    cross_align:      UI_Align,
+    flags:            UI_Box_Flags,
+    style:            UI_Box_Style,
     custom_draw:      UI_Box_Custom_Draw_Proc, // Above the box's surface, below its children
     custom_draw_data: rawptr,
 }
@@ -198,7 +196,7 @@ UI_Box_Spec :: struct {
     pad_lp:           [2]f32,
     gap_lp:           f32,
     scroll_offset_px: [2]f32,
-    floating_rect:    UI_Rect,
+    floating_rect:    UI_Rect,      // Real px, with .Floating
     style:            UI_Box_Style,
     text:             string,
     custom_draw:      UI_Box_Custom_Draw_Proc,
@@ -998,6 +996,8 @@ ui_end_frame :: proc(ui: ^UI_State) -> (needs_redraw: bool) {
 // UI_BOX_NIL when the table is full: the box and all later ones are skipped and counted.
 ui_push_box :: proc(ui: ^UI_State, spec: UI_Box_Spec) -> i32 {
     assert(ui.parent_depth > 0)
+    assert(spec.floating_rect == {} || .Floating in spec.flags, "floating_rect needs .Floating")
+    assert(spec.axis == .Row || .Wrap_Children not_in spec.flags, ".Wrap_Children only works in a row")
     if ui.box_count >= len(ui.boxes) {
         ui.dropped_box_count += 1
         return UI_BOX_NIL
@@ -1058,23 +1058,33 @@ ui_push_box :: proc(ui: ^UI_State, spec: UI_Box_Spec) -> i32 {
     return idx
 }
 
-@(private)
+// For your own containers: every push needs its ui_pop_parent. ui_box, ui_row and ui_col pop by themselves.
 ui_push_parent :: proc(ui: ^UI_State, box_idx: i32) {
     assert(ui.parent_depth < UI_PARENT_STACK_CAPACITY, "UI_PARENT_STACK_CAPACITY exceeded")
     ui.parent_stack[ui.parent_depth] = box_idx
     ui.parent_depth += 1
 }
 
-@(private)
 ui_pop_parent :: proc(ui: ^UI_State) {
     assert(ui.parent_depth > 1, "UI parent stack underflow")
     ui.parent_depth -= 1
 }
 
-@(private)
-ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc := #caller_location) -> bool {
-    id           := desc.id_override if desc.id_override != UI_ID_NIL else ui_id_from_string(ui, desc.id, loc)
-    flags        := desc.flags | ui_draw_flags_from_style(desc.style)
+// What every container below is made of. Later boxes go into it until ui_pop_parent.
+// `floating_rect` (real px) takes it out of the flow.
+ui_push_container :: proc(
+    ui:            ^UI_State,
+    axis:          UI_Axis,
+    desc:          UI_Box_Desc    = {},
+    loc            := #caller_location,
+    floating_rect: Maybe(UI_Rect) = nil,
+) -> bool {
+    assert(.Floating not_in desc.flags, "pass a floating_rect instead of .Floating")
+    id    := desc.id_override if desc.id_override != UI_ID_NIL else ui_id_from_string(ui, desc.id, loc)
+    flags := desc.flags | ui_draw_flags_from_style(desc.style)
+    rect, is_floating := floating_rect.?
+    if is_floating do flags += { .Floating }
+
     has_scroll_x := .Scroll_X in flags
     has_scroll_y := .Scroll_Y in flags
 
@@ -1114,7 +1124,7 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc :
         pad_lp           = desc.pad_lp,
         gap_lp           = desc.gap_lp,
         scroll_offset_px = scroll_offset,
-        floating_rect    = desc.floating_rect,
+        floating_rect    = rect,
         style            = desc.style,
         custom_draw      = desc.custom_draw,
         custom_draw_data = desc.custom_draw_data,
@@ -1128,9 +1138,15 @@ ui_pop_container :: proc(ui: ^UI_State, _: UI_Box_Desc, _: runtime.Source_Code_L
     if entered do ui_pop_parent(ui)
 }
 
-@(deferred_in_out = ui_pop_container)
-ui_box :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    return ui_push_container(ui, desc.axis, desc, loc)
+@(private = "file")
+ui_pop_box :: proc(ui: ^UI_State, _: UI_Axis, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
+    if entered do ui_pop_parent(ui)
+}
+
+// For an axis that is data, e.g. a panel that stacks when narrow. Else ui_row or ui_col.
+@(deferred_in_out = ui_pop_box)
+ui_box :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(ui, axis, desc, loc)
 }
 
 @(deferred_in_out = ui_pop_container)
@@ -1143,11 +1159,14 @@ ui_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -
     return ui_push_container(ui, .Col, desc, loc)
 }
 
-@(deferred_in_out = ui_pop_container)
-ui_floating_col :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
-    d := desc
-    d.flags += { .Floating }
-    return ui_push_container(ui, .Col, d, loc)
+@(private = "file")
+ui_pop_floating :: proc(ui: ^UI_State, _: UI_Rect, _: UI_Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
+    if entered do ui_pop_parent(ui)
+}
+
+@(deferred_in_out = ui_pop_floating)
+ui_floating_col :: proc(ui: ^UI_State, rect: UI_Rect, desc: UI_Box_Desc = {}, loc := #caller_location) -> bool {
+    return ui_push_container(ui, .Col, desc, loc, rect)
 }
 
 // 0 outside any overlay.
@@ -1173,7 +1192,7 @@ ui_has_modal :: proc(ui: ^UI_State) -> bool {
 }
 
 @(private = "file")
-ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Box_Desc, _: bool, _: runtime.Source_Code_Location, entered: bool) {
+ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Rect, _: UI_Box_Desc, _: bool, _: runtime.Source_Code_Location, entered: bool) {
     if entered {
         assert(ui.overlay_depth > 0, "UI overlay stack underflow")
         ui.overlay_depth -= 1
@@ -1184,17 +1203,15 @@ ui_pop_overlay :: proc(ui: ^UI_State, _: UI_Box_Desc, _: bool, _: runtime.Source
 
 // On top, never clipped by a scroll box. `modal` blocks everything below.
 @(deferred_in_out = ui_pop_overlay)
-ui_overlay :: proc(ui: ^UI_State, desc: UI_Box_Desc = {}, modal := false, loc := #caller_location) -> bool {
-    d := desc
-    d.flags += { .Floating }
+ui_overlay :: proc(ui: ^UI_State, rect: UI_Rect, desc: UI_Box_Desc = {}, modal := false, loc := #caller_location) -> bool {
     ui.overlay_depth += 1
-    if ui.cur_overlay_count < UI_OVERLAY_CAPACITY && d.floating_rect.width_px > 0 && d.floating_rect.height_px > 0 {
-        ui.cur_overlays[ui.cur_overlay_count] = UI_Overlay{ rect = d.floating_rect, layer = ui_layer(ui) }
+    if ui.cur_overlay_count < UI_OVERLAY_CAPACITY && rect.width_px > 0 && rect.height_px > 0 {
+        ui.cur_overlays[ui.cur_overlay_count] = UI_Overlay{ rect = rect, layer = ui_layer(ui) }
         ui.cur_overlay_count += 1
     }
     if modal do ui.cur_modal_layer = max(ui.cur_modal_layer, ui_layer(ui))
     ui_push_parent(ui, UI_BOX_ROOT)
-    if !ui_push_container(ui, .Col, d, loc) {
+    if !ui_push_container(ui, .Col, desc, loc, rect) {
         ui_pop_parent(ui)
         ui.overlay_depth -= 1
         return false
