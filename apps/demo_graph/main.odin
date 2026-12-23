@@ -8,7 +8,7 @@ GRAPH_CANVAS :: fw.Canvas_Desc {
 }
 
 State :: struct {
-	canvas: fw.Canvas_View,
+	canvas_view: fw.Canvas_View,
 }
 
 state: State
@@ -32,7 +32,7 @@ main :: proc() {
 
 
 			id := fw.ui_id_from_string(ui, "canvas")
-			sig := fw.canvas_input(ui, id, &state.canvas, GRAPH_CANVAS)
+			sig := fw.canvas_input(ui, id, &state.canvas_view, GRAPH_CANVAS)
 
 			if fw.ui_col(
 				ui,
@@ -46,16 +46,16 @@ main :: proc() {
 					style = {fill_color = kit.theme.well},
 				},
 			) {
-				m := fw.canvas_map(state.canvas, sig.rect, ui.dpi_scale)
+				m := fw.canvas_map(state.canvas_view, sig.rect, ui.dpi_scale)
 				mouse := fw.canvas_to_world(m, ui.input.mouse_pos_px)
 				fw.kit_mono_f(kit, "mouse:  (%.1f, %.1f)", mouse.x, mouse.y)
 				fw.kit_mono_f(
 					kit,
 					"origin: (%.1f, %.1f)",
-					state.canvas.origin.x,
-					state.canvas.origin.y,
+					state.canvas_view.origin.x,
+					state.canvas_view.origin.y,
 				)
-				fw.kit_mono_f(kit, "zoom:   %.1f %%", state.canvas.lp_per_unit.x * 100)
+				fw.kit_mono_f(kit, "zoom:   %.1f %%", state.canvas_view.lp_per_unit.x * 100)
 			}
 		})
 	}
