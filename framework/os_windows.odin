@@ -353,7 +353,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
 
     case w32.WM_GETMINMAXINFO:
         info      := cast(^w32.MINMAXINFO)uintptr(lparam)
-        client_px := win.min_size_px * win.dpi_scale
+        client_px := win.min_size_lp * win.dpi_scale
         rect      := w32.RECT{ right = i32(client_px.x), bottom = i32(client_px.y) }
         if .Custom_Title_Bar not_in win.flags {
             w32.AdjustWindowRectExForDpi(&rect, w32.WS_OVERLAPPEDWINDOW, w32.FALSE, 0, u32(win.dpi_scale * DPI_BASE))
@@ -649,6 +649,15 @@ os_shutdown :: proc(os: ^OS_State) {
     }
 }
 
+// Logical px of the primary monitor, without the taskbar.
+@(require_results)
+os_screen_free_size_lp :: proc() -> [2]f32 {
+    work: w32.RECT
+    if !w32.SystemParametersInfoW(w32.SPI_GETWORKAREA, 0, &work, 0) do return { 1280, 720 }
+    dpi_scale := f32(w32.GetDpiForSystem()) / DPI_BASE
+    return { f32(work.right - work.left), f32(work.bottom - work.top) } / dpi_scale
+}
+
 @(require_results)
 os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Window_Handle, ok: bool) {
     assert(os != nil)
@@ -676,24 +685,28 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
         gen         = next_gen,
         occupied    = true,
         dpi_scale   = dpi_scale,
-        flags       = ({ .Custom_Title_Bar } if desc.custom_title_bar else {}) + ({ .Asks_To_Close } if desc.asks_to_close else {}),
-        min_size_px = {
-            desc.min_width_px if desc.min_width_px > 0 else OS_WINDOW_WIDTH_MIN_PX,
-            desc.min_height_px if desc.min_height_px > 0 else OS_WINDOW_HEIGHT_MIN_PX,
+        flags       = ({ .Custom_Title_Bar } if .Custom_Title_Bar in desc.options else {}) + ({ .Asks_To_Close } if .Asks_To_Close in desc.options else {}),
+        min_size_lp = {
+            desc.min_width_lp if desc.min_width_lp > 0 else OS_WINDOW_WIDTH_MIN_LP,
+            desc.min_height_lp if desc.min_height_lp > 0 else OS_WINDOW_HEIGHT_MIN_LP,
         },
     }
 
     window_style := w32.WS_OVERLAPPEDWINDOW
     window_ex_style: w32.DWORD = 0
 
+    size_lp := os_screen_free_size_lp() * OS_WINDOW_DEFAULT_FRACTION
+    if desc.width_lp  > 0 do size_lp.x = desc.width_lp
+    if desc.height_lp > 0 do size_lp.y = desc.height_lp
+
     rect := w32.RECT{
         left   = 0,
         top    = 0,
-        right  = i32(desc.width_px  * dpi_scale),
-        bottom = i32(desc.height_px * dpi_scale),
+        right  = i32(size_lp.x * dpi_scale),
+        bottom = i32(size_lp.y * dpi_scale),
     }
     // With a custom title bar the client area is the whole window.
-    if !desc.custom_title_bar {
+    if .Custom_Title_Bar not_in desc.options {
         w32.AdjustWindowRectExForDpi(&rect, window_style, w32.FALSE, window_ex_style, dpi)
     }
 
@@ -738,7 +751,7 @@ os_window_create :: proc(os: ^OS_State, desc: OS_Window_Desc) -> (handle: OS_Win
 
     slot.default_imc = ImmAssociateContext(hwnd, nil)
 
-    if desc.custom_title_bar {
+    if .Custom_Title_Bar in desc.options {
         // 1 px of DWM frame keeps the rounded corners and the shadow.
         margins := W32_DWM_MARGINS{ cyTopHeight = 1 }
         DwmExtendFrameIntoClientArea(hwnd, &margins)

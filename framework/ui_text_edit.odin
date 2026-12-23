@@ -403,8 +403,8 @@ ui_text_edit_step :: proc(
 	id:           UI_Id,
 	sig:          UI_Signal,
 	initial_text: string,
-	pad_x_px:     f32,
-	font_size_px: f32,
+	pad_x_lp:     f32,
+	font_size_lp: f32,
 	font_id:      Font_Id,
 	max_len:      int = UI_TEXT_EDIT_CAPACITY,
 	menu_action:  UI_Edit_Action = .None, // From kit_text_menu
@@ -415,7 +415,7 @@ ui_text_edit_step :: proc(
 	}
 	edit    := &ui.text_edit
 	scale   := ui.dpi_scale
-	font_px := font_size_px * scale
+	font_px := font_size_lp * scale
 
 	owned    := edit.id == id
 	tabbed   := ui.focus_step_event != ui.events.tail
@@ -453,7 +453,7 @@ ui_text_edit_step :: proc(
 	leaving       := owned && (!sig.focused || stepping_away || ui.text_edit_blur)
 
 	res.editing = true
-	text_x0_px := sig.rect.x_px + pad_x_px * scale
+	text_x0_px := sig.rect.x_px + pad_x_lp * scale
 
 	// Click, double click = word, triple click = all, drag
 	if (sig.pressed || by_mouse) && sig.rect.width_px > 0 {
@@ -629,7 +629,7 @@ ui_text_edit_step :: proc(
 	}
 
 	// Keep the caret in view.
-	inner_w_px := max(sig.rect.width_px - pad_x_px * 2 * scale, 1.0)
+	inner_w_px := max(sig.rect.width_px - pad_x_lp * 2 * scale, 1.0)
 	caret_x_px := ui_text_x_for_byte(ui, font_px, ui_text_edit_string(edit), edit.cursor, font_id)
 	if caret_x_px - edit.scroll_x_px > inner_w_px - 2 * scale {
 		edit.scroll_x_px = caret_x_px - (inner_w_px - 2 * scale)
@@ -639,7 +639,7 @@ ui_text_edit_step :: proc(
 	edit.scroll_x_px = max(edit.scroll_x_px, 0)
 
 	ui.text_input_active    = true
-	ui.text_input_pos_px    = { sig.rect.x_px + pad_x_px * scale + caret_x_px - edit.scroll_x_px, sig.rect.y_px }
+	ui.text_input_pos_px    = { sig.rect.x_px + pad_x_lp * scale + caret_x_px - edit.scroll_x_px, sig.rect.y_px }
 	ui.text_input_height_px = sig.rect.height_px
 
 	res.text = ui_text_edit_string(edit)

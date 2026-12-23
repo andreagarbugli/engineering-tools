@@ -15,9 +15,9 @@ import "core:unicode/utf8"
 CODE_LINE_SPANS_MAX       :: 256
 CODE_UNDO_SLAB_BYTES      :: 256 * 1024 // Ring of deleted and inserted text
 CODE_UNDO_COALESCE_MS     :: f64(500.0)
-CODE_DEFAULT_FONT_SIZE_PX :: f32(12.5)
-CODE_MIN_FONT_SIZE_PX     :: f32(8.0)
-CODE_MAX_FONT_SIZE_PX     :: f32(32.0)
+CODE_DEFAULT_FONT_SIZE_LP :: f32(12.5)
+CODE_MIN_FONT_SIZE_LP     :: f32(8.0)
+CODE_MAX_FONT_SIZE_LP     :: f32(32.0)
 CODE_DEFAULT_TAB_SPACES   :: 4
 CODE_TAB_SPACES_MAX       :: 8
 CODE_DRAG_SCROLL_PER_S    :: f32(12.0) // px per second, for each px the mouse is outside
@@ -61,7 +61,7 @@ Kit_Code_Flags :: bit_set[Kit_Code_Flag; u8]
 
 // What the user may change. kit_inspect_struct turns it into a settings panel.
 Kit_Code_Options :: struct {
-	font_size_px: f32  `ui:"Font size,px,min=8,max=32,step=0.5"`, // Also Ctrl+Wheel
+	font_size_lp: f32  `ui:"Font size,px,min=8,max=32,step=0.5"`, // Also Ctrl+Wheel
 	tab_spaces:   int  `ui:"Tab width,,min=1,max=8,step=1"`,
 	line_numbers: bool `ui:"Line numbers"`,
 	current_line: bool `ui:"Highlight current line"`,
@@ -107,7 +107,7 @@ Kit_Code_Editor_State :: struct {
 
 	options:           Kit_Code_Options,
 	max_line_width_lp: f32, // Widest line seen
-	max_line_font_px:  f32, // Font size it was measured with
+	max_line_font_lp:  f32, // Font size it was measured with
 	scroll_id:         UI_Id,
 	scroll_to_caret:   bool,
 
@@ -126,7 +126,7 @@ kit_code_editor_init :: proc(
 	assert(state != nil)
 	state^ = {}
 	state.allocator       = allocator
-	state.options         = { font_size_px = CODE_DEFAULT_FONT_SIZE_PX, tab_spaces = CODE_DEFAULT_TAB_SPACES, current_line = true }
+	state.options         = { font_size_lp = CODE_DEFAULT_FONT_SIZE_LP, tab_spaces = CODE_DEFAULT_TAB_SPACES, current_line = true }
 	state.undo_slab       = make([]u8, CODE_UNDO_SLAB_BYTES, allocator)
 	state.undo_slab_epoch = 1
 	state.clock_start     = time.tick_now()
@@ -578,12 +578,12 @@ kit_code_editor :: proc(
 	}
 	// Clamped here, whoever wrote them.
 	options := &state.options
-	options.font_size_px = clamp(options.font_size_px, CODE_MIN_FONT_SIZE_PX, CODE_MAX_FONT_SIZE_PX)
+	options.font_size_lp = clamp(options.font_size_lp, CODE_MIN_FONT_SIZE_LP, CODE_MAX_FONT_SIZE_LP)
 	options.tab_spaces   = clamp(options.tab_spaces, 1, CODE_TAB_SPACES_MAX)
-	if state.max_line_font_px > 0 do state.max_line_width_lp *= options.font_size_px / state.max_line_font_px
-	state.max_line_font_px = options.font_size_px
+	if state.max_line_font_lp > 0 do state.max_line_width_lp *= options.font_size_lp / state.max_line_font_lp
+	state.max_line_font_lp = options.font_size_lp
 
-	font_px        := options.font_size_px * scale
+	font_px        := options.font_size_lp * scale
 	line_height_px := math.round(font_px * 1.45)
 	line_height_lp := line_height_px / scale
 	read_only      := .Read_Only in desc.flags
@@ -596,7 +596,7 @@ kit_code_editor :: proc(
 		for count_tmp := line_count; count_tmp >= 100; count_tmp /= 10 {
 			digits += 1
 		}
-		gutter_w_lp = f32(digits) * (options.font_size_px * 0.62) + 20.0
+		gutter_w_lp = f32(digits) * (options.font_size_lp * 0.62) + 20.0
 	}
 	gutter_w_px  := math.round(gutter_w_lp * scale)
 	text_pad_x   := math.round(8.0 * scale)
@@ -611,7 +611,7 @@ kit_code_editor :: proc(
 			fill_color   = theme.well,
 			border_color = theme.edge,
 			borders_px   = borders_all(1),
-			radii_px     = radii_all(theme.radius_well_px),
+			radii_lp     = radii_all(theme.radius_well_lp),
 		}
 	}
 
@@ -627,7 +627,7 @@ kit_code_editor :: proc(
 	}
 
 	if signal.hovered && ui.input.wheel_delta.y != 0 && (ui_primary_modifier() in ui.input.modifiers) {
-		options.font_size_px = clamp(options.font_size_px + ui.input.wheel_delta.y, CODE_MIN_FONT_SIZE_PX, CODE_MAX_FONT_SIZE_PX)
+		options.font_size_lp = clamp(options.font_size_lp + ui.input.wheel_delta.y, CODE_MIN_FONT_SIZE_LP, CODE_MAX_FONT_SIZE_LP)
 		ui.input.wheel_delta.y = 0 // No scrolling at the same time
 		ui_request_redraw(ui)
 	}
@@ -1021,7 +1021,7 @@ kit_code_editor :: proc(
 		// An empty box with the size of the whole document.
 		_ = ui_push_box(ui, {
 			id   = ui_id_from_string(ui, "__code_sizer"),
-			size = { size_px(code_content_width_lp(state, gutter_w_lp)), size_px(total_content_h_lp) },
+			size = { size_lp(code_content_width_lp(state, gutter_w_lp)), size_lp(total_content_h_lp) },
 		})
 
 		kit_scrollbar_overlay(kit, editor_id, { .Scroll_X, .Scroll_Y })
@@ -1060,8 +1060,8 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 	if ui_push_container(ui, .Row, {
 		id            = "find_bar",
 		floating_rect = bar,
-		pad_px        = { 6, 5 },
-		gap_px        = 4,
+		pad_lp        = { 6, 5 },
+		gap_lp        = 4,
 		cross_align   = .Center,
 		flags         = { .Floating, .Clickable, .Clip_Children }, // Clickable: the text below must not get its clicks
 		style         = style,
@@ -1085,7 +1085,7 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: UI_
 			_ = code_find_step(state, 0)
 		}
 		if state.find_count_rev != state.buf.revision do code_find_recount(state)
-		kit_mono_f(kit, "%d", state.find_count, tone = .Dim if state.find_count > 0 else .Accent, size_px = 11)
+		kit_mono_f(kit, "%d", state.find_count, tone = .Dim if state.find_count > 0 else .Accent, size_lp = 11)
 		if kit_icon_button(kit, "find_prev", .Chevron_Up, { variant = .Ghost, size = .Sm, tooltip = "Previous match (Ctrl+Shift+G)" }).clicked   do step = -1
 		if kit_icon_button(kit, "find_next", .Chevron_Down, { variant = .Ghost, size = .Sm, tooltip = "Next match (Ctrl+G)" }).clicked do step = +1
 		if kit_icon_button(kit, "find_close", .Close, { variant = .Ghost, size = .Sm }).clicked       do close = true

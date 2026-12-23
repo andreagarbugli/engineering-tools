@@ -147,7 +147,7 @@ bench_push_input :: proc(app: ^fw.App, frame: int) {
 studio_run_bench_canvas :: proc() {
 	app := new(fw.App)
 	defer free(app)
-	if !fw.app_init(app, {width_px = 640, height_px = 360, title = "Bench", prim_capacity = BENCH_CANVAS_PRIMS_MAX}) {
+	if !fw.app_init(app, {width = fw.size_lp(640), height = fw.size_lp(360), title = "Bench", prim_capacity = BENCH_CANVAS_PRIMS_MAX}) {
 		fmt.eprintln("bench: app_init failed")
 		return
 	}

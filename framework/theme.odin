@@ -13,38 +13,38 @@ Theme_Kind :: enum u8 {
 
 // 0 -> default.
 UI_Metrics :: struct {
-	wheel_scroll_step_px:   f32, // 36 px
-	scrollbar_gutter_px:    f32, // 10 px
-	scrollbar_min_thumb_px: f32, // 20 px
-	drag_threshold_px:      f32, // 6 px
-	table_x_scroll_pad_px:  f32, // 0 -> depends on the scrollbar
+	wheel_scroll_step_lp:   f32, // 36 px
+	scrollbar_gutter_lp:    f32, // 10 px
+	scrollbar_min_thumb_lp: f32, // 20 px
+	drag_threshold_lp:      f32, // 6 px
+	table_x_scroll_pad_lp:  f32, // 0 -> depends on the scrollbar
 }
 
 @(require_results)
-ui_metric_wheel_step_px :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.wheel_scroll_step_px if metrics.wheel_scroll_step_px > 0 else UI_WHEEL_SCROLL_STEP_PX
+ui_metric_wheel_step_lp :: proc(metrics: UI_Metrics) -> f32 {
+	return metrics.wheel_scroll_step_lp if metrics.wheel_scroll_step_lp > 0 else UI_WHEEL_SCROLL_STEP_LP
 }
 
 @(require_results)
-ui_metric_scrollbar_gutter_px :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.scrollbar_gutter_px if metrics.scrollbar_gutter_px > 0 else UI_SCROLLBAR_GUTTER_PX
+ui_metric_scrollbar_gutter_lp :: proc(metrics: UI_Metrics) -> f32 {
+	return metrics.scrollbar_gutter_lp if metrics.scrollbar_gutter_lp > 0 else UI_SCROLLBAR_GUTTER_LP
 }
 
 @(require_results)
-ui_metric_scrollbar_min_thumb_px :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.scrollbar_min_thumb_px if metrics.scrollbar_min_thumb_px > 0 else UI_SCROLLBAR_MIN_THUMB_PX
+ui_metric_scrollbar_min_thumb_lp :: proc(metrics: UI_Metrics) -> f32 {
+	return metrics.scrollbar_min_thumb_lp if metrics.scrollbar_min_thumb_lp > 0 else UI_SCROLLBAR_MIN_THUMB_LP
 }
 
 @(require_results)
-ui_metric_drag_threshold_px :: proc(metrics: UI_Metrics) -> f32 {
-	return metrics.drag_threshold_px if metrics.drag_threshold_px > 0 else UI_DRAG_THRESHOLD_PX
+ui_metric_drag_threshold_lp :: proc(metrics: UI_Metrics) -> f32 {
+	return metrics.drag_threshold_lp if metrics.drag_threshold_lp > 0 else UI_DRAG_THRESHOLD_LP
 }
 
 @(require_results)
-ui_metric_table_x_scroll_pad_px :: proc(metrics: UI_Metrics, scrollbar_mode: UI_Scrollbar_Mode) -> f32 {
-	if metrics.table_x_scroll_pad_px > 0 do return metrics.table_x_scroll_pad_px
+ui_metric_table_x_scroll_pad_lp :: proc(metrics: UI_Metrics, scrollbar_mode: UI_Scrollbar_Mode) -> f32 {
+	if metrics.table_x_scroll_pad_lp > 0 do return metrics.table_x_scroll_pad_lp
 	if scrollbar_mode == .Gutter do return 0.0
-	return ui_metric_scrollbar_gutter_px(metrics) + 2.0
+	return ui_metric_scrollbar_gutter_lp(metrics) + 2.0
 }
 
 // Every button, tab and menu row takes its look from UI_Theme.controls.
@@ -159,20 +159,20 @@ UI_Theme :: struct {
     controls:             [UI_Control_Role][UI_Control_State]UI_Surface,
 
     // Logical px
-    text_px:              [UI_Text_Role]f32,
-    control_h_px:         [Kit_Size]f32,
-    gap_px:               f32,
-    radius_panel_px:      f32,
-    radius_popup_px:      f32,
-    radius_key_px:        f32,
-    radius_well_px:       f32,
-    radius_item_px:       f32, // Rows and small inner boxes
+    text_lp:              [UI_Text_Role]f32,
+    control_h_lp:         [Kit_Size]f32,
+    gap_lp:               f32,
+    radius_panel_lp:      f32,
+    radius_popup_lp:      f32,
+    radius_key_lp:        f32,
+    radius_well_lp:       f32,
+    radius_item_lp:       f32, // Rows and small inner boxes
 
     // 0 = flat
-    key_shadow_blur_px:   f32,
+    key_shadow_blur_lp:   f32,
     key_shadow_offset_y:  f32,
-    key_inset_px:         f32,
-    well_inset_px:        f32,
+    key_inset_lp:         f32,
+    well_inset_lp:        f32,
     text_gamma:           f32,
     metrics:              UI_Metrics,
 }
@@ -334,18 +334,18 @@ theme_make_dark :: proc() -> UI_Theme {
         code_number         = hex_rgba(0x8fd8de),
         code_directive      = hex_rgba(0x64d2a3),
 
-        text_px             = { .Caption = 10.5, .Small = 11.5, .Control = 12.0, .Body = 12.5, .Title = 13.0 },
-        control_h_px        = { .Sm = 20.0, .Md = 24.0, .Lg = 30.0 },
-        gap_px              = 6.0,
-        radius_panel_px     = 8.0,
-        radius_popup_px     = 6.0,
-        radius_key_px       = 5.0,
-        radius_well_px      = 5.0,
-        radius_item_px      = 4.0,
-        key_shadow_blur_px  = 2.0,
+        text_lp             = { .Caption = 10.5, .Small = 11.5, .Control = 12.0, .Body = 12.5, .Title = 13.0 },
+        control_h_lp        = { .Sm = 20.0, .Md = 24.0, .Lg = 30.0 },
+        gap_lp              = 6.0,
+        radius_panel_lp     = 8.0,
+        radius_popup_lp     = 6.0,
+        radius_key_lp       = 5.0,
+        radius_well_lp      = 5.0,
+        radius_item_lp      = 4.0,
+        key_shadow_blur_lp  = 2.0,
         key_shadow_offset_y = 1.0,
-        key_inset_px        = 1.0,
-        well_inset_px       = 2.0,
+        key_inset_lp        = 1.0,
+        well_inset_lp       = 2.0,
         text_gamma          = 0.78,
     }
 
@@ -513,18 +513,18 @@ theme_is_dark :: proc(theme: ^UI_Theme) -> bool {
 }
 
 // One number for all corners keeps them in proportion.
-theme_set_radius :: proc(theme: ^UI_Theme, radius_px: f32) {
-    theme.radius_key_px   = radius_px
-    theme.radius_well_px  = radius_px
-    theme.radius_item_px  = max(radius_px - 1.0, 0)
-    theme.radius_popup_px = radius_px + 1.0 if radius_px > 0 else 0
-    theme.radius_panel_px = radius_px + 3.0 if radius_px > 0 else 0
+theme_set_radius :: proc(theme: ^UI_Theme, radius_lp: f32) {
+    theme.radius_key_lp   = radius_lp
+    theme.radius_well_lp  = radius_lp
+    theme.radius_item_lp  = max(radius_lp - 1.0, 0)
+    theme.radius_popup_lp = radius_lp + 1.0 if radius_lp > 0 else 0
+    theme.radius_panel_lp = radius_lp + 3.0 if radius_lp > 0 else 0
 }
 
 // Fully round (switch, badge), unless the theme is square.
 @(require_results)
-theme_round_px :: proc(theme: ^UI_Theme, height_px: f32) -> f32 {
-    return height_px * 0.5 if theme.radius_key_px > 0 else 0
+theme_round_lp :: proc(theme: ^UI_Theme, height_lp: f32) -> f32 {
+    return height_lp * 0.5 if theme.radius_key_lp > 0 else 0
 }
 
 // No gradient, shadow or inset line, tight corners.
@@ -537,10 +537,10 @@ theme_apply_flat :: proc(theme: ^UI_Theme) {
         }
     }
     theme.well2               = theme.well
-    theme.key_shadow_blur_px  = 0
+    theme.key_shadow_blur_lp  = 0
     theme.key_shadow_offset_y = 0
-    theme.key_inset_px        = 0
-    theme.well_inset_px       = 0
+    theme.key_inset_lp        = 0
+    theme.well_inset_lp       = 0
     theme_set_radius(theme, 2.0)
 }
 

@@ -346,8 +346,8 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	if !fw.app_init(
 		&app.host,
 		{
-			width_px      = f32(SHOT_W),
-			height_px     = f32(SHOT_H),
+			width         = fw.size_lp(f32(SHOT_W)),
+			height        = fw.size_lp(f32(SHOT_H)),
 			title         = "Shot",
 			theme_kind    = theme_kind,
 			prim_capacity = STUDIO_PRIM_COUNT_MAX,
@@ -418,7 +418,7 @@ studio_run_bench :: proc(instance_count: int) {
 	defer free(app)
 	if !fw.app_init(
 		app,
-		{width_px = 640, height_px = 360, title = "Bench", prim_capacity = cap_u32},
+		{width = fw.size_lp(640), height = fw.size_lp(360), title = "Bench", prim_capacity = cap_u32},
 	) {
 		fmt.eprintln("bench: app_init failed")
 		return
@@ -553,14 +553,13 @@ main :: proc() {
 	if fw.app_init(
 		&app.host,
 		{
-			width_px         = 1280,
-			height_px        = 720,
+			width            = fw.size_lp(1280),
+			height           = fw.size_lp(720),
 			title            = "Engineering Tools",
 			theme_kind       = app.theme_kind,
 			devtools         = .Always,
 			debug_hud_key    = STUDIO_ACTIONS[.Devtools].keys[0].key,
-			custom_title_bar = true,
-			asks_to_close    = true,
+			options          = {.Custom_Title_Bar, .Asks_To_Close},
 			prim_capacity    = STUDIO_PRIM_COUNT_MAX,
 		},
 	) {

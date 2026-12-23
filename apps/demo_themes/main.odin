@@ -31,8 +31,8 @@ THEME_PRESET_NAMES := [Theme_Preset]string{
 Theme_Demo_State :: struct {
 	preset:         Theme_Preset,
 	flat_mode:      bool,
-	radius_px:      f32,
-	shadow_blur_px: f32,
+	radius_lp:      f32,
+	shadow_blur_lp: f32,
 	sample_name:    fw.Text_Buf(64),
 	sample_port:    u32,
 	sample_enabled: bool,
@@ -111,24 +111,24 @@ build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
 		fw.theme_apply_flat(&theme)
 	}
 	is_retro := state.preset == .Retro_Win95
-	fw.theme_set_radius(&theme, 0 if is_retro else state.radius_px)
-	theme.key_shadow_blur_px = 0 if is_retro || state.flat_mode else state.shadow_blur_px
+	fw.theme_set_radius(&theme, 0 if is_retro else state.radius_lp)
+	theme.key_shadow_blur_lp = 0 if is_retro || state.flat_mode else state.shadow_blur_lp
 	return theme
 }
 
 draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: fw.Color_Rgba8_Packed) {
-	if fw.kit_row(kit, {id = label, gap_px = 6, cross_align = .Center}) {
+	if fw.kit_row(kit, {id = label, gap_lp = 6, cross_align = .Center}) {
 		_ = fw.ui_push_box(
 			kit.ui,
 			{
 				id    = fw.ui_id_from_string(kit.ui, "__sw"),
 				flags = {.Draw_Background, .Draw_Border},
-				size  = {fw.size_px(18), fw.size_px(18)},
+				size  = {fw.size_lp(18), fw.size_lp(18)},
 				style = fw.UI_Box_Style{
 					fill_color   = color,
 					border_color = kit.theme.edge2,
 					borders_px   = fw.borders_all(1),
-					radii_px     = fw.radii_all(4),
+					radii_lp     = fw.radii_all(4),
 				},
 			},
 		)
@@ -148,7 +148,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 	host.theme = build_preset_theme(state)
 	kit := fw.app_kit(host)
 
-	if fw.kit_scroll_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = {20, 18}, gap_px = 14}) {
+	if fw.kit_scroll_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {20, 18}, gap_lp = 14}) {
 		fw.kit_heading(kit, "User-Space Theme Studio", 18.0)
 		fw.kit_paragraph(
 			kit,
@@ -156,9 +156,9 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 			.Secondary,
 		)
 
-		if fw.kit_card(kit, {id = "presets", width = fw.size_grow(), pad_px = {12, 10}, gap_px = 10}) {
+		if fw.kit_card(kit, {id = "presets", width = fw.size_grow(), pad_lp = {12, 10}, gap_lp = 10}) {
 			fw.kit_heading(kit, "Theme Presets", 13.0)
-			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 				for preset in Theme_Preset {
 					is_selected := state.preset == preset
 					if fw.kit_button(kit, THEME_PRESET_NAMES[preset], {size = .Sm, selected = is_selected}).clicked {
@@ -166,23 +166,23 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 					}
 				}
 			}
-			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_px = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
+			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_switch(kit, "Flat Surface Mode", &state.flat_mode)
-				if fw.kit_row(kit, {id = "rad_grp", gap_px = 8, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "rad_grp", gap_lp = 8, cross_align = .Center}) {
 					fw.kit_label(kit, "Radius", .Dim)
-					_ = fw.kit_slider(kit, "rad_slider", &state.radius_px, f32(0.0), f32(12.0), "%.0fpx", fw.size_px(150))
+					_ = fw.kit_slider(kit, "rad_slider", &state.radius_lp, f32(0.0), f32(12.0), "%.0fpx", fw.size_lp(150))
 				}
-				if fw.kit_row(kit, {id = "shd_grp", gap_px = 8, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "shd_grp", gap_lp = 8, cross_align = .Center}) {
 					fw.kit_label(kit, "Shadow", .Dim)
-					_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_px, f32(0.0), f32(16.0), "%.0fpx", fw.size_px(150))
+					_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_lp, f32(0.0), f32(16.0), "%.0fpx", fw.size_lp(150))
 				}
 			}
 		}
 
-		if fw.kit_row(kit, {id = "preview_split", width = fw.size_grow(), gap_px = 14}) {
-			if fw.kit_card(kit, {id = "controls_card", width = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
+		if fw.kit_row(kit, {id = "preview_split", width = fw.size_grow(), gap_lp = 14}) {
+			if fw.kit_card(kit, {id = "controls_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
 				fw.kit_heading(kit, "Live Controls Preview", 13.0)
-				if fw.kit_row(kit, {id = "btn_row", width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+				if fw.kit_row(kit, {id = "btn_row", width = fw.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 					if fw.kit_button_f(kit, "Primary (%d)", state.click_count, desc = {variant = .Primary}).clicked {
 						state.click_count += 1
 					}
@@ -195,24 +195,24 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 				fw.kit_label(kit, "Endpoint Name", .Secondary)
 				_ = fw.kit_text_field(kit, "ep_name", &state.sample_name)
 
-				if fw.kit_row(kit, {id = "port_row", width = fw.size_grow(), gap_px = 10, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "port_row", width = fw.size_grow(), gap_lp = 10, cross_align = .Center}) {
 					fw.kit_label(kit, "TCP Port", .Secondary)
 					_ = fw.kit_int_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", fw.size_grow())
 					fw.kit_switch(kit, "Active", &state.sample_enabled)
 				}
 
-				if fw.kit_well(kit, {id = "well_sample", axis = .Col, width = fw.size_grow(), pad_px = {10, 8}, gap_px = 4}) {
+				if fw.kit_well(kit, {id = "well_sample", axis = .Col, width = fw.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
 					fw.kit_mono_f(kit, "Active Theme: %s", THEME_PRESET_NAMES[state.preset], tone = .Accent)
 					fw.kit_mono_f(
 						kit,
 						"radius=%.0fpx  shadow=%.0fpx  inset=%.0fpx",
-						kit.theme.radius_key_px, kit.theme.key_shadow_blur_px, kit.theme.key_inset_px,
+						kit.theme.radius_key_lp, kit.theme.key_shadow_blur_lp, kit.theme.key_inset_lp,
 						tone = .Dim,
 					)
 				}
 			}
 
-			if fw.kit_card(kit, {id = "swatch_card", width = fw.size_px(240), pad_px = {14, 12}, gap_px = 8}) {
+			if fw.kit_card(kit, {id = "swatch_card", width = fw.size_lp(240), pad_lp = {14, 12}, gap_lp = 8}) {
 				fw.kit_heading(kit, "Token Swatches", 13.0)
 				draw_swatch(kit, "ground", kit.theme.ground)
 				draw_swatch(kit, "isle", kit.theme.isle)
@@ -230,7 +230,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 980, height_px = 600, title = "Demo — Theme Studio", quit_on_escape = true, devtools = .Always}) {
+	if !fw.app_init(&host, {width = fw.size_lp(980), height = fw.size_lp(600), title = "Demo — Theme Studio", options = {.Quit_On_Escape}, devtools = .Always}) {
 		fmt.eprintln("demo_themes: app_init failed")
 		return
 	}
@@ -238,8 +238,8 @@ main :: proc() {
 
 	state := Theme_Demo_State{
 		preset         = .Nord,
-		radius_px      = 6.0,
-		shadow_blur_px = 6.0,
+		radius_lp      = 6.0,
+		shadow_blur_lp = 6.0,
 		sample_name    = fw.text_buf_make(64, "plc-gateway.internal"),
 		sample_port    = 4840,
 		sample_enabled = true,

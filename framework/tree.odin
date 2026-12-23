@@ -33,8 +33,8 @@ Kit_Tree_Flags :: bit_set[Kit_Tree_Flag; u8]
 
 Kit_Tree_Desc :: struct {
 	flags:          Kit_Tree_Flags,
-	row_height_px:  f32,    // 0 -> 22
-	indent_step_px: f32,    // 0 -> 14
+	row_height_lp:  f32,    // 0 -> 22
+	indent_step_lp: f32,    // 0 -> 14
 }
 
 Kit_Tree_Result :: struct {
@@ -98,12 +98,12 @@ kit_tree :: proc(
 	theme          := kit.theme
 	ui             := kit.ui
 	scale          := ui.dpi_scale
-	row_height_px  := desc.row_height_px if desc.row_height_px > 0 else 22.0
-	indent_step_px := desc.indent_step_px if desc.indent_step_px > 0 else 14.0
+	row_height_lp  := desc.row_height_lp if desc.row_height_lp > 0 else 22.0
+	indent_step_lp := desc.indent_step_lp if desc.indent_step_lp > 0 else 14.0
 
 	if kit_scroll_col(kit, {id = id_str, width = size_grow(), height = size_grow()}, loc) {
 		scroll_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
-		visible_range := kit_list_range(ui, scroll_id, len(rows), row_height_px)
+		visible_range := kit_list_range(ui, scroll_id, len(rows), row_height_lp)
 		has_focus     := len(rows) > 0 && ui_focusable(ui, scroll_id)
 
 		_, _, tree_px, _ := ui_scroll_info(ui, scroll_id)
@@ -111,12 +111,12 @@ kit_tree :: proc(
 		guides           := make([]Tree_Guides, visible_range.last_row - visible_range.first_row, context.temp_allocator)
 		group_first, group_last, group_level := tree_selected_group(rows, visible_range, selected_id)
 
-		if visible_range.top_spacer_px > 0 {
+		if visible_range.top_spacer_lp > 0 {
 			_ = ui_push_box(
 				ui,
 				{
 					id   = ui_id_from_string(ui, "__tree_top"),
-					size = {size_px(1), size_px(visible_range.top_spacer_px)},
+					size = {size_lp(1), size_lp(visible_range.top_spacer_lp)},
 				},
 			)
 		}
@@ -137,7 +137,7 @@ kit_tree :: proc(
 			if row_signal.hovered_within do result.hovered_id = row.id
 
 			row_style := UI_Box_Style{
-				radii_px = radii_all(theme.radius_item_px),
+				radii_lp = radii_all(theme.radius_item_lp),
 			}
 			if is_selected {
 				row_style.fill_color = theme.sel1
@@ -153,7 +153,7 @@ kit_tree :: proc(
 			row_guides^ = Tree_Guides{
 				color        = color_with_alpha(theme.dim, 80), // Shows on the selected row too
 				active_color = color_with_alpha(theme.lime_line, 170),
-				step_lp      = indent_step_px,
+				step_lp      = indent_step_lp,
 				level_count  = 0 if .Hide_Guides in desc.flags else i32(row.depth),
 				active_level = group_level if row_idx >= group_first && row_idx < group_last else -1,
 			}
@@ -163,9 +163,9 @@ kit_tree :: proc(
 				{
 					id_override      = row_id,
 					width            = size_grow(),
-					height           = size_px(row_height_px),
-					pad_px           = {TREE_PAD_X_LP, 0},
-					gap_px           = TREE_GAP_LP,
+					height           = size_lp(row_height_lp),
+					pad_lp           = {TREE_PAD_X_LP, 0},
+					gap_lp           = TREE_GAP_LP,
 					cross_align      = .Center,
 					flags            = {.Clickable, .Clip_Children},
 					style            = row_style,
@@ -179,7 +179,7 @@ kit_tree :: proc(
 						ui,
 						{
 							id   = ui_id_from_string(ui, "__indent"),
-							size = {size_px(max(f32(row.depth) * indent_step_px - TREE_GAP_LP, 0)), size_px(1)},
+							size = {size_lp(max(f32(row.depth) * indent_step_lp - TREE_GAP_LP, 0)), size_lp(1)},
 						},
 					)
 				}
@@ -197,11 +197,11 @@ kit_tree :: proc(
 						{
 							id    = chevron_id,
 							flags = {.Clickable, .Draw_Text},
-							size  = {size_px(TREE_CHEVRON_W_LP), size_px(16)},
+							size  = {size_lp(TREE_CHEVRON_W_LP), size_lp(16)},
 							text  = ui_icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
 							style = UI_Box_Style{
 								font_id       = .Icons,
-								font_size_px  = 13.0,
+								font_size_lp  = 13.0,
 								text_centered = true,
 								text_color    = theme.ink if chevron_signal.hovered else theme.dim,
 							},
@@ -212,7 +212,7 @@ kit_tree :: proc(
 						ui,
 						{
 							id   = ui_id_from_string(ui, "__leaf_pad"),
-							size = {size_px(TREE_CHEVRON_W_LP), size_px(16)},
+							size = {size_lp(TREE_CHEVRON_W_LP), size_lp(16)},
 						},
 					)
 				}
@@ -222,11 +222,11 @@ kit_tree :: proc(
 					{
 						id    = ui_id_from_string(ui, "__label"),
 						flags = {.Draw_Text, .Clip_Children},
-						size  = {size_grow(), size_px(row_height_px)},
+						size  = {size_grow(), size_lp(row_height_lp)},
 						text  = row.label,
 						style = UI_Box_Style{
 							font_id        = .Sans_500 if (is_selected || .HasChildren in row.flags) else .Sans_400,
-							font_size_px   = theme.text_px[.Control],
+							font_size_lp   = theme.text_lp[.Control],
 							text_vcentered = true,
 							text_overflow  = .Ellipsis,
 							text_color     = theme.lime_line if is_selected else (theme.ink if .HasChildren in row.flags else theme.ink2),
@@ -235,7 +235,7 @@ kit_tree :: proc(
 				)
 
 				if len(row.badge) > 0 && has_badge_room {
-					kit_mono(kit, row.badge, .Dim, theme.text_px[.Caption])
+					kit_mono(kit, row.badge, .Dim, theme.text_lp[.Caption])
 				}
 				// Room for the scrollbar, or it covers the badges.
 				if ui.scrollbar_mode != .Gutter {
@@ -243,25 +243,25 @@ kit_tree :: proc(
 						ui,
 						{
 							id   = ui_id_from_string(ui, "__scroll_pad"),
-							size = {size_px(ui_metric_scrollbar_gutter_px(theme.metrics)), size_px(1)},
+							size = {size_lp(ui_metric_scrollbar_gutter_lp(theme.metrics)), size_lp(1)},
 						},
 					)
 				}
 			}
 		}
 
-		if visible_range.bot_spacer_px > 0 {
+		if visible_range.bot_spacer_lp > 0 {
 			_ = ui_push_box(
 				ui,
 				{
 					id   = ui_id_from_string(ui, "__tree_bot"),
-					size = {size_px(1), size_px(visible_range.bot_spacer_px)},
+					size = {size_lp(1), size_lp(visible_range.bot_spacer_lp)},
 				},
 			)
 		}
 
 		if has_focus {
-			row_h_phys := row_height_px * max(scale, 0.25)
+			row_h_phys := row_height_lp * max(scale, 0.25)
 			_, _, view_px, _ := ui_scroll_info(ui, scroll_id)
 			page_rows  := max(int(view_px.y / row_h_phys) - 1, 1)
 			cur_idx := -1

@@ -5,9 +5,6 @@ import "core:fmt"
 import "core:mem"
 import "core:time"
 
-APP_DEFAULT_WIDTH_PX  :: f32(1280.0)
-APP_DEFAULT_HEIGHT_PX :: f32(720.0)
-
 APP_OCCLUDED_WAIT_MS        :: 100
 APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
 APP_STARTUP_STEP_COUNT      :: 15     // After these, or when first idle, start-up is over
@@ -22,21 +19,26 @@ Devtools_Access :: enum u8 {
     Never,
 }
 
+App_Option :: enum u8 {
+    Quit_On_Escape,    // If nothing in the UI used it
+    Custom_Title_Bar,  // Draw it with kit_title_bar
+    Asks_To_Close,     // See app_take_close_request
+    No_Driver_Threads, // Less memory, slower first start
+    Show_Debug_Hud,    // Open from the start, where allowed
+}
+App_Options :: bit_set[App_Option; u8]
+
 App_Desc :: struct {
-    width_px:          f32,
-    height_px:         f32,
-    title:             string,
-    prim_capacity:     u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
-    no_driver_threads: bool,       // Less memory, slower first start
-    ui:                UI_Desc,    // 0 -> default
-    theme_kind:        Theme_Kind, // Ignored if `theme` is set
-    theme:             UI_Theme,
-    devtools:          Devtools_Access,
-    show_debug_hud:    bool,       // Open from the start, where allowed
-    debug_hud_key:     Key_Code,   // .None -> .F11
-    quit_on_escape:    bool,       // If nothing in the UI used it
-    custom_title_bar:  bool,       // Draw it with kit_title_bar
-    asks_to_close:     bool,       // See app_take_close_request
+    title:         string,
+    width:         UI_Size,    // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
+    height:        UI_Size,
+    options:       App_Options,
+    prim_capacity: u32,        // 0 -> PRIM_COUNT_INTERACTIVE_MAX
+    ui:            UI_Desc,    // 0 -> default
+    theme_kind:    Theme_Kind, // Ignored if `theme` is set
+    theme:         UI_Theme,
+    devtools:      Devtools_Access,
+    debug_hud_key: Key_Code,   // .None -> .F11
 }
 
 App_Frame_Proc :: #type proc(app: ^App, user_data: rawptr)
@@ -47,7 +49,6 @@ App_Flag :: enum u8 {
     Ram_Pages_Released, // The same
     In_Live_Resize,
     Devtools_Allowed,
-    Quit_On_Escape,
     In_Frame,
 }
 App_Flags :: bit_set[App_Flag; u8]
@@ -74,6 +75,7 @@ App :: struct {
     cpu_last_duration: time.Duration,
     frame_alloc_count: int, // Optional, for the HUD
 
+    options:           App_Options,
     flags:             App_Flags,
     startup_steps:     u8, // Left until start-up counts as over
 
@@ -135,11 +137,24 @@ app_recover_device :: proc(app: ^App) -> bool {
     return false
 }
 
+// Logical px for the OS layer. 0 = the platform decides.
+@(private = "file", require_results)
+app_window_lp :: proc(size: UI_Size, free_lp: f32) -> f32 {
+    switch size.kind {
+    case .Fit:      return 0
+    case .Fixed_Lp: return size.value
+    case .Percent:  return size.value * free_lp
+    case .Grow:     return free_lp
+    }
+    return 0
+}
+
 @(require_results)
 app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (ok: bool) {
     assert(app != nil)
     mem.zero_item(app)
     app.ui_zoom = 1.0
+    app.options = desc.options
     if desc.theme.ground != 0 {
         app.theme = desc.theme
     } else {
@@ -152,12 +167,16 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     if !os_init(&app.os) do return false
     defer if !ok do os_shutdown(&app.os)
 
+    window_options: OS_Window_Options
+    if .Custom_Title_Bar in desc.options do window_options += { .Custom_Title_Bar }
+    if .Asks_To_Close    in desc.options do window_options += { .Asks_To_Close }
+
+    free_lp := os_screen_free_size_lp()
     win, win_ok := os_window_create(&app.os, OS_Window_Desc{
-        width_px         = desc.width_px if desc.width_px > 0 else APP_DEFAULT_WIDTH_PX,
-        height_px        = desc.height_px if desc.height_px > 0 else APP_DEFAULT_HEIGHT_PX,
-        title            = desc.title if len(desc.title) > 0 else "App",
-        custom_title_bar = desc.custom_title_bar,
-        asks_to_close    = desc.asks_to_close,
+        width_lp  = app_window_lp(desc.width,  free_lp.x),
+        height_lp = app_window_lp(desc.height, free_lp.y),
+        title     = desc.title if len(desc.title) > 0 else "App",
+        options   = window_options,
     })
     if !win_ok do return false
     app.window = win
@@ -171,7 +190,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     prim_init(&app.prims, prim_cap, allocator)
     defer if !ok do prim_shutdown(&app.prims)
 
-    if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap, desc.no_driver_threads) do return false
+    if !rhi_init(&app.rhi, os_window_native_handle(&app.os, app.window), prim_cap, .No_Driver_Threads in desc.options) do return false
     defer if !ok do rhi_shutdown(&app.rhi)
 
     os_window_get(&app.os, app.window).needs_resize = false
@@ -188,10 +207,9 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     app.last_frame_tick        = time.tick_now()
     app.startup_steps          = APP_STARTUP_STEP_COUNT
     app.debug_hud_key          = desc.debug_hud_key if desc.debug_hud_key != .None else DEBUG_HUD_KEY_DEFAULT
-    if desc.quit_on_escape do app.flags += { .Quit_On_Escape }
     if desc.devtools == .Always || (desc.devtools == .Debug_Builds && ODIN_DEBUG) {
         app.flags += { .Devtools_Allowed }
-        app.debug_hud.open = desc.show_debug_hud
+        app.debug_hud.open = .Show_Debug_Hud in desc.options
     }
     return true
 }
@@ -376,7 +394,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
     kit_tooltip_show(app_kit(app))
 
     // Last: fields, popups, dialogs and drags get this Escape first.
-    if .Quit_On_Escape in app.flags && input_consume_key_press(&app.os.events, .Escape) {
+    if .Quit_On_Escape in app.options && input_consume_key_press(&app.os.events, .Escape) {
         app.os.should_quit = true
     }
 

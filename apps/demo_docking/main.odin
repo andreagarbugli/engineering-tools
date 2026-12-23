@@ -55,7 +55,7 @@ Docking_Demo_State :: struct {
 	dark_theme:       bool,
 	hide_focus_edge:  bool,
 	hover_pane_edge:  bool,
-	flex_gap_px:      f32,
+	flex_gap_lp:      f32,
 	flex_align_idx:   int,
 }
 
@@ -64,9 +64,9 @@ draw_layout_block :: proc(kit: fw.UI_Kit, label: string, width: fw.UI_Size, heig
 		fill_color    = kit.theme.lime if accent else kit.theme.face1,
 		border_color  = kit.theme.edge2,
 		borders_px    = fw.borders_all(1),
-		radii_px      = fw.radii_all(6),
+		radii_lp      = fw.radii_all(6),
 		font_id       = .Mono_500,
-		font_size_px  = 11.5,
+		font_size_lp  = 11.5,
 		text_centered = true,
 		text_color    = kit.theme.on_lime if accent else kit.theme.ink,
 	}
@@ -76,7 +76,7 @@ draw_layout_block :: proc(kit: fw.UI_Kit, label: string, width: fw.UI_Size, heig
 			id     = fw.ui_id_from_string(kit.ui, label),
 			flags  = {.Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children},
 			size   = {width, height},
-			pad_px = {8, 4},
+			pad_lp = {8, 4},
 			style  = style,
 			text   = label,
 		},
@@ -94,7 +94,7 @@ demo_draw_dock_view :: proc(user_data: rawptr, kit: fw.UI_Kit, view_id: string, 
 
 		aligns := [?]fw.UI_Align{.Start, .Center, .End}
 		align_names := [?]string{"Start", "Center", "End"}
-		if fw.kit_row(kit, {id = "flex_ctrl", gap_px = 6, cross_align = .Center}) {
+		if fw.kit_row(kit, {id = "flex_ctrl", gap_lp = 6, cross_align = .Center}) {
 			fw.kit_mono(kit, "Cross Align:", .Dim, 11.0)
 			for idx in 0 ..< len(aligns) {
 				if fw.kit_button(kit, align_names[idx], {variant = .Ghost, size = .Sm, selected = state.flex_align_idx == idx}).clicked {
@@ -104,21 +104,21 @@ demo_draw_dock_view :: proc(user_data: rawptr, kit: fw.UI_Kit, view_id: string, 
 			}
 		}
 
-		if fw.kit_well(kit, {id = "flex_row_box", width = fw.size_grow(), height = fw.size_px(90), pad_px = {10, 10}, gap_px = state.flex_gap_px}) {
-			if fw.kit_row(kit, {id = "flex_demo_row", width = fw.size_grow(), height = fw.size_grow(), gap_px = state.flex_gap_px, cross_align = aligns[state.flex_align_idx]}) {
-				draw_layout_block(kit, "Fit", fw.size_fit(), fw.size_px(30))
-				draw_layout_block(kit, "Fixed 90px", fw.size_px(90), fw.size_px(44))
-				draw_layout_block(kit, "Grow (1)", fw.size_grow(1.0), fw.size_px(56), accent = true)
-				draw_layout_block(kit, "Grow (2)", fw.size_grow(2.0), fw.size_px(38))
+		if fw.kit_well(kit, {id = "flex_row_box", width = fw.size_grow(), height = fw.size_lp(90), pad_lp = {10, 10}, gap_lp = state.flex_gap_lp}) {
+			if fw.kit_row(kit, {id = "flex_demo_row", width = fw.size_grow(), height = fw.size_grow(), gap_lp = state.flex_gap_lp, cross_align = aligns[state.flex_align_idx]}) {
+				draw_layout_block(kit, "Fit", fw.size_fit(), fw.size_lp(30))
+				draw_layout_block(kit, "Fixed 90px", fw.size_lp(90), fw.size_lp(44))
+				draw_layout_block(kit, "Grow (1)", fw.size_grow(1.0), fw.size_lp(56), accent = true)
+				draw_layout_block(kit, "Grow (2)", fw.size_grow(2.0), fw.size_lp(38))
 			}
 		}
 
-		if fw.kit_well(kit, {id = "pct_box", width = fw.size_grow(), pad_px = {10, 10}, gap_px = 6}) {
+		if fw.kit_well(kit, {id = "pct_box", width = fw.size_grow(), pad_lp = {10, 10}, gap_lp = 6}) {
 			fw.kit_mono(kit, "Percent Row: 25% | 50% | 25%", .Dim, 11.0)
-			if fw.kit_row(kit, {id = "pct_row", width = fw.size_grow(), gap_px = 6}) {
-				draw_layout_block(kit, "25%", fw.size_percent(0.25), fw.size_px(32))
-				draw_layout_block(kit, "50%", fw.size_percent(0.50), fw.size_px(32), accent = true)
-				draw_layout_block(kit, "25%##right", fw.size_percent(0.25), fw.size_px(32))
+			if fw.kit_row(kit, {id = "pct_row", width = fw.size_grow(), gap_lp = 6}) {
+				draw_layout_block(kit, "25%", fw.size_percent(0.25), fw.size_lp(32))
+				draw_layout_block(kit, "50%", fw.size_percent(0.50), fw.size_lp(32), accent = true)
+				draw_layout_block(kit, "25%##right", fw.size_percent(0.25), fw.size_lp(32))
 			}
 		}
 		return true, changed
@@ -182,9 +182,9 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 
 	kit   := fw.app_kit(host)
 	scale := host.ui.dpi_scale
-	TOPBAR_H_PX :: f32(36)
+	TOPBAR_H_LP :: f32(36)
 
-	if fw.kit_row(kit, {id = "topbar", width = fw.size_grow(), height = fw.size_px(TOPBAR_H_PX), pad_px = {10, 0}, gap_px = 10, cross_align = .Center}) {
+	if fw.kit_row(kit, {id = "topbar", width = fw.size_grow(), height = fw.size_lp(TOPBAR_H_LP), pad_lp = {10, 0}, gap_lp = 10, cross_align = .Center}) {
 		fw.kit_mono(kit, "docking-demo", .Primary, 12.5)
 		for ws_idx in 0 ..< state.dock.template_count {
 			template := &state.dock.templates[ws_idx]
@@ -199,8 +199,8 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 		fw.kit_switch(kit, "Dark", &state.dark_theme)
 	}
 
-	gap_phys_px := kit.theme.gap_px * scale
-	dock_top_px := TOPBAR_H_PX * scale
+	gap_phys_px := kit.theme.gap_lp * scale
+	dock_top_px := TOPBAR_H_LP * scale
 	dock_bounds := fw.UI_Rect{
 		x_px      = gap_phys_px,
 		y_px      = dock_top_px,
@@ -213,7 +213,7 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1180, height_px = 720, title = "Demo — Layout & Docking Playground", quit_on_escape = true, devtools = .Always}) {
+	if !fw.app_init(&host, {width = fw.size_lp(1180), height = fw.size_lp(720), title = "Demo — Layout & Docking Playground", options = {.Quit_On_Escape}, devtools = .Always}) {
 		fmt.eprintln("demo_docking: app_init failed")
 		return
 	}
@@ -222,7 +222,7 @@ main :: proc() {
 	state := new(Docking_Demo_State)
 	defer free(state)
 	state.dark_theme  = true
-	state.flex_gap_px = 8.0
+	state.flex_gap_lp = 8.0
 	state.flex_align_idx = 1
 
 	views_bytes      := transmute([]u8)string(DEMO_VIEWS_JSON)

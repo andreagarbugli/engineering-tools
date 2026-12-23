@@ -290,7 +290,7 @@ KEYS_PANEL_HEAD_H_LP :: f32(38)
 studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	if !app.keys_open do return
 	ui, t  := k.ui, k.theme
-	margin := t.gap_px * 2
+	margin := t.gap_lp * 2
 
 	row_count := 0
 	for &info in STUDIO_ACTIONS do row_count += int(info.keys[0].key != .None)
@@ -299,18 +299,18 @@ studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 
 	closes := false
 	if fw.ui_overlay(ui, {id = "keys_panel", floating_rect = rect, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
-		if fw.kit_row(k, {id = "head", width = fw.size_grow(), height = fw.size_px(KEYS_PANEL_HEAD_H_LP), pad_px = {14, 0}, cross_align = .Center}) {
-			fw.kit_heading(k, "Keyboard shortcuts", t.text_px[.Control])
+		if fw.kit_row(k, {id = "head", width = fw.size_grow(), height = fw.size_lp(KEYS_PANEL_HEAD_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
+			fw.kit_heading(k, "Keyboard shortcuts", t.text_lp[.Control])
 			fw.kit_spacer(k)
 			closes = fw.kit_icon_button(k, "close", .Close, {variant = .Ghost, size = .Sm}).clicked
 		}
 		if fw.kit_scroll_col(k, {id = "keys", width = fw.size_grow(), height = fw.size_grow()}) {
 			for &info, action in STUDIO_ACTIONS {
 				if info.keys[0].key == .None do continue
-				if fw.kit_row(k, {id = fmt.tprint(action), width = fw.size_grow(), height = fw.size_px(KEYS_PANEL_ROW_H_LP), pad_px = {14, 0}, cross_align = .Center}) {
+				if fw.kit_row(k, {id = fmt.tprint(action), width = fw.size_grow(), height = fw.size_lp(KEYS_PANEL_ROW_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
 					fw.kit_label(k, studio_action_label(app, action), .Secondary)
 					fw.kit_spacer(k)
-					fw.kit_mono(k, studio_key_text(info.keys[0]), .Primary, t.text_px[.Small])
+					fw.kit_mono(k, studio_key_text(info.keys[0]), .Primary, t.text_lp[.Small])
 				}
 			}
 		}

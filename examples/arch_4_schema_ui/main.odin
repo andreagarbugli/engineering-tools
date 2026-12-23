@@ -87,36 +87,36 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	is_edited: bool
 	draft    := state.cfg // The UI edits a copy, never the live config
 
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 18, 16 }, gap_px = 12, flags = { .Scroll_Y } }) {
-		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12, flags = { .Scroll_Y } }) {
+		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "4. Schema / Reflection-Driven UI + Dynamic Business Rules", 15.0)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, fmt.tprintf("gen=%d | history=%d", state.generation, state.undo.count - 1), .Accent)
 		}
 		fw.kit_paragraph(kit, "Zero per-field UI code: `kit_inspect_struct` reflects struct tags + domain `motor_field_rule`. Switch Control Mode to Open_Loop (PID fields vanish), toggle High-Speed (max RPM raises to 9000), or lock safety: then Undo is locked too.", .Secondary)
 
-		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_lp = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
 			btn_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = state.locked || !fw.undo_tree_can_undo(&state.undo), size = .Sm }).clicked
 			btn_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = state.locked || !fw.undo_tree_can_redo(&state.undo), size = .Sm }).clicked
 			fw.kit_switch(kit, "Safety Interlock (Read-Only)", &state.locked)
 		}
 
-		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_px = 12 }) {
-			if fw.kit_card(kit, { id = "insp_card", width = fw.size_grow(), pad_px = { 16, 14 }, gap_px = 8 }) {
+		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_lp = 12 }) {
+			if fw.kit_card(kit, { id = "insp_card", width = fw.size_grow(), pad_lp = { 16, 14 }, gap_lp = 8 }) {
 				fw.kit_heading(kit, "Auto-Generated Inspector (Draft -> Undo Patch)", 13.0)
 				rule_ctx := Rule_Context{ cfg = &draft, locked = state.locked }
 				is_edited = fw.kit_inspect_struct(kit, &draft, "motor", motor_field_rule, &rule_ctx)
 			}
 
-			if fw.kit_card(kit, { id = "state_card", width = fw.size_px(300), pad_px = { 14, 12 }, gap_px = 6 }) {
+			if fw.kit_card(kit, { id = "state_card", width = fw.size_lp(300), pad_lp = { 14, 12 }, gap_lp = 6 }) {
 				fw.kit_heading(kit, "Live Domain Struct", 13.0)
-				fw.kit_mono_f(kit, "name       = %s", fw.text_buf_str(&state.cfg.name), tone = .Primary, size_px = 11.5)
-				fw.kit_mono_f(kit, "mode       = %v", state.cfg.mode, tone = .Accent, size_px = 11.5)
-				fw.kit_mono_f(kit, "target_rpm = %d", state.cfg.target_rpm, tone = .Secondary, size_px = 11.5)
-				fw.kit_mono_f(kit, "high_speed = %v", state.cfg.high_speed, tone = .Secondary, size_px = 11.5)
-				fw.kit_mono_f(kit, "pid_kp/ki  = %.2f / %.2f", state.cfg.pid_kp, state.cfg.pid_ki, tone = .Secondary, size_px = 11.5)
-				fw.kit_mono_f(kit, "enabled    = %v", state.cfg.enabled, tone = .Secondary, size_px = 11.5)
-				fw.kit_mono_f(kit, "secret_id  = 0x%X (hidden)", state.cfg.secret_id, tone = .Dim, size_px = 11.0)
+				fw.kit_mono_f(kit, "name       = %s", fw.text_buf_str(&state.cfg.name), tone = .Primary, size_lp = 11.5)
+				fw.kit_mono_f(kit, "mode       = %v", state.cfg.mode, tone = .Accent, size_lp = 11.5)
+				fw.kit_mono_f(kit, "target_rpm = %d", state.cfg.target_rpm, tone = .Secondary, size_lp = 11.5)
+				fw.kit_mono_f(kit, "high_speed = %v", state.cfg.high_speed, tone = .Secondary, size_lp = 11.5)
+				fw.kit_mono_f(kit, "pid_kp/ki  = %.2f / %.2f", state.cfg.pid_kp, state.cfg.pid_ki, tone = .Secondary, size_lp = 11.5)
+				fw.kit_mono_f(kit, "enabled    = %v", state.cfg.enabled, tone = .Secondary, size_lp = 11.5)
+				fw.kit_mono_f(kit, "secret_id  = 0x%X (hidden)", state.cfg.secret_id, tone = .Dim, size_lp = 11.0)
 			}
 		}
 	}
@@ -138,7 +138,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 940, height_px = 560, title = "Arch 4 — Schema-Driven UI & Dynamic Rules", quit_on_escape = true }) {
+	if !fw.app_init(&host, { width = fw.size_lp(940), height = fw.size_lp(560), title = "Arch 4 — Schema-Driven UI & Dynamic Rules", options = { .Quit_On_Escape } }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

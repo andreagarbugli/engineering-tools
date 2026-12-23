@@ -949,10 +949,10 @@ dock_detach_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> strin
     return view_id
 }
 
-DOCK_STRIP_H_PX     :: f32(30.0)
-DOCK_GUIDE_CELL_PX  :: f32(32.0)
-DOCK_GUIDE_GAP_PX   :: f32(4.0)
-DOCK_GUIDE_REACH_PX :: f32(120.0) // An outer cell shows when the mouse is this close to its edge
+DOCK_STRIP_H_LP     :: f32(30.0)
+DOCK_GUIDE_CELL_LP  :: f32(32.0)
+DOCK_GUIDE_GAP_LP   :: f32(4.0)
+DOCK_GUIDE_REACH_LP :: f32(120.0) // An outer cell shows when the mouse is this close to its edge
 
 DOCK_PANE_ZONES  :: [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
 DOCK_OUTER_ZONES :: [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
@@ -960,9 +960,9 @@ DOCK_OUTER_ZONES :: [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .O
 // For drawing and hit testing. Empty = not offered.
 @(require_results)
 dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) -> UI_Rect {
-    cell_px  := DOCK_GUIDE_CELL_PX * scale
-    step_px  := cell_px + DOCK_GUIDE_GAP_PX * scale
-    strip_px := DOCK_STRIP_H_PX * scale
+    cell_px  := DOCK_GUIDE_CELL_LP * scale
+    step_px  := cell_px + DOCK_GUIDE_GAP_LP * scale
+    strip_px := DOCK_STRIP_H_LP * scale
     inset_px := 8.0 * scale
     center   := [2]f32{ area.x_px + area.width_px * 0.5, area.y_px + area.height_px * 0.5 }
     if zone <= .Bottom do center.y += strip_px * 0.5
@@ -988,7 +988,7 @@ dock_guide_cell_rect :: proc(area: UI_Rect, zone: Dock_Drop_Zone, scale: f32) ->
 
 @(require_results)
 dock_outer_cell_in_reach :: proc(bounds: UI_Rect, zone: Dock_Drop_Zone, cursor_px: [2]f32, scale: f32) -> bool {
-    reach_px := DOCK_GUIDE_REACH_PX * scale
+    reach_px := DOCK_GUIDE_REACH_LP * scale
     #partial switch zone {
     case .Outer_Left:   return cursor_px.x < bounds.x_px + reach_px
     case .Outer_Right:  return cursor_px.x > bounds.x_px + bounds.width_px - reach_px
@@ -1085,7 +1085,7 @@ dock_hit_test_drop :: proc(
     r := g.rect
 
     // 2. Tab strips
-    strip_h := DOCK_STRIP_H_PX * scale
+    strip_h := DOCK_STRIP_H_LP * scale
     if cursor_px.y < r.y_px + strip_h {
         tab_rects  := &dock.active_tab_rects[hovered_group]
         insert_idx := g.tab_count

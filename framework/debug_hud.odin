@@ -139,11 +139,11 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	eff_ms := max(max(cpu_ms, gpu_ms), 0.01)
 	eff_hz := min(1000.0 / eff_ms, 9999.0)
 
-	if kit_row(kit, { id = "__dbg_timing", width = size_grow(), gap_px = 8, cross_align = .Center }) {
-		kit_mono_f(kit, "CPU %.2fms", cpu_ms, tone = .Accent, size_px = theme.text_px[.Small])
-		kit_mono_f(kit, "GPU %.2fms", gpu_ms, tone = .Primary, size_px = theme.text_px[.Small])
+	if kit_row(kit, { id = "__dbg_timing", width = size_grow(), gap_lp = 8, cross_align = .Center }) {
+		kit_mono_f(kit, "CPU %.2fms", cpu_ms, tone = .Accent, size_lp = theme.text_lp[.Small])
+		kit_mono_f(kit, "GPU %.2fms", gpu_ms, tone = .Primary, size_lp = theme.text_lp[.Small])
 		kit_spacer(kit)
-		kit_mono_f(kit, "%.0f fps*", eff_hz, tone = .Dim, size_px = theme.text_px[.Caption])
+		kit_mono_f(kit, "%.0f fps*", eff_hz, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	}
 
 	spark_ctx := new(Debug_Sparkline_Ctx, context.temp_allocator)
@@ -151,28 +151,28 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	_ = ui_push_box(ui, {
 		id               = ui_id_from_string(ui, "__dbg_sparkline"),
 		flags            = { .Draw_Background, .Draw_Border, .Clip_Children },
-		size             = { size_grow(), size_px(DEBUG_HUD_GRAPH_H_LP) },
+		size             = { size_grow(), size_lp(DEBUG_HUD_GRAPH_H_LP) },
 		style            = UI_Box_Style{
 			fill_color   = color_with_alpha(theme.well, 210),
 			border_color = theme.hair,
 			borders_px   = borders_all(1),
-			radii_px     = radii_all(theme.radius_item_px),
+			radii_lp     = radii_all(theme.radius_item_lp),
 		},
 		custom_draw      = debug_hud_sparkline_draw,
 		custom_draw_data = spark_ctx,
 	})
 
-	kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_px = theme.text_px[.Caption])
-	kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ui.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_px = theme.text_px[.Caption])
-	kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_px = theme.text_px[.Caption])
-	kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", text_run_cache_count(&app.text), TEXT_RUN_CACHE_CAPACITY * 2, rhi_texture_live_count(&app.rhi), RHI_TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_px = theme.text_px[.Caption])
+	kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
+	kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ui.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
+	kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", text_run_cache_count(&app.text), TEXT_RUN_CACHE_CAPACITY * 2, rhi_texture_live_count(&app.rhi), RHI_TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	if has_drops {
-		kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ui.dropped_box_count, tone = .Accent, size_px = theme.text_px[.Caption])
+		kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ui.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 
 	kit_divider(kit)
 
-	if kit_row(kit, { id = "__dbg_toggles", width = size_grow(), gap_px = 4, flags = { .Wrap_Children } }) {
+	if kit_row(kit, { id = "__dbg_toggles", width = size_grow(), gap_lp = 4, flags = { .Wrap_Children } }) {
 		ovf_on := .Highlight_Overflow in ui.debug_flags
 		if kit_button(kit, "Overflow###dbg_ovf", { variant = .Ghost, size = .Sm, selected = ovf_on }).clicked {
 			ui.debug_flags ~= { .Highlight_Overflow }
@@ -187,7 +187,7 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	}
 
 	if ui.debug_flags != {} {
-		kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ui.debug_overflow_count, ui.debug_duplicate_id_count, tone = .Accent, size_px = theme.text_px[.Caption])
+		kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ui.debug_overflow_count, ui.debug_duplicate_id_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 }
 
@@ -233,10 +233,10 @@ kit_debug_hud :: proc(app: ^App) {
 		fill_color       = color_with_alpha(theme.menu, 242),
 		border_color     = color_with_alpha(theme.lit, 180),
 		borders_px       = borders_all(1),
-		radii_px         = radii_all(theme.radius_panel_px),
+		radii_lp         = radii_all(theme.radius_panel_lp),
 		shadow_color     = theme.pop_shadow,
-		shadow_offset_px = { 0, 8 },
-		shadow_blur_px   = 20,
+		shadow_offset_lp = { 0, 8 },
+		shadow_blur_lp   = 20,
 	}
 
 	// On the top layer, so what lies below gets neither clicks nor wheel.
@@ -247,8 +247,8 @@ kit_debug_hud :: proc(app: ^App) {
 	if ui_overlay(ui, {
 		id            = "__debug_hud_panel",
 		floating_rect = hud_rect,
-		pad_px        = { 10, 8 },
-		gap_px        = 6,
+		pad_lp        = { 10, 8 },
+		gap_lp        = 6,
 		flags         = { .Clip_Children },
 		style         = panel_style,
 	}) {
@@ -261,8 +261,8 @@ kit_debug_hud :: proc(app: ^App) {
 			ui.desired_cursor = .Hand
 		}
 
-		if ui_row(ui, { id_override = drag_id, width = size_grow(), gap_px = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
-			kit_heading(kit, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_px[.Control])
+		if ui_row(ui, { id_override = drag_id, width = size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
+			kit_heading(kit, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_lp[.Control])
 			kit_spacer(kit)
 			if kit_icon_button(kit, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm, tooltip = "Dock at the side" }).clicked {
 				app.devtools.floating = false

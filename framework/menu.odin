@@ -202,7 +202,7 @@ menu_next_row :: proc(items: []Kit_Menu_Item, from, step: int) -> int {
 
 @(private = "file", require_results)
 menu_row_h_lp :: proc(theme: ^UI_Theme, item: ^Kit_Menu_Item) -> f32 {
-    return theme.control_h_px[.Sm] if len(item.label) > 0 else MENU_LINE_H_LP
+    return theme.control_h_lp[.Sm] if len(item.label) > 0 else MENU_LINE_H_LP
 }
 
 @(private = "file")
@@ -213,11 +213,11 @@ menu_measure :: proc(kit: UI_Kit, level: ^Menu_Level) -> (size_px: [2]f32) {
     for &item in level.items {
         size_px.y += math.round(menu_row_h_lp(theme, &item) * scale)
         if len(item.label) == 0 do continue
-        label_px        = max(label_px, ui_measure_text(kit.ui, theme.text_px[.Control] * scale, item.label, .Sans_400).x)
+        label_px        = max(label_px, ui_measure_text(kit.ui, theme.text_lp[.Control] * scale, item.label, .Sans_400).x)
         has_children  ||= len(item.children) > 0
         level.has_lead ||= item.icon != {} || .Checked in item.flags
         if len(item.shortcut) > 0 {
-            shortcut_px = max(shortcut_px, ui_measure_text(kit.ui, theme.text_px[.Caption] * scale, item.shortcut, .Mono_400).x)
+            shortcut_px = max(shortcut_px, ui_measure_text(kit.ui, theme.text_lp[.Caption] * scale, item.shortcut, .Mono_400).x)
         }
     }
     width_lp := (MENU_PAD_LP + MENU_ROW_PAD_LP) * 2
@@ -350,7 +350,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
         if ui_overlay(ui, {
             id_override   = level.box_id,
             floating_rect = level.rect,
-            pad_px        = { MENU_PAD_LP, MENU_PAD_LP },
+            pad_lp        = { MENU_PAD_LP, MENU_PAD_LP },
             flags         = { .Scroll_Y },
             style         = style_popover(theme),
         }, modal = true) {
@@ -445,11 +445,11 @@ menu_draw_row :: proc(kit: UI_Kit, level: ^Menu_Level, item: ^Kit_Menu_Item, row
     ui, theme := kit.ui, kit.theme
     row_id    := ui_id_from_int(ui, "__row", row)
     if len(item.label) == 0 {
-        if ui_col(ui, { id_override = row_id, width = size_grow(), height = size_px(row_h_lp), pad_px = { 0, math.floor(row_h_lp / 2) } }) {
+        if ui_col(ui, { id_override = row_id, width = size_grow(), height = size_lp(row_h_lp), pad_lp = { 0, math.floor(row_h_lp / 2) } }) {
             _ = ui_push_box(ui, {
                 id    = ui_id_from_string(ui, "__line"),
                 flags = { .Draw_Background },
-                size  = { size_grow(), size_px(max(math.round(ui.dpi_scale), 1) / ui.dpi_scale) },
+                size  = { size_grow(), size_lp(max(math.round(ui.dpi_scale), 1) / ui.dpi_scale) },
                 style = { fill_color = theme.menu_edge },
             })
         }
@@ -466,9 +466,9 @@ menu_draw_row :: proc(kit: UI_Kit, level: ^Menu_Level, item: ^Kit_Menu_Item, row
     if ui_row(ui, {
         id_override = row_id,
         width       = size_grow(),
-        height      = size_px(row_h_lp),
-        pad_px      = { MENU_ROW_PAD_LP, 0 },
-        gap_px      = MENU_GAP_LP,
+        height      = size_lp(row_h_lp),
+        pad_lp      = { MENU_ROW_PAD_LP, 0 },
+        gap_lp      = MENU_GAP_LP,
         cross_align = .Center,
         flags       = { .Clickable } | parts,
         style       = style,
@@ -478,9 +478,9 @@ menu_draw_row :: proc(kit: UI_Kit, level: ^Menu_Level, item: ^Kit_Menu_Item, row
             _ = ui_push_box(ui, {
                 id    = ui_id_from_string(ui, "__lead"),
                 flags = { .Draw_Text } if lead != {} else {},
-                size  = { size_px(MENU_LEAD_LP), size_grow() },
+                size  = { size_lp(MENU_LEAD_LP), size_grow() },
                 text  = ui_icon_str(lead) if lead != {} else "",
-                style = { font_id = .Icons, font_size_px = 14, text_centered = true, text_color = text_color },
+                style = { font_id = .Icons, font_size_lp = 14, text_centered = true, text_color = text_color },
             })
         }
         _ = ui_push_box(ui, {
@@ -488,9 +488,9 @@ menu_draw_row :: proc(kit: UI_Kit, level: ^Menu_Level, item: ^Kit_Menu_Item, row
             flags = { .Draw_Text, .Clip_Children },
             size  = { size_grow(), size_grow() },
             text  = item.label,
-            style = { font_id = .Sans_400, font_size_px = theme.text_px[.Control], text_vcentered = true, text_overflow = .Ellipsis, text_color = text_color },
+            style = { font_id = .Sans_400, font_size_lp = theme.text_lp[.Control], text_vcentered = true, text_overflow = .Ellipsis, text_color = text_color },
         })
-        if len(item.shortcut) > 0 do kit_mono(kit, item.shortcut, .Dim, theme.text_px[.Caption])
+        if len(item.shortcut) > 0 do kit_mono(kit, item.shortcut, .Dim, theme.text_lp[.Caption])
         if len(item.children) > 0 do kit_icon_color(kit, .Chevron_Right, MENU_ARROW_LP, text_color if is_disabled else theme.dim)
     }
     return sig
@@ -517,13 +517,13 @@ kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #cal
 
             style, parts := kit_control_style(theme, .Ghost, .Selected if ui.menu.id == ids[idx] else kit_control_state(sig))
             style.font_id       = .Sans_400
-            style.font_size_px  = theme.text_px[.Control]
+            style.font_size_lp  = theme.text_lp[.Control]
             style.text_centered = true
             _ = ui_push_box(ui, {
                 id     = ids[idx],
                 flags  = { .Clickable, .Draw_Text } | parts,
-                size   = { size_fit(), size_px(theme.control_h_px[.Sm]) },
-                pad_px = { 8, 0 },
+                size   = { size_fit(), size_lp(theme.control_h_lp[.Sm]) },
+                pad_lp = { 8, 0 },
                 style  = style,
                 text   = menu.title,
             })

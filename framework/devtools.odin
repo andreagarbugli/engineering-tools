@@ -158,15 +158,15 @@ devtools_color_name :: proc(theme: ^UI_Theme, color: Color_Rgba8_Packed) -> stri
 @(private = "file")
 devtools_color :: proc(kit: UI_Kit, app_theme: ^UI_Theme, label: string, color: Color_Rgba8_Packed) {
     if color_alpha(color) == 0 do return
-    small := kit.theme.text_px[.Caption]
+    small := kit.theme.text_lp[.Caption]
     // The row scopes the ids: the same source line runs once per colour.
-    if kit_row(kit, { id = label, gap_px = 5, cross_align = .Center }) {
+    if kit_row(kit, { id = label, gap_lp = 5, cross_align = .Center }) {
         kit_mono(kit, label, .Dim, small)
         _ = ui_push_box(kit.ui, {
             id    = ui_id_from_string(kit.ui, "swatch"),
             flags = { .Draw_Background, .Draw_Border },
-            size  = { size_px(10), size_px(10) },
-            style = { fill_color = color, border_color = kit.theme.lit, borders_px = borders_all(1), radii_px = radii_all(2) },
+            size  = { size_lp(10), size_lp(10) },
+            style = { fill_color = color, border_color = kit.theme.lit, borders_px = borders_all(1), radii_lp = radii_all(2) },
         })
         kit_mono(kit, devtools_color_name(app_theme, color), .Secondary, small)
     }
@@ -175,18 +175,18 @@ devtools_color :: proc(kit: UI_Kit, app_theme: ^UI_Theme, label: string, color: 
 @(private)
 devtools_details :: proc(kit: UI_Kit, app_theme: ^UI_Theme, box_idx: i32) {
     ui, theme := kit.ui, kit.theme
-    small     := theme.text_px[.Caption]
+    small     := theme.text_lp[.Caption]
     dt_text   := strings.builder_make(context.temp_allocator)
 
     assert(box_idx != UI_BOX_NIL)
     box   := &ui.boxes[box_idx]
     style := &ui.box_draws[box_idx].style
     ui_write_box_label(ui, &dt_text, box_idx)
-    kit_mono(kit, strings.to_string(dt_text), .Primary, theme.text_px[.Small])
+    kit_mono(kit, strings.to_string(dt_text), .Primary, theme.text_lp[.Small])
 
     if _, _, loc, named := ui_name_of(ui, box.id); named {
         place := fmt.tprintf("%s:%d", loc.file_path[strings.last_index_any(loc.file_path, "/\\") + 1:], loc.line)
-        if kit_row(kit, { id = "dt_loc", width = size_grow(), gap_px = 6, cross_align = .Center }) {
+        if kit_row(kit, { id = "dt_loc", width = size_grow(), gap_lp = 6, cross_align = .Center }) {
             kit_mono(kit, place, .Accent, small)
             if kit_icon_button(kit, "dt_copy", .Copy, { variant = .Ghost, size = .Sm, tooltip = "Copy the place in the code" }, 12).clicked {
                 _ = ui_clipboard_set(ui, place)
@@ -197,7 +197,7 @@ devtools_details :: proc(kit: UI_Kit, app_theme: ^UI_Theme, box_idx: i32) {
     size_text :: proc(size: UI_Size) -> string {
         switch size.kind {
         case .Fit:      return "fit"
-        case .Fixed_Px: return fmt.tprintf("%g px", size.value)
+        case .Fixed_Lp: return fmt.tprintf("%g px", size.value)
         case .Grow:     return "grow" if size.value == 1 else fmt.tprintf("grow %g", size.value)
         case .Percent:  return fmt.tprintf("%g %%", size.value)
         }
@@ -206,17 +206,17 @@ devtools_details :: proc(kit: UI_Kit, app_theme: ^UI_Theme, box_idx: i32) {
     // In logical px, as in the code.
     if rect, ok := ui_last_rect(ui, box.id); ok {
         s := 1.0 / ui.dpi_scale
-        kit_mono_f(kit, "%.4g x %.4g at %.4g, %.4g", rect.width_px * s, rect.height_px * s, rect.x_px * s, rect.y_px * s, tone = .Secondary, size_px = small)
+        kit_mono_f(kit, "%.4g x %.4g at %.4g, %.4g", rect.width_px * s, rect.height_px * s, rect.x_px * s, rect.y_px * s, tone = .Secondary, size_lp = small)
     }
-    kit_mono_f(kit, "w %s, h %s", size_text(box.size.x), size_text(box.size.y), tone = .Secondary, size_px = small)
-    kit_mono_f(kit, "pad %g, %g  gap %g  layer %d  children %d", box.pad_px.x, box.pad_px.y, box.gap_px, box.layer, box.child_count, tone = .Dim, size_px = small)
-    if kit_row(kit, { id = "dt_colors", width = size_grow(), gap_px = 5, cross_align = .Center, flags = { .Wrap_Children } }) {
+    kit_mono_f(kit, "w %s, h %s", size_text(box.size.x), size_text(box.size.y), tone = .Secondary, size_lp = small)
+    kit_mono_f(kit, "pad %g, %g  gap %g  layer %d  children %d", box.pad_lp.x, box.pad_lp.y, box.gap_lp, box.layer, box.child_count, tone = .Dim, size_lp = small)
+    if kit_row(kit, { id = "dt_colors", width = size_grow(), gap_lp = 5, cross_align = .Center, flags = { .Wrap_Children } }) {
         devtools_color(kit, app_theme, "fill", style.fill_color)
         devtools_color(kit, app_theme, "border", style.border_color)
         if .Draw_Text in box.flags do devtools_color(kit, app_theme, "text", style.text_color)
     }
     if .Draw_Text in box.flags {
-        kit_mono_f(kit, "%v %g px", style.font_id, style.font_size_px, tone = .Dim, size_px = small)
+        kit_mono_f(kit, "%v %g px", style.font_id, style.font_size_lp, tone = .Dim, size_lp = small)
     }
     strings.builder_reset(&dt_text)
     for flag in UI_Box_Flag do if flag in box.flags {
@@ -224,15 +224,15 @@ devtools_details :: proc(kit: UI_Kit, app_theme: ^UI_Theme, box_idx: i32) {
         fmt.sbprint(&dt_text, flag)
     }
     flags_kit := kit
-    flags_kit.font_size_px = small
+    flags_kit.font_size_lp = small
     kit_paragraph(flags_kit, strings.to_string(dt_text), .Dim)
 }
 
 @(private = "file")
 devtools_fact :: proc(kit: UI_Kit, label, value: string) {
-    small := kit.theme.text_px[.Caption]
+    small := kit.theme.text_lp[.Caption]
     if kit_row(kit, { id = label, width = size_grow(), cross_align = .Center, flags = { .Clip_Children } }) {
-        if kit_row(kit, { id = "label", width = size_px(DEVTOOLS_FACT_LABEL_LP) }) do kit_mono(kit, label, .Dim, small)
+        if kit_row(kit, { id = "label", width = size_lp(DEVTOOLS_FACT_LABEL_LP) }) do kit_mono(kit, label, .Dim, small)
         kit_mono(kit, value, .Secondary, small)
     }
 }
@@ -313,8 +313,8 @@ kit_devtools :: proc(app: ^App) {
     if ui_overlay(ui, {
         id            = "__devtools",
         floating_rect = panel_rect,
-        pad_px        = { 10, 8 },
-        gap_px        = 6,
+        pad_lp        = { 10, 8 },
+        gap_lp        = 6,
         flags         = { .Clip_Children },
         style         = { fill_color = theme.isle, border_color = theme.edge, borders_px = { 0, 0, 0, 1 } },
     }) {
@@ -329,8 +329,8 @@ kit_devtools :: proc(app: ^App) {
             style         = { fill_color = theme.lime_line if grip.dragging else theme.lit if grip.hovered else 0 },
         })
 
-        if kit_row(kit, { id = "dt_head", width = size_grow(), gap_px = 4, cross_align = .Center }) {
-            kit_heading(kit, "DevTools", theme.text_px[.Control])
+        if kit_row(kit, { id = "dt_head", width = size_grow(), gap_lp = 4, cross_align = .Center }) {
+            kit_heading(kit, "DevTools", theme.text_lp[.Control])
             kit_spacer(kit)
             if kit_icon_button(kit, "dt_pick", .Crosshair, { variant = .Ghost, size = .Sm, selected = dt.picking, tooltip = "Pick a box in the window" }).clicked {
                 dt.picking = !dt.picking
@@ -369,23 +369,23 @@ kit_devtools :: proc(app: ^App) {
                 }
             }
             tree := kit_tree(kit, "dt_tree", rows[:row_count], u64(dt.selected_id), {
-                flags = { .Hide_Guides }, row_height_px = DEVTOOLS_ROW_H_LP, indent_step_px = 10,
+                flags = { .Hide_Guides }, row_height_lp = DEVTOOLS_ROW_H_LP, indent_step_lp = 10,
             })
             if tree.toggled_id != 0 do devtools_flip(dt, UI_Id(tree.toggled_id))
             if tree.clicked_id != 0 do dt.selected_id = UI_Id(tree.clicked_id)
             if tree.hovered_id != 0 do dt.hovered_id = UI_Id(tree.hovered_id)
         }
         kit_divider(kit)
-        if kit_row(kit, { id = "dt_details_head", width = size_grow(), height = size_px(DEVTOOLS_ROW_H_LP), cross_align = .Center }) {
-            kit_heading(kit, "System" if selected_box == UI_BOX_NIL else "Selected box", theme.text_px[.Small])
+        if kit_row(kit, { id = "dt_details_head", width = size_grow(), height = size_lp(DEVTOOLS_ROW_H_LP), cross_align = .Center }) {
+            kit_heading(kit, "System" if selected_box == UI_BOX_NIL else "Selected box", theme.text_lp[.Small])
             kit_spacer(kit)
             if selected_box == UI_BOX_NIL {
-                kit_mono(kit, "select a row to see its box", .Dim, theme.text_px[.Caption])
+                kit_mono(kit, "select a row to see its box", .Dim, theme.text_lp[.Caption])
             } else if kit_icon_button(kit, "dt_deselect", .Close, { variant = .Ghost, size = .Sm }).clicked {
                 dt.selected_id = UI_ID_NIL
             }
         }
-        if kit_col(kit, { id = "dt_details", width = size_grow(), height = size_px(DEVTOOLS_DETAILS_H_LP), gap_px = 3, flags = { .Scroll_Y } }) {
+        if kit_col(kit, { id = "dt_details", width = size_grow(), height = size_lp(DEVTOOLS_DETAILS_H_LP), gap_lp = 3, flags = { .Scroll_Y } }) {
             if selected_box == UI_BOX_NIL do devtools_system(kit, app)
             else                          do devtools_details(kit, &app.theme, selected_box)
         }

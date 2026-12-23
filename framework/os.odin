@@ -11,8 +11,10 @@ OS_WINDOW_CAPACITY    :: 16
 OS_TITLE_BAR_RECT_CAP :: 64
 OS_PATH_MAX           :: 1024 // In bytes of UTF-8
 
-OS_WINDOW_WIDTH_MIN_PX  :: f32(320)
-OS_WINDOW_HEIGHT_MIN_PX :: f32(200)
+OS_WINDOW_WIDTH_MIN_LP  :: f32(320)
+OS_WINDOW_HEIGHT_MIN_LP :: f32(200)
+
+OS_WINDOW_DEFAULT_FRACTION :: f32(0.8) // Of the free screen area
 
 OS_Cursor :: enum u8 {
     Arrow,
@@ -36,14 +38,20 @@ OS_Native_Window :: struct {
     using impl: _OS_Native_Window,
 }
 
+OS_Window_Option :: enum u8 {
+    Custom_Title_Bar, // Frameless, with Win11 snap layouts
+    Asks_To_Close,    // Closing only sets `close_requested`
+}
+OS_Window_Options :: bit_set[OS_Window_Option; u8]
+
+// Logical px
 OS_Window_Desc :: struct {
-    width_px:         f32,
-    height_px:        f32,
-    title:            string,
-    min_width_px:     f32,  // 0 -> default
-    min_height_px:    f32,  // 0 -> default
-    custom_title_bar: bool, // Frameless, with Win11 snap layouts
-    asks_to_close:    bool, // Closing only sets `close_requested`
+    width_lp:      f32, // 0 -> the platform decides
+    height_lp:     f32,
+    title:         string,
+    min_width_lp:  f32, // 0 -> default
+    min_height_lp: f32, // 0 -> default
+    options:       OS_Window_Options,
 }
 
 OS_Window_Flag :: enum u32 {
@@ -62,7 +70,7 @@ OS_Window :: struct {
     client_width_px:             i32,
     client_height_px:            i32,
     dpi_scale:                   f32,
-    min_size_px:                 [2]f32,
+    min_size_lp:                 [2]f32,
     is_minimized:                bool,
     close_requested:             bool,
     needs_resize:                bool,

@@ -181,15 +181,15 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 	do_redo  := fw.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 
 	// 2. Pure read-only UI projection -> emits POD commands into `st.queue`
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 16, 14 }, gap_px = 10 }) {
-		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 16, 14 }, gap_lp = 10 }) {
+		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "6. All 5 Patterns Combined — Mini Industrial Link Studio", 15.0)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, fmt.tprintf("gen=%d | 1G=%.0f%%%s", st.doc.generation, st.derived.total_mbps * 0.1, "..." if is_outdated else ""), .Danger if st.derived.overloaded else .Success)
 			fw.kit_badge(kit, fmt.tprintf("Tight<40us: %d", st.derived.tight_warn), .Warn if st.derived.tight_warn > 0 else .Neutral)
 		}
 
-		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			if fw.kit_button(kit, "+ Add Link", { variant = .Primary, size = .Sm }).clicked {
 				for slot in u16(1) ..< u16(LINK_CAP) {
 					if !st.doc.alive[slot] {
@@ -216,15 +216,15 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 			fw.kit_switch(kit, "Enabled Only (View)", &st.view.only_enabled)
 		}
 
-		if fw.kit_row(kit, { id = "body", width = fw.size_grow(), height = fw.size_grow(), gap_px = 12 }) {
+		if fw.kit_row(kit, { id = "body", width = fw.size_grow(), height = fw.size_grow(), gap_lp = 12 }) {
 			// Left: Generational Hot/Cold Table with View Filter & Checkboxes
-			if fw.kit_card(kit, { id = "list", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 12, 10 }, gap_px = 6, flags = { .Scroll_Y } }) {
+			if fw.kit_card(kit, { id = "list", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
 				fw.kit_heading(kit, "Links (Hot/Cold SoA)", 13.0)
 				for slot in u16(1) ..< u16(LINK_CAP) {
 					if !st.doc.alive[slot] || (st.view.only_enabled && !st.doc.enabled[slot]) do continue
 					is_act := st.view.active.slot == slot && st.view.active.gen == st.doc.gen[slot]
 					chk    := st.view.checked_gen[slot] == st.doc.gen[slot]
-					if fw.kit_row(kit, { id = fmt.tprintf("r_%d", slot), width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+					if fw.kit_row(kit, { id = fmt.tprintf("r_%d", slot), width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 						if fw.kit_checkbox(kit, fmt.tprintf("##c_%d", slot), &chk).clicked {
 							st.view.checked_gen[slot] = st.doc.gen[slot] if chk else 0
 						}
@@ -233,13 +233,13 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 							st.view.active = { slot = slot, gen = st.doc.gen[slot] }
 						}
 						fw.kit_spacer(kit)
-						fw.kit_mono_f(kit, "%.0fM | %v", st.doc.rate_mbps[slot], st.doc.shaper[slot], tone = .Secondary, size_px = 11.0)
+						fw.kit_mono_f(kit, "%.0fM | %v", st.doc.rate_mbps[slot], st.doc.shaper[slot], tone = .Secondary, size_lp = 11.0)
 					}
 				}
 			}
 
 			// Right: Schema-Driven Inspector (writes POD Cmd_Edit_Link via draft)
-			if fw.kit_card(kit, { id = "insp", width = fw.size_px(340), height = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 8 }) {
+			if fw.kit_card(kit, { id = "insp", width = fw.size_lp(340), height = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 8 }) {
 				fw.kit_heading(kit, "Schema Inspector -> Cmd", 13.0)
 				if doc_valid(&st.doc, st.view.active) {
 					slot  := st.view.active.slot
@@ -287,7 +287,7 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 980, height_px = 540, title = "Arch 6 — All 5 Patterns Combined", quit_on_escape = true }) do return
+	if !fw.app_init(&host, { width = fw.size_lp(980), height = fw.size_lp(540), title = "Arch 6 — All 5 Patterns Combined", options = { .Quit_On_Escape } }) do return
 	defer fw.app_shutdown(&host)
 
 	st := Studio_State{ host = &host, start = time.tick_now() }

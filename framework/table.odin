@@ -9,34 +9,34 @@ import "core:testing"
 // =================================================================================================
 
 TABLE_COLUMN_CAPACITY          :: 16
-TABLE_DEFAULT_ROW_HEIGHT_PX    :: f32(24.0)
-TABLE_DEFAULT_HEADER_HEIGHT_PX :: f32(26.0)
-TABLE_DEFAULT_COL_WIDTH_PX     :: f32(100.0)
-TABLE_DEFAULT_COL_MIN_WIDTH_PX :: f32(40.0)
-TABLE_RESIZE_GRAB_WIDTH_PX     :: f32(6.0)
-TABLE_FALLBACK_VIEW_HEIGHT_PX  :: f32(600.0)
+TABLE_DEFAULT_ROW_HEIGHT_LP    :: f32(24.0)
+TABLE_DEFAULT_HEADER_HEIGHT_LP :: f32(26.0)
+TABLE_DEFAULT_COL_WIDTH_LP     :: f32(100.0)
+TABLE_DEFAULT_COL_MIN_WIDTH_LP :: f32(40.0)
+TABLE_RESIZE_GRAB_WIDTH_LP     :: f32(6.0)
+TABLE_FALLBACK_VIEW_HEIGHT_LP  :: f32(600.0)
 TABLE_FALLBACK_PAGE_ROWS       :: 10
 
 Kit_List_Range :: struct {
 	first_row:      int,
 	last_row:       int, // Exclusive
-	top_spacer_px:  f32, // Stands in for the rows above
-	bot_spacer_px:  f32, // ... and below
+	top_spacer_lp:  f32, // Stands in for the rows above
+	bot_spacer_lp:  f32, // ... and below
 }
 
 @(require_results)
 kit_list_range_compute :: proc(
-	scroll_y_logical_px: f32,
-	view_height_logical_px: f32,
+	scroll_y_lp: f32,
+	view_height_lp: f32,
 	row_count: int,
-	row_height_px: f32,
+	row_height_lp: f32,
 	overscan_rows := 2,
 ) -> Kit_List_Range {
-	if row_count <= 0 || row_height_px <= 0 do return {}
+	if row_count <= 0 || row_height_lp <= 0 do return {}
 
-	first_row := clamp(int(scroll_y_logical_px / row_height_px) - overscan_rows, 0, row_count)
+	first_row := clamp(int(scroll_y_lp / row_height_lp) - overscan_rows, 0, row_count)
 	last_row := clamp(
-		int((scroll_y_logical_px + view_height_logical_px) / row_height_px) + 1 + overscan_rows,
+		int((scroll_y_lp + view_height_lp) / row_height_lp) + 1 + overscan_rows,
 		first_row,
 		row_count,
 	)
@@ -44,8 +44,8 @@ kit_list_range_compute :: proc(
 	return Kit_List_Range{
 		first_row     = first_row,
 		last_row      = last_row,
-		top_spacer_px = f32(first_row) * row_height_px,
-		bot_spacer_px = f32(row_count - last_row) * row_height_px,
+		top_spacer_lp = f32(first_row) * row_height_lp,
+		bot_spacer_lp = f32(row_count - last_row) * row_height_lp,
 	}
 }
 
@@ -54,19 +54,19 @@ kit_list_range :: proc(
 	ui: ^UI_State,
 	scroll_id: UI_Id,
 	row_count: int,
-	row_height_px: f32,
+	row_height_lp: f32,
 	overscan_rows := 2,
 ) -> Kit_List_Range {
 	scale := max(ui.dpi_scale, 0.25)
 	offset_px, _, view_px, has_scroll := ui_scroll_info(ui, scroll_id)
-	scroll_y_logical_px := (offset_px.y / scale) if has_scroll else 0.0
-	view_height_logical_px := (view_px.y / scale) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_VIEW_HEIGHT_PX
+	scroll_y_lp := (offset_px.y / scale) if has_scroll else 0.0
+	view_height_lp := (view_px.y / scale) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_VIEW_HEIGHT_LP
 
 	return kit_list_range_compute(
-		scroll_y_logical_px,
-		view_height_logical_px,
+		scroll_y_lp,
+		view_height_lp,
 		row_count,
-		row_height_px,
+		row_height_lp,
 		overscan_rows,
 	)
 }
@@ -94,14 +94,14 @@ Kit_Table_Flags :: bit_set[Kit_Table_Flag; u8]
 
 Kit_Table_Desc :: struct {
 	flags:            Kit_Table_Flags,
-	row_height_px:    f32, // 0 -> 24
-	header_height_px: f32, // 0 -> 26
+	row_height_lp:    f32, // 0 -> 24
+	header_height_lp: f32, // 0 -> 26
 }
 
 Kit_Table_Column :: struct {
 	title:        string,
-	width_px:     f32,
-	min_width_px: f32,
+	width_lp:     f32,
+	min_width_lp: f32,
 	align:        Kit_Table_Align,
 	sortable:     bool,
 	resizable:    bool,
@@ -112,52 +112,52 @@ Kit_Table_State :: struct {
 	column_count:        int,
 	sort_column:         int, // -1 = unsorted
 	sort_direction:      Kit_Sort_Direction,
-	row_height_px:       f32,
-	header_height_px:    f32,
+	row_height_lp:       f32,
+	header_height_lp:    f32,
 
 	// Written by kit_table
 	active_flags:        Kit_Table_Flags,
-	active_row_h_px:     f32,
+	active_row_h_lp:     f32,
 	body_id:             UI_Id,
 	range:               Kit_List_Range,
-	row_width_px:        f32,
+	row_width_lp:        f32,
 	sort_changed:        bool,
 	clicked_row:         int, // -1 = none
 
 	resizing_column:     int, // -1 = none
 	resize_start_x_px:   f32,
-	resize_start_w_px:   f32,
+	resize_start_w_lp:   f32,
 }
 
 kit_table_init :: proc(
 	state: ^Kit_Table_State,
 	columns: []Kit_Table_Column,
-	row_height_px: f32 = TABLE_DEFAULT_ROW_HEIGHT_PX,
+	row_height_lp: f32 = TABLE_DEFAULT_ROW_HEIGHT_LP,
 ) {
 	assert(state != nil && len(columns) <= TABLE_COLUMN_CAPACITY)
 	state^ = {}
 	state.column_count     = len(columns)
 	state.sort_column      = INDEX_NONE
-	state.row_height_px    = row_height_px
-	state.header_height_px = TABLE_DEFAULT_HEADER_HEIGHT_PX
+	state.row_height_lp    = row_height_lp
+	state.header_height_lp = TABLE_DEFAULT_HEADER_HEIGHT_LP
 	state.resizing_column  = INDEX_NONE
 	state.clicked_row      = INDEX_NONE
 
 	for col_idx in 0 ..< len(columns) {
 		column := columns[col_idx]
-		if column.width_px <= 0     do column.width_px = TABLE_DEFAULT_COL_WIDTH_PX
-		if column.min_width_px <= 0 do column.min_width_px = TABLE_DEFAULT_COL_MIN_WIDTH_PX
+		if column.width_lp <= 0     do column.width_lp = TABLE_DEFAULT_COL_WIDTH_LP
+		if column.min_width_lp <= 0 do column.min_width_lp = TABLE_DEFAULT_COL_MIN_WIDTH_LP
 		state.columns[col_idx] = column
 	}
 }
 
 @(private = "file")
-kit_table_total_width_px :: proc(state: ^Kit_Table_State) -> f32 {
-	total_width_px := f32(0)
+kit_table_total_width_lp :: proc(state: ^Kit_Table_State) -> f32 {
+	total_width_lp := f32(0)
 	for col_idx in 0 ..< state.column_count {
-		total_width_px += state.columns[col_idx].width_px
+		total_width_lp += state.columns[col_idx].width_lp
 	}
-	return total_width_px
+	return total_width_lp
 }
 
 @(private = "file")
@@ -171,14 +171,14 @@ kit_table_pop :: proc(
 	entered: bool,
 ) {
 	if !entered do return
-	x_scroll_pad_px := ui_metric_table_x_scroll_pad_px(kit.theme.metrics, kit.ui.scrollbar_mode)
-	bottom_pad_px   := state.range.bot_spacer_px + x_scroll_pad_px
-	if bottom_pad_px > 0 {
+	x_scroll_pad_lp := ui_metric_table_x_scroll_pad_lp(kit.theme.metrics, kit.ui.scrollbar_mode)
+	bottom_pad_lp   := state.range.bot_spacer_lp + x_scroll_pad_lp
+	if bottom_pad_lp > 0 {
 		_ = ui_push_box(
 			kit.ui,
 			{
 				id   = ui_id_from_string(kit.ui, "__tbl_bot"),
-				size = {size_px(1), size_px(bottom_pad_px)},
+				size = {size_lp(1), size_lp(bottom_pad_lp)},
 			},
 		)
 	}
@@ -202,10 +202,10 @@ kit_table :: proc(
 	ui    := kit.ui
 	scale := ui.dpi_scale
 
-	row_h_px    := desc.row_height_px if desc.row_height_px > 0 else state.row_height_px
-	header_h_px := desc.header_height_px if desc.header_height_px > 0 else state.header_height_px
+	row_h_lp    := desc.row_height_lp if desc.row_height_lp > 0 else state.row_height_lp
+	header_h_lp := desc.header_height_lp if desc.header_height_lp > 0 else state.header_height_lp
 	state.active_flags    = desc.flags
-	state.active_row_h_px = row_h_px
+	state.active_row_h_lp = row_h_lp
 	state.sort_changed    = false
 	state.clicked_row     = INDEX_NONE
 
@@ -214,8 +214,8 @@ kit_table :: proc(
 			state.resizing_column = INDEX_NONE
 		} else {
 			column := &state.columns[state.resizing_column]
-			delta_x_logical := (ui.input.mouse_pos_px.x - state.resize_start_x_px) / max(scale, 0.25)
-			column.width_px = max(state.resize_start_w_px + delta_x_logical, column.min_width_px)
+			delta_x_lp := (ui.input.mouse_pos_px.x - state.resize_start_x_px) / max(scale, 0.25)
+			column.width_lp = max(state.resize_start_w_lp + delta_x_lp, column.min_width_lp)
 			ui.desired_cursor = .Resize_EW
 			ui_request_redraw(ui)
 		}
@@ -225,7 +225,7 @@ kit_table :: proc(
 		fill_color   = theme.well,
 		border_color = theme.edge,
 		borders_px   = borders_all(1),
-		radii_px     = radii_all(theme.radius_key_px),
+		radii_lp     = radii_all(theme.radius_key_lp),
 	}
 	if !ui_push_container(
 		ui,
@@ -247,8 +247,8 @@ kit_table :: proc(
 	state.body_id = body_id
 	body_scroll_px, _, body_view_px, has_body_scroll := ui_scroll_info(ui, body_id)
 	scroll_x_px := body_scroll_px.x if has_body_scroll else 0.0
-	body_view_width_logical := (body_view_px.x / max(scale, 0.25)) if (has_body_scroll && body_view_px.x > 0) else 0.0
-	state.row_width_px = max(kit_table_total_width_px(state), body_view_width_logical)
+	body_view_width_lp := (body_view_px.x / max(scale, 0.25)) if (has_body_scroll && body_view_px.x > 0) else 0.0
+	state.row_width_lp = max(kit_table_total_width_lp(state), body_view_width_lp)
 
 	// 1. Header
 	if .Hide_Header not_in desc.flags {
@@ -263,7 +263,7 @@ kit_table :: proc(
 			{
 				id          = "__tbl_hdr",
 				width       = size_grow(),
-				height      = size_px(header_h_px),
+				height      = size_lp(header_h_lp),
 				cross_align = .Center,
 				flags       = {.Clip_Children},
 				style       = header_style,
@@ -303,10 +303,10 @@ kit_table :: proc(
 					ui,
 					{
 						id_override = hdr_id,
-						width       = size_px(column.width_px),
-						height      = size_px(header_h_px),
-						pad_px      = {8, 0},
-						gap_px      = 4,
+						width       = size_lp(column.width_lp),
+						height      = size_lp(header_h_lp),
+						pad_lp      = {8, 0},
+						gap_lp      = 4,
 						cross_align = .Center,
 						flags       = hdr_flags | {.Draw_Border} | ({.Draw_Background} if hdr_signal.hovered else {}),
 						style       = cell_style,
@@ -320,7 +320,7 @@ kit_table :: proc(
 							size  = {size_grow(), size_grow()},
 							style = UI_Box_Style{
 								font_id        = .Sans_600,
-								font_size_px   = theme.text_px[.Small],
+								font_size_lp   = theme.text_lp[.Small],
 								text_vcentered = true,
 								text_centered  = column.align == .Center,
 								text_overflow  = .Ellipsis,
@@ -337,7 +337,7 @@ kit_table :: proc(
 				// Grab area on the right edge of the column
 				if column.resizable {
 					if hdr_rect, has_rect := ui_last_rect(ui, hdr_id); has_rect && hdr_rect.width_px > 0 {
-						grab_width_px := TABLE_RESIZE_GRAB_WIDTH_PX * scale
+						grab_width_px := TABLE_RESIZE_GRAB_WIDTH_LP * scale
 						grab_rect := UI_Rect{
 							x_px      = hdr_rect.x_px + hdr_rect.width_px - grab_width_px * 0.5,
 							y_px      = hdr_rect.y_px,
@@ -352,7 +352,7 @@ kit_table :: proc(
 						if resize_signal.pressed {
 							state.resizing_column   = col_idx
 							state.resize_start_x_px = ui.input.mouse_pos_px.x
-							state.resize_start_w_px = column.width_px
+							state.resize_start_w_lp = column.width_lp
 						}
 						_ = ui_push_box(
 							ui,
@@ -377,13 +377,13 @@ kit_table :: proc(
 		},
 	)
 
-	state.range = kit_list_range(ui, body_id, row_count, row_h_px)
-	if state.range.top_spacer_px > 0 {
+	state.range = kit_list_range(ui, body_id, row_count, row_h_lp)
+	if state.range.top_spacer_lp > 0 {
 		_ = ui_push_box(
 			ui,
 			{
 				id   = ui_id_from_string(ui, "__tbl_top"),
-				size = {size_px(kit_table_total_width_px(state)), size_px(state.range.top_spacer_px)},
+				size = {size_lp(kit_table_total_width_lp(state)), size_lp(state.range.top_spacer_lp)},
 			},
 		)
 	}
@@ -440,8 +440,8 @@ kit_table_row :: proc(
 		.Row,
 		{
 			id_override = row_id,
-			width       = size_px(state.row_width_px),
-			height      = size_px(state.active_row_h_px),
+			width       = size_lp(state.row_width_lp),
+			height      = size_lp(state.active_row_h_lp),
 			cross_align = .Center,
 			flags       = {.Clickable},
 			style       = row_style,
@@ -464,7 +464,7 @@ kit_table_cell :: proc(
 	cell_flags := UI_Box_Flags{.Draw_Text, .Clip_Children}
 	cell_style := UI_Box_Style{
 		font_id        = .Mono_400 if mono else .Sans_400,
-		font_size_px   = kit.theme.text_px[.Small if mono else .Control],
+		font_size_lp   = kit.theme.text_lp[.Small if mono else .Control],
 		text_color     = kit_tone_color(kit.theme, tone),
 		text_vcentered = true,
 		text_centered  = column.align == .Center,
@@ -480,8 +480,8 @@ kit_table_cell :: proc(
 		{
 			id     = ui_id_from_int(kit.ui, "__c", col_idx),
 			flags  = cell_flags,
-			size   = {size_px(column.width_px), size_px(state.active_row_h_px)},
-			pad_px = {8, 0},
+			size   = {size_lp(column.width_lp), size_lp(state.active_row_h_lp)},
+			pad_lp = {8, 0},
 			text   = text,
 			style  = cell_style,
 		},
@@ -522,7 +522,7 @@ kit_table_navigate :: proc(
 	if state == nil || row_count <= 0 || state.body_id == UI_ID_NIL do return new_row, false
 	if !ui_focusable(ui, state.body_id) do return new_row, false
 
-	row_h_phys := max(state.active_row_h_px, 16.0) * max(ui.dpi_scale, 0.25)
+	row_h_phys := max(state.active_row_h_lp, 16.0) * max(ui.dpi_scale, 0.25)
 	_, _, view_px, has_scroll := ui_scroll_info(ui, state.body_id)
 	page_rows := max(int(view_px.y / row_h_phys) - 1, 1) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_PAGE_ROWS
 
@@ -564,6 +564,6 @@ test_kit_list_range :: proc(testing_ctx: ^testing.T) {
 	mid_range := kit_list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
 	testing.expect_value(testing_ctx, mid_range.first_row, 4998)
 	testing.expect_value(testing_ctx, mid_range.last_row, 5013)
-	testing.expect_value(testing_ctx, mid_range.top_spacer_px, f32(4998 * 24))
-	testing.expect_value(testing_ctx, mid_range.bot_spacer_px, f32((10_000 - 5013) * 24))
+	testing.expect_value(testing_ctx, mid_range.top_spacer_lp, f32(4998 * 24))
+	testing.expect_value(testing_ctx, mid_range.bot_spacer_lp, f32((10_000 - 5013) * 24))
 }

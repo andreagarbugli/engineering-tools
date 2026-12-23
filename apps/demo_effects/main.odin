@@ -13,7 +13,7 @@ Effects_Demo_State :: struct {
 	animate_bg:      bool,
 	phase_rad:       f32,
 
-	frost_blur_px:   f32, // px
+	frost_blur_lp:   f32,
 	liquid_refract:  f32, // 0..2
 	glass_tint_a:    f32, // 0..0.75
 	specular_a:      f32, // 0..1
@@ -155,8 +155,8 @@ draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 }
 
 Glass_Draw_Ctx :: struct {
-	radii_px:     f32,
-	blur_px:      f32,
+	radii_lp:     f32,
+	blur_lp:      f32,
 	refract:      f32,
 	tint:         fw.Color_Rgba8_Packed,
 	specular:     fw.Color_Rgba8_Packed,
@@ -175,7 +175,7 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 	fw.ui_push_primitive(ui, fw.Primitive_Instance{
 		pos_px           = { rect.x_px, rect.y_px },
 		size_px          = { rect.width_px, rect.height_px },
-		radii_px         = fw.radii_all(ctx.radii_px * scale),
+		radii_px         = fw.radii_all(ctx.radii_lp * scale),
 		borders_px       = fw.borders_all(1.0),
 		clip_px          = box.clip_px,
 		shadow_offset_px = { 0, 10.0 * scale },
@@ -185,7 +185,7 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 		fill_color_mid   = ctx.specular,
 		border_color     = ctx.border_color,
 		shadow_color     = ctx.shadow_color,
-		inset_px         = ctx.blur_px * scale,
+		inset_px         = ctx.blur_lp * scale,
 		kind             = .Image,
 		flags            = { .Glass },
 		tex_slot         = fw.RHI_TEXTURE_SLOT_SCENE,
@@ -194,8 +194,8 @@ glass_surface_draw :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr)
 
 attach_glass_backdrop :: proc(
 	ui:           ^fw.UI_State,
-	radii_px:     f32,
-	blur_px:      f32,
+	radii_lp:     f32,
+	blur_lp:      f32,
 	refract:      f32,
 	tint:         fw.Color_Rgba8_Packed,
 	specular:     fw.Color_Rgba8_Packed,
@@ -205,8 +205,8 @@ attach_glass_backdrop :: proc(
 	box_idx := ui.parent_stack[ui.parent_depth - 1]
 	ctx     := new(Glass_Draw_Ctx, context.temp_allocator)
 	ctx^ = Glass_Draw_Ctx{
-		radii_px     = radii_px,
-		blur_px      = blur_px,
+		radii_lp     = radii_lp,
+		blur_lp      = blur_lp,
 		refract      = refract,
 		tint         = tint,
 		specular     = specular,
@@ -278,8 +278,8 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 	// 1. Controls
 	ctrl_rect := fw.UI_Rect{ math.round(state.ctrl_pos_px.x), math.round(state.ctrl_pos_px.y), math.round(ctrl_w), math.round(ctrl_h) }
-	if fw.ui_floating_col(&host.ui, { id = "acrylic_card", floating_rect = ctrl_rect, pad_px = { 16, 14 }, gap_px = 9, flags = { .Clip_Children } }) {
-		attach_glass_backdrop(&host.ui, state.corner_radius, state.frost_blur_px, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
+	if fw.ui_floating_col(&host.ui, { id = "acrylic_card", floating_rect = ctrl_rect, pad_lp = { 16, 14 }, gap_lp = 9, flags = { .Clip_Children } }) {
+		attach_glass_backdrop(&host.ui, state.corner_radius, state.frost_blur_lp, state.liquid_refract * 0.45, glass_tint, spec_color, rim_border)
 
 		hdr_id  := fw.ui_id_from_string(&host.ui, "ctrl_drag")
 		hdr_sig := fw.ui_interact(&host.ui, hdr_id, { .Clickable, .Draggable })
@@ -289,7 +289,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		} else if hdr_sig.hovered {
 			host.ui.desired_cursor = .Hand
 		}
-		if fw.ui_row(&host.ui, { id_override = hdr_id, width = fw.size_grow(), gap_px = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
+		if fw.ui_row(&host.ui, { id_override = hdr_id, width = fw.size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
 			fw.kit_heading(kit, "Frosted Acrylic & Liquid Glass", 13.5)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, "DRAG", .Accent)
@@ -299,7 +299,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		_ = fw.kit_segmented(kit, "bg_mode", bg_modes[:], &state.backdrop_mode)
 
 		fw.kit_label(kit, "Frost Blur Radius (px)", .Secondary)
-		_ = fw.kit_slider(kit, "s_blur", &state.frost_blur_px, f32(0.0), f32(22.0), "%.1f px")
+		_ = fw.kit_slider(kit, "s_blur", &state.frost_blur_lp, f32(0.0), f32(22.0), "%.1f px")
 
 		fw.kit_label(kit, "Liquid Rim Refraction & Prism", .Secondary)
 		_ = fw.kit_slider(kit, "s_refract", &state.liquid_refract, f32(0.0), f32(2.2), "%.2fx")
@@ -313,11 +313,11 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		fw.kit_label(kit, "Corner Radius", .Secondary)
 		_ = fw.kit_slider(kit, "s_rad", &state.corner_radius, f32(4.0), f32(36.0), "%.0f px")
 
-		if fw.kit_row(kit, { id = "toggles", width = fw.size_grow(), gap_px = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "toggles", width = fw.size_grow(), gap_lp = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
 			fw.kit_switch(kit, "Dark Glass", &state.dark_glass)
 			fw.kit_switch(kit, "Animate BG", &state.animate_bg)
 		}
-		if fw.kit_row(kit, { id = "hud_row", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+		if fw.kit_row(kit, { id = "hud_row", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			if fw.kit_button(kit, "DevTools (F11)", { size = .Sm, selected = host.debug_hud.open }).clicked {
 				host.debug_hud.open = !host.debug_hud.open
 			}
@@ -336,7 +336,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	} else if lens_sig.hovered {
 		host.ui.desired_cursor = .Hand
 	}
-	if fw.ui_floating_col(&host.ui, { id_override = lens_id, floating_rect = lens_rect, pad_px = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
+	if fw.ui_floating_col(&host.ui, { id_override = lens_id, floating_rect = lens_rect, pad_lp = { 16, 16 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		lens_tint := fw.rgba8(255, 255, 255, 18)
 		attach_glass_backdrop(&host.ui, 120.0, 0.0, max(state.liquid_refract * 1.25, 0.4), lens_tint, spec_color, fw.rgba8(255, 255, 255, 85), 28.0)
 		fw.kit_spacer(kit)
@@ -355,10 +355,10 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 	} else if pill_sig.hovered {
 		host.ui.desired_cursor = .Hand
 	}
-	if fw.ui_floating_col(&host.ui, { id_override = pill_id, floating_rect = pill_rect, pad_px = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
+	if fw.ui_floating_col(&host.ui, { id_override = pill_id, floating_rect = pill_rect, pad_lp = { 16, 12 }, cross_align = .Center, flags = { .Clickable, .Draggable, .Clip_Children } }) {
 		pill_tint := fw.rgba8(18, 22, 32, 85) if state.dark_glass else fw.rgba8(255, 255, 255, 70)
-		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_px * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, fw.rgba8(255, 255, 255, 80), 22.0)
-		if fw.kit_row(kit, { id = "dock_btns", width = fw.size_grow(), height = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+		attach_glass_backdrop(&host.ui, 32.0, max(state.frost_blur_lp * 0.7, 4.0), state.liquid_refract * 0.9, pill_tint, spec_color, fw.rgba8(255, 255, 255, 80), 22.0)
+		if fw.kit_row(kit, { id = "dock_btns", width = fw.size_grow(), height = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_badge(kit, "LIQUID", .Accent)
 			if fw.kit_button(kit, "Photo", { variant = .Ghost, size = .Sm, selected = state.backdrop_mode == 0 }).clicked {
 				state.backdrop_mode = 0
@@ -375,7 +375,7 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 1200, height_px = 740, title = "Demo — Frosted & Liquid Glass Effects", quit_on_escape = true, devtools = .Always }) {
+	if !fw.app_init(&host, { width = fw.size_lp(1200), height = fw.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
 		fmt.eprintln("demo_effects: app_init failed")
 		return
 	}
@@ -384,7 +384,7 @@ main :: proc() {
 	state := Effects_Demo_State{
 		backdrop_mode  = 0,
 		animate_bg     = true,
-		frost_blur_px  = 11.0,
+		frost_blur_lp  = 11.0,
 		liquid_refract = 1.15,
 		glass_tint_a   = 0.32,
 		specular_a     = 0.72,

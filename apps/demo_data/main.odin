@@ -153,14 +153,14 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 	state.tree_dirty       = true
 
 	columns := [?]fw.Kit_Table_Column{
-		{title = "ID",           width_px = 68,  min_width_px = 48, align = .Center, sortable = true, resizable = true},
-		{title = "Worker Name",  width_px = 200, min_width_px = 90, sortable = true, resizable = true},
-		{title = "Category",     width_px = 100, min_width_px = 60, sortable = true, resizable = true},
-		{title = "Latency (us)", width_px = 105, min_width_px = 70, sortable = true, resizable = true},
-		{title = "Load (%)",     width_px = 85,  min_width_px = 60, sortable = true, resizable = true},
-		{title = "Active",       width_px = 70,  min_width_px = 50, align = .Center, sortable = true, resizable = true},
+		{title = "ID",           width_lp = 68,  min_width_lp = 48, align = .Center, sortable = true, resizable = true},
+		{title = "Worker Name",  width_lp = 200, min_width_lp = 90, sortable = true, resizable = true},
+		{title = "Category",     width_lp = 100, min_width_lp = 60, sortable = true, resizable = true},
+		{title = "Latency (us)", width_lp = 105, min_width_lp = 70, sortable = true, resizable = true},
+		{title = "Load (%)",     width_lp = 85,  min_width_lp = 60, sortable = true, resizable = true},
+		{title = "Active",       width_lp = 70,  min_width_lp = 50, align = .Center, sortable = true, resizable = true},
 	}
-	fw.kit_table_init(&state.table_state, columns[:], row_height_px = 24.0)
+	fw.kit_table_init(&state.table_state, columns[:], row_height_lp = 24.0)
 
 	fw.kit_code_editor_init(&state.code_editor, DEMO_SAMPLE_ODIN_CODE)
 	state.code_editor.options.line_numbers = true
@@ -341,8 +341,8 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 	host.theme = fw.theme_make_dark() if state.dark_theme else fw.theme_make_light()
 	kit := fw.app_kit(host)
 
-	if fw.kit_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = {14, 12}, gap_px = 10}) {
-		if fw.kit_row(kit, {id = "top_controls", width = fw.size_grow(), gap_px = 12, cross_align = .Center}) {
+	if fw.kit_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+		if fw.kit_row(kit, {id = "top_controls", width = fw.size_grow(), gap_lp = 12, cross_align = .Center}) {
 			_ = fw.kit_segmented(kit, "mode_seg", DEMO_VIEW_MODE_LABELS[:], &state.view_mode)
 			fw.kit_spacer(kit)
 			if Demo_View_Mode(state.view_mode) == .Tree_And_Table {
@@ -364,8 +364,8 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 
 		switch Demo_View_Mode(state.view_mode) {
 		case .Tree_And_Table:
-		if fw.kit_row(kit, {id = "split", width = fw.size_grow(), height = fw.size_grow(), gap_px = 12}) {
-			if fw.kit_card(kit, {id = "tree_pane", width = fw.size_px(260), height = fw.size_grow(), pad_px = {10, 10}, gap_px = 8}) {
+		if fw.kit_row(kit, {id = "split", width = fw.size_grow(), height = fw.size_grow(), gap_lp = 12}) {
+			if fw.kit_card(kit, {id = "tree_pane", width = fw.size_lp(260), height = fw.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
 				fw.kit_heading(kit, "Flat Tree View", 13.0)
 				demo_data_rebuild_tree(state)
 
@@ -388,7 +388,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 				}
 			}
 
-			if fw.kit_card(kit, {id = "table_pane", width = fw.size_grow(), height = fw.size_grow(), pad_px = {10, 10}, gap_px = 8}) {
+			if fw.kit_card(kit, {id = "table_pane", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
 				if fw.kit_row(kit, {id = "tbl_hdr_bar", width = fw.size_grow(), cross_align = .Center}) {
 					fw.kit_heading(kit, "Virtualized Table", 13.0)
 					fw.kit_spacer(kit)
@@ -440,8 +440,8 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 			is_code := Demo_View_Mode(state.view_mode) == .Code_Editor
 			editor  := &state.code_editor if is_code else &state.plain_editor
 
-			if fw.kit_card(kit, {id = "editor_pane", width = fw.size_grow(), height = fw.size_grow(), pad_px = {12, 10}, gap_px = 8}) {
-				if fw.kit_row(kit, {id = "ed_hdr_bar", width = fw.size_grow(), gap_px = 8, cross_align = .Center}) {
+			if fw.kit_card(kit, {id = "editor_pane", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {12, 10}, gap_lp = 8}) {
+				if fw.kit_row(kit, {id = "ed_hdr_bar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center}) {
 					fw.kit_heading(kit, "Virtualized Code Editor" if is_code else "Plain Multi-Line Text Area", 13.0)
 					fw.kit_spacer(kit)
 					caret_line := fw.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
@@ -452,7 +452,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 						caret_line + 1,
 						editor.cursor_byte - line_start + 1,
 						fw.text_buffer_line_count(&editor.buf),
-						editor.options.font_size_px,
+						editor.options.font_size_lp,
 						editor.undo.count - 1,
 						tone = .Dim,
 					)
@@ -482,7 +482,7 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width_px = 1140, height_px = 680, title = "Demo — Composite Data Widgets (10k Rows)", quit_on_escape = true, devtools = .Always}) {
+	if !fw.app_init(&host, {width = fw.size_lp(1140), height = fw.size_lp(680), title = "Demo — Composite Data Widgets (10k Rows)", options = {.Quit_On_Escape}, devtools = .Always}) {
 		fmt.eprintln("demo_data: app_init failed")
 		return
 	}

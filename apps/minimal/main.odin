@@ -17,8 +17,8 @@ main :: proc() {
 	if fw.app_init(
 		&app,
 		fw.App_Desc {
-			width_px   = 640,
-			height_px  = 360,
+			width      = fw.size_lp(640),
+			height     = fw.size_lp(360),
 			title      = "Minimal Example",
 			theme_kind = .Light,
 			ui         = {box_capacity = 256, cache_capacity = 512, scroll_capacity = 16},
@@ -45,8 +45,8 @@ minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
 			id     = "root",
 			width  = fw.size_grow(),
 			height = fw.size_grow(),
-			pad_px = {24, 24},
-			gap_px = 14,
+			pad_lp = {24, 24},
+			gap_lp = 14,
 			flags  = {.Scroll_Y, .Scroll_X},
 		},
 	) {
@@ -57,11 +57,11 @@ minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
 			.Secondary,
 		)
 
-		if fw.kit_card(k, {id = "card", width = fw.size_px(360), pad_px = {16, 14}, gap_px = 10}) {
+		if fw.kit_card(k, {id = "card", width = fw.size_lp(360), pad_lp = {16, 14}, gap_lp = 10}) {
 			fw.kit_label(k, "Your Name", .Secondary)
 			fw.kit_text_field(k, "name", &state.name, "Type something...")
 
-			if fw.kit_row(k, {id = "actions", gap_px = 10, cross_align = .Center}) {
+			if fw.kit_row(k, {id = "actions", gap_lp = 10, cross_align = .Center}) {
 				if fw.kit_button_f(k, "Clicked %d###btn", state.clicks, desc = {variant = .Primary}).clicked {
 					state.clicks += 1
 				}

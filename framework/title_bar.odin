@@ -26,10 +26,10 @@ kit_title_bar_begin :: proc(app: ^App, height_lp: f32 = TITLE_BAR_HEIGHT_DEFAULT
 	// Across the whole window, also above DevTools: the window buttons stay in the corner.
 	return ui_push_container(&app.ui, .Row, {
 		id          = "__app_title_bar",
-		width       = size_px((app.ui.viewport_size_px.x + app.devtools.width_px) / scale),
-		height      = size_px(height_lp),
-		pad_px      = { 10, 0 },
-		gap_px      = 6,
+		width       = size_lp((app.ui.viewport_size_px.x + app.devtools.width_px) / scale),
+		height      = size_lp(height_lp),
+		pad_lp      = { 10, 0 },
+		gap_lp      = 6,
 		cross_align = .Center,
 		flags       = { .Draw_Background, .Draw_Border },
 		style       = style,
@@ -49,8 +49,8 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 	theme := kit.theme
 	is_max := os_window_is_maximized(&app.os, app.window)
 
-	if ui_row(&app.ui, { id = "__win_ctrls", gap_px = 2, cross_align = .Center }) {
-		if kit_icon_button(kit, "__win_min", .Minus, { variant = .Ghost, size = .Md, width = size_px(32) }, 14.0).clicked {
+	if ui_row(&app.ui, { id = "__win_ctrls", gap_lp = 2, cross_align = .Center }) {
+		if kit_icon_button(kit, "__win_min", .Minus, { variant = .Ghost, size = .Md, width = size_lp(32) }, 14.0).clicked {
 			os_window_minimize(&app.os, app.window)
 		}
 
@@ -61,12 +61,12 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 		max_state := UI_Control_State.Hover if max_hover else .Rest
 		max_style, max_parts := kit_control_style(theme, .Ghost, max_state)
 		max_style.font_id       = .Icons
-		max_style.font_size_px  = 13.0
+		max_style.font_size_lp  = 13.0
 		max_style.text_centered = true
 		_ = ui_push_box(&app.ui, {
 			id    = max_id,
 			flags = { .Clickable, .Draw_Text } | max_parts,
-			size  = { size_px(32), size_px(theme.control_h_px[.Md]) },
+			size  = { size_lp(32), size_lp(theme.control_h_lp[.Md]) },
 			style = max_style,
 			text  = ui_icon_str(.Restore if is_max else .Maximise),
 		})
@@ -82,7 +82,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			}
 		}
 
-		if kit_icon_button(kit, "__win_close", .Close, { variant = .Danger_Quiet, size = .Md, width = size_px(32) }, 15.0).clicked {
+		if kit_icon_button(kit, "__win_close", .Close, { variant = .Danger_Quiet, size = .Md, width = size_lp(32) }, 15.0).clicked {
 			os_window_close(&app.os, app.window)
 		}
 	}

@@ -151,17 +151,17 @@ kit_enum_picker_any :: proc(
 @(private = "file")
 kit_readonly_value :: proc(kit: UI_Kit, id_str: string, text: string, unit: string = "") {
     theme := kit.theme
-    if ui_row(kit.ui, { id = fmt.tprintf("%s_ro", id_str), width = size_grow(), gap_px = 6, cross_align = .Center }) {
+    if ui_row(kit.ui, { id = fmt.tprintf("%s_ro", id_str), width = size_grow(), gap_lp = 6, cross_align = .Center }) {
         style := style_well(theme)
         style.font_id        = .Mono_400
-        style.font_size_px   = theme.text_px[.Control]
+        style.font_size_lp   = theme.text_lp[.Control]
         style.text_vcentered = true
         style.text_color     = theme.dim
         _ = ui_push_box(kit.ui, {
             id     = ui_id_from_string(kit.ui, fmt.tprintf("%s_ro_box", id_str)),
             flags  = { .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children },
-            size   = { size_grow(), size_px(24) },
-            pad_px = { 7, 0 },
+            size   = { size_grow(), size_lp(24) },
+            pad_lp = { 7, 0 },
             style  = style,
             text   = text,
         })
@@ -184,13 +184,13 @@ kit_inspect_cell :: proc(kit: UI_Kit, field_id: string, label: string, read_only
     desc  := UI_Box_Desc{ id = fmt.tprintf("%s_c", field_id), width = size_grow() }
     switch layout {
     case .Stacked:
-        desc.gap_px = 3
+        desc.gap_lp = 3
         if !ui_push_container(kit.ui, .Col, desc) do return false
         kit_label(kit, label, tone)
     case .Rows:
-        desc.height      = size_px(theme.control_h_px[.Md] + 6)
-        desc.pad_px      = { 10, 0 }
-        desc.gap_px      = 8
+        desc.height      = size_lp(theme.control_h_lp[.Md] + 6)
+        desc.pad_lp      = { 10, 0 }
+        desc.gap_lp      = 8
         desc.cross_align = .Center
         desc.style       = { border_color = theme.hair, borders_px = { 0, 0, 1, 0 } }
         if !ui_push_container(kit.ui, .Row, desc) do return false

@@ -116,8 +116,8 @@ log_push :: proc(state: ^App_State, text: string) {
 
 // Read-only UI projection: widgets NEVER mutate `doc`; they only enqueue POD commands!
 draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), state: ^App_State) -> (want_undo, want_redo: bool) {
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 18, 16 }, gap_px = 12 }) {
-		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
+		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "2. Unidirectional Data Flow + POD Command Queue + Undo Tree", 15.0)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, fmt.tprintf("gen=%d", doc.generation), .Accent)
@@ -125,7 +125,7 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 		}
 		fw.kit_paragraph(kit, "UI treats Document as read-only and only pushes POD commands. Try editing, hitting Undo (Ctrl+Z), then editing again: the old branch stays in the Undo_Tree. A slider drag is one step. Only when all 256 steps are used, the oldest ones and the other branches go.", .Secondary)
 
-		if fw.kit_row(kit, { id = "toolbar", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "toolbar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			want_undo = fw.kit_button(kit, "Undo (Ctrl+Z)", { disabled = !fw.undo_tree_can_undo(undo), size = .Sm }).clicked
 			want_redo = fw.kit_button(kit, "Redo (Ctrl+Y)", { disabled = !fw.undo_tree_can_redo(undo), size = .Sm }).clicked
 			if fw.kit_button(kit, "Preset: Fast 1G", { variant = .Primary, size = .Sm }).clicked {
@@ -136,8 +136,8 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 			}
 		}
 
-		if fw.kit_row(kit, { id = "body", width = fw.size_grow(), gap_px = 12 }) {
-			if fw.kit_card(kit, { id = "editor", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 10 }) {
+		if fw.kit_row(kit, { id = "body", width = fw.size_grow(), gap_lp = 12 }) {
+			if fw.kit_card(kit, { id = "editor", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
 				fw.kit_heading(kit, "Read-Only Projection -> Command Queue", 13.0)
 				mtu := doc.mtu_bytes
 				if fw.kit_slider(kit, "mtu", &mtu, u32(256), u32(9000), "MTU %d B") {
@@ -157,7 +157,7 @@ draw_ui :: proc(kit: fw.UI_Kit, doc: ^Link_Doc, undo: ^fw.Undo_Tree(Link_Cmd), s
 				}
 			}
 
-			if fw.kit_card(kit, { id = "log", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 6 }) {
+			if fw.kit_card(kit, { id = "log", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
 				fw.kit_heading(kit, "Recent Reducer Events (Deterministic)", 13.0)
 				if state.log_count == 0 {
 					fw.kit_mono(kit, "(no commands yet — drag a slider or click a preset)", .Dim, 11.5)
@@ -202,7 +202,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 960, height_px = 460, title = "Arch 2 — Unidirectional Commands & Undo Tree", quit_on_escape = true }) {
+	if !fw.app_init(&host, { width = fw.size_lp(960), height = fw.size_lp(460), title = "Arch 2 — Unidirectional Commands & Undo Tree", options = { .Quit_On_Escape } }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

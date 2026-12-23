@@ -16,7 +16,7 @@ UI_Kit :: struct {
     ui:           ^UI_State,
     theme:        ^UI_Theme,
     font:         Font_Id,
-    font_size_px: f32,
+    font_size_lp: f32,
 }
 
 Kit_Tone :: enum u8 {
@@ -38,7 +38,7 @@ Kit_Button_Desc :: struct {
     variant:      Kit_Button_Variant,
     size:         Kit_Size,
     width:        UI_Size, // Zero = .Fit
-    min_width_px: f32,
+    min_width_lp: f32,
     disabled:     bool,
     selected:     bool, // Open menu, active mode
     align_left:   bool,
@@ -71,7 +71,7 @@ kit_make :: proc(ui: ^UI_State, theme: ^UI_Theme) -> UI_Kit {
         ui           = ui,
         theme        = theme,
         font         = .Sans_400,
-        font_size_px = theme.text_px[.Body],
+        font_size_lp = theme.text_lp[.Body],
     }
 }
 
@@ -96,7 +96,7 @@ style_island :: proc(theme: ^UI_Theme) -> UI_Box_Style {
         fill_color   = theme.isle,
         border_color = theme.edge,
         borders_px   = borders_all(1),
-        radii_px     = radii_all(theme.radius_panel_px),
+        radii_lp     = radii_all(theme.radius_panel_lp),
     }
 }
 
@@ -106,7 +106,7 @@ style_sheet :: proc(theme: ^UI_Theme) -> UI_Box_Style {
         fill_color   = theme.sheet,
         border_color = theme.edge2,
         borders_px   = borders_all(1),
-        radii_px     = radii_all(theme.radius_panel_px),
+        radii_lp     = radii_all(theme.radius_panel_lp),
     }
 }
 
@@ -118,9 +118,9 @@ style_well :: proc(theme: ^UI_Theme) -> UI_Box_Style {
         grad_stop      = 1.0,
         border_color   = theme.well_edge,
         borders_px     = borders_all(1),
-        radii_px       = radii_all(theme.radius_well_px),
+        radii_lp       = radii_all(theme.radius_well_lp),
         inset_color    = theme.well_shadow,
-        inset_px       = theme.well_inset_px,
+        inset_lp       = theme.well_inset_lp,
     }
 }
 
@@ -130,10 +130,10 @@ style_popover :: proc(theme: ^UI_Theme) -> UI_Box_Style {
         fill_color       = theme.menu,
         border_color     = theme.menu_edge,
         borders_px       = borders_all(1),
-        radii_px         = radii_all(theme.radius_popup_px),
+        radii_lp         = radii_all(theme.radius_popup_lp),
         shadow_color     = theme.pop_shadow,
-        shadow_offset_px = { 0, 8 },
-        shadow_blur_px   = 18,
+        shadow_offset_lp = { 0, 8 },
+        shadow_blur_lp   = 18,
     }
 }
 
@@ -150,12 +150,12 @@ style_override :: proc(base, over: UI_Box_Style) -> UI_Box_Style {
     }
     if over.border_color != 0      do style.border_color     = over.border_color
     if over.borders_px != {}       do style.borders_px       = over.borders_px
-    if over.radii_px != {}         do style.radii_px         = over.radii_px
+    if over.radii_lp != {}         do style.radii_lp         = over.radii_lp
     if over.shadow_color != 0      do style.shadow_color     = over.shadow_color
-    if over.shadow_offset_px != {} do style.shadow_offset_px = over.shadow_offset_px
-    if over.shadow_blur_px != 0    do style.shadow_blur_px   = over.shadow_blur_px
+    if over.shadow_offset_lp != {} do style.shadow_offset_lp = over.shadow_offset_lp
+    if over.shadow_blur_lp != 0    do style.shadow_blur_lp   = over.shadow_blur_lp
     if over.inset_color != 0       do style.inset_color      = over.inset_color
-    if over.inset_px != 0          do style.inset_px         = over.inset_px
+    if over.inset_lp != 0          do style.inset_lp         = over.inset_lp
     style.flags += over.flags
     return style
 }
@@ -184,18 +184,18 @@ kit_control_style :: proc(
         grad_stop        = THEME_KEY_GRAD_STOP,
         border_color     = surface.border,
         borders_px       = borders_all(1),
-        radii_px         = radii_all(theme.radius_item_px if role == .Item else theme.radius_key_px),
+        radii_lp         = radii_all(theme.radius_item_lp if role == .Item else theme.radius_key_lp),
         inset_color      = surface.inset,
-        inset_px         = theme.key_inset_px,
+        inset_lp         = theme.key_inset_lp,
         shadow_color     = surface.shadow,
-        shadow_offset_px = { 0, theme.key_shadow_offset_y },
-        shadow_blur_px   = theme.key_shadow_blur_px,
+        shadow_offset_lp = { 0, theme.key_shadow_offset_y },
+        shadow_blur_lp   = theme.key_shadow_blur_lp,
         text_color       = surface.text,
         text_overflow    = .Ellipsis,
     }
     if color_alpha(surface.fill) > 0   do parts += { .Draw_Background }
     if color_alpha(surface.border) > 0 do parts += { .Draw_Border }
-    if color_alpha(surface.shadow) > 0 && theme.key_shadow_blur_px > 0 do parts += { .Draw_Shadow }
+    if color_alpha(surface.shadow) > 0 && theme.key_shadow_blur_lp > 0 do parts += { .Draw_Shadow }
     return style, parts
 }
 
@@ -273,7 +273,7 @@ kit_label :: proc(kit: UI_Kit, text: string, tone: Kit_Tone = .Primary, loc := #
         style = UI_Box_Style{
             text_color   = kit_tone_color(kit.theme, tone),
             font_id      = kit.font,
-            font_size_px = kit.font_size_px,
+            font_size_lp = kit.font_size_lp,
         },
     })
 }
@@ -304,7 +304,7 @@ kit_paragraph :: proc(
         style = UI_Box_Style{
             text_color    = kit_tone_color(kit.theme, tone),
             font_id       = kit.font,
-            font_size_px  = kit.font_size_px,
+            font_size_lp  = kit.font_size_lp,
             text_overflow = overflow,
         },
     })
@@ -322,11 +322,11 @@ kit_paragraph_f :: proc(
     kit_paragraph(kit, fmt.aprintf(format, ..args, allocator = allocator), tone, overflow, loc)
 }
 
-// `size_px` = 0 takes the theme's size, here and in kit_mono.
-kit_heading :: proc(kit: UI_Kit, text: string, size_px: f32 = 0, loc := #caller_location) {
+// `size_lp` = 0 takes the theme's size, here and in kit_mono.
+kit_heading :: proc(kit: UI_Kit, text: string, size_lp: f32 = 0, loc := #caller_location) {
     heading_kit := kit
     heading_kit.font         = .Sans_600
-    heading_kit.font_size_px = size_px if size_px > 0 else kit.theme.text_px[.Title]
+    heading_kit.font_size_lp = size_lp if size_lp > 0 else kit.theme.text_lp[.Title]
     kit_label(heading_kit, text, .Primary, loc)
 }
 
@@ -334,17 +334,17 @@ kit_heading_f :: proc(
     kit:       UI_Kit,
     format:    string,
     args:      ..any,
-    size_px:   f32 = 0,
+    size_lp:   f32 = 0,
     allocator  := context.temp_allocator,
     loc        := #caller_location,
 ) {
-    kit_heading(kit, fmt.aprintf(format, ..args, allocator = allocator), size_px, loc)
+    kit_heading(kit, fmt.aprintf(format, ..args, allocator = allocator), size_lp, loc)
 }
 
-kit_mono :: proc(kit: UI_Kit, text: string, tone: Kit_Tone = .Dim, size_px: f32 = 0, loc := #caller_location) {
+kit_mono :: proc(kit: UI_Kit, text: string, tone: Kit_Tone = .Dim, size_lp: f32 = 0, loc := #caller_location) {
     mono_kit := kit
     mono_kit.font         = .Mono_400
-    mono_kit.font_size_px = size_px if size_px > 0 else kit.theme.text_px[.Small]
+    mono_kit.font_size_lp = size_lp if size_lp > 0 else kit.theme.text_lp[.Small]
     kit_label(mono_kit, text, tone, loc)
 }
 
@@ -353,11 +353,11 @@ kit_mono_f :: proc(
     format:    string,
     args:      ..any,
     tone:      Kit_Tone = .Dim,
-    size_px:   f32      = 0,
+    size_lp:   f32      = 0,
     allocator  := context.temp_allocator,
     loc        := #caller_location,
 ) {
-    kit_mono(kit, fmt.aprintf(format, ..args, allocator = allocator), tone, size_px, loc)
+    kit_mono(kit, fmt.aprintf(format, ..args, allocator = allocator), tone, size_lp, loc)
 }
 
 // =================================================================================================
@@ -365,7 +365,7 @@ kit_mono_f :: proc(
 // =================================================================================================
 
 @(private = "file", rodata)
-KIT_BUTTON_PAD_PX := [Kit_Size][2]f32{ .Sm = { 7, 2 }, .Md = { 10, 4 }, .Lg = { 14, 6 } }
+KIT_BUTTON_PAD_LP := [Kit_Size][2]f32{ .Sm = { 7, 2 }, .Md = { 10, 4 }, .Lg = { 14, 6 } }
 
 @(private = "file", rodata)
 KIT_BUTTON_TEXT := [Kit_Size]UI_Text_Role{ .Sm = .Small, .Md = .Control, .Lg = .Title }
@@ -377,9 +377,9 @@ kit_button_box :: proc(
     id:        UI_Id,
     text:      string,
     font_id:   Font_Id,
-    font_px:   f32,
+    font_lp:   f32,
     width:     UI_Size,
-    pad_px:    [2]f32,
+    pad_lp:    [2]f32,
     desc:      Kit_Button_Desc,
 ) -> UI_Signal {
     theme := kit.theme
@@ -389,20 +389,20 @@ kit_button_box :: proc(
 
     style, parts := kit_control_style(theme, desc.variant, kit_control_state(sig, desc.selected, desc.disabled))
     style.font_id          = font_id
-    style.font_size_px     = font_px
+    style.font_size_lp     = font_lp
     style.text_centered    = !desc.align_left
     style.text_vcentered   = desc.align_left
-    style.text_offset_y_px = 1.0 if sig.active else 0
+    style.text_offset_y_lp = 1.0 if sig.active else 0
 
     if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.rect, desc.tooltip)
 
-    height_px := theme.control_h_px[desc.size]
+    height_lp := theme.control_h_lp[desc.size]
     _ = ui_push_box(kit.ui, {
         id          = id,
         flags       = flags | parts | ({ .Focus_Ring } if sig.focus_visible else {}),
-        size        = { width, size_px(height_px) },
-        min_size_px = { desc.min_width_px, height_px },
-        pad_px      = pad_px,
+        size        = { width, size_lp(height_lp) },
+        min_size_lp = { desc.min_width_lp, height_lp },
+        pad_lp      = pad_lp,
         style       = style,
         text        = text,
     })
@@ -417,7 +417,7 @@ kit_button :: proc(
 ) -> UI_Signal {
     return kit_button_box(
         kit, ui_id_from_string(kit.ui, label, loc), ui_display_label(label),
-        .Sans_500, kit.theme.text_px[KIT_BUTTON_TEXT[desc.size]], desc.width, KIT_BUTTON_PAD_PX[desc.size], desc,
+        .Sans_500, kit.theme.text_lp[KIT_BUTTON_TEXT[desc.size]], desc.width, KIT_BUTTON_PAD_LP[desc.size], desc,
     )
 }
 
@@ -444,23 +444,23 @@ kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_loca
 
     on := value^
     // Track and label share `id`, so both click.
-    if ui_row(kit.ui, { id = label, height = size_px(theme.control_h_px[.Md]), pad_px = { 2, 0 }, gap_px = 6, cross_align = .Center, flags = flags }, loc) {
+    if ui_row(kit.ui, { id = label, height = size_lp(theme.control_h_lp[.Md]), pad_lp = { 2, 0 }, gap_lp = 6, cross_align = .Center, flags = flags }, loc) {
         track_style := style_well(theme)
-        track_style.radii_px = radii_all(theme_round_px(theme, 16))
+        track_style.radii_lp = radii_all(theme_round_lp(theme, 16))
         if on {
             track_style.fill_color     = theme.lime
             track_style.fill_color_end = theme.lime
             track_style.border_color   = theme.lime_edge
-            track_style.inset_px       = 0
+            track_style.inset_lp       = 0
         } else if sig.hovered {
             track_style.border_color = theme.lit
         }
 
         if ui_row(kit.ui, {
             id          = "track",
-            width       = size_px(28),
-            height      = size_px(16),
-            pad_px      = { 2, 2 },
+            width       = size_lp(28),
+            height      = size_lp(16),
+            pad_lp      = { 2, 2 },
             cross_align = .Center,
             flags       = { .Focus_Ring } if sig.focus_visible else {},
             style       = track_style,
@@ -469,10 +469,10 @@ kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_loca
             _ = ui_push_box(kit.ui, {
                 id    = ui_id_from_string(kit.ui, "knob"),
                 flags = { .Draw_Background },
-                size  = { size_px(12), size_px(12) },
+                size  = { size_lp(12), size_lp(12) },
                 style = UI_Box_Style{
                     fill_color = theme.on_lime if on else theme.ink2,
-                    radii_px   = radii_all(theme_round_px(theme, 12)),
+                    radii_lp   = radii_all(theme_round_lp(theme, 12)),
                 },
             })
         }
@@ -480,7 +480,7 @@ kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_loca
         display := ui_display_label(label)
         if len(display) > 0 {
             lbl := kit
-            lbl.font_size_px = theme.text_px[.Control]
+            lbl.font_size_lp = theme.text_lp[.Control]
             kit_label(lbl, display, .Primary if (sig.hovered || on) else .Secondary)
         }
     }
@@ -492,7 +492,7 @@ kit_switch :: proc(kit: UI_Kit, label: string, value: ^bool, loc := #caller_loca
 kit_workspace_tab :: proc(kit: UI_Kit, label: string, selected: bool, loc := #caller_location) -> UI_Signal {
     return kit_button_box(
         kit, ui_id_from_string(kit.ui, label, loc), ui_display_label(label),
-        .Sans_500 if selected else .Sans_400, kit.theme.text_px[.Body], size_fit(), { 10, 0 },
+        .Sans_500 if selected else .Sans_400, kit.theme.text_lp[.Body], size_fit(), { 10, 0 },
         { variant = .Tab, selected = selected },
     )
 }
@@ -517,7 +517,7 @@ kit_text_field_raw :: proc(
     ui      := kit.ui
     scale   := ui.dpi_scale
     pad_x   := f32(7)
-    font_px := theme.text_px[.Control]
+    font_lp := theme.text_lp[.Control]
 
     flags := UI_Box_Flags{
         .Clickable, .Focusable, .Draggable, .Editable,
@@ -527,7 +527,7 @@ kit_text_field_raw :: proc(
     sig  = ui_interact(ui, id, flags)
     has_selection  := ui.text_edit.id == id && ui.text_edit.cursor != ui.text_edit.mark
     menu_action, _ := kit_text_menu(kit, id, has_selection)
-    res  = ui_text_edit_step(ui, id, sig, display_val, pad_x, font_px, font_id, max_len, menu_action)
+    res  = ui_text_edit_step(ui, id, sig, display_val, pad_x, font_lp, font_id, max_len, menu_action)
 
     ed := &ui.text_edit
     is_editing := res.editing && ed.id == id
@@ -537,11 +537,11 @@ kit_text_field_raw :: proc(
 
     style := style_well(theme)
     style.font_id        = font_id
-    style.font_size_px   = font_px
+    style.font_size_lp   = font_lp
     style.text_vcentered = true
     style.text_color     = theme.faint if is_empty else theme.ink
     if is_editing {
-        style.text_offset_x_px = -ed.scroll_x_px / scale
+        style.text_offset_x_lp = -ed.scroll_x_px / scale
         style.border_color     = theme.over if (invalid || ed.invalid) else theme.lime_line
     } else if invalid {
         style.border_color = theme.over
@@ -552,8 +552,8 @@ kit_text_field_raw :: proc(
     _ = ui_push_box(ui, {
         id     = id,
         flags  = flags,
-        size   = { width, size_px(theme.control_h_px[.Md]) },
-        pad_px = { pad_x, 0 },
+        size   = { width, size_lp(theme.control_h_lp[.Md]) },
+        pad_lp = { pad_x, 0 },
         style  = style,
         text   = placeholder if is_empty else shown_text,
     })
@@ -563,7 +563,7 @@ kit_text_field_raw :: proc(
         inner_right := max(sig.rect.x_px + sig.rect.width_px - pad_x * scale, inner_left)
         inner_top   := sig.rect.y_px + 4.0 * scale
         inner_h     := max(sig.rect.height_px - 8.0 * scale, 2.0)
-        font_phys   := font_px * scale
+        font_phys   := font_lp * scale
 
         if ed.cursor != ed.mark {
             sel_lo := min(ed.cursor, ed.mark)
@@ -579,7 +579,7 @@ kit_text_field_raw :: proc(
                     floating_rect = { cx0, inner_top, cx1 - cx0, inner_h },
                     style         = UI_Box_Style{
                         fill_color = color_with_alpha(theme.lime_line, 72),
-                        radii_px   = radii_all(2),
+                        radii_lp   = radii_all(2),
                     },
                 })
             }
@@ -713,7 +713,7 @@ kit_number_field_raw :: proc(
     min_val, max_val: $W,
     parse:            proc(text: string) -> (W, bool),
 ) -> (committed: bool, value: W) {
-    if ui_row(kit.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_px = 6, cross_align = .Center }, loc) {
+    if ui_row(kit.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_lp = 6, cross_align = .Center }, loc) {
         res, _ := kit_text_field_raw(kit, id_str, display, placeholder, .Mono_400, size_grow(), false, KIT_NUMBER_TEXT_MAX, loc)
         if res.editing || res.committed {
             parsed, ok := parse(strings.trim_space(res.text))
@@ -734,8 +734,8 @@ kit_number_field_raw :: proc(
 // Scrollbars
 // =================================================================================================
 
-UI_SCROLLBAR_MIN_THUMB_PX :: f32(20.0)
-UI_SCROLLBAR_HIT_PX       :: f32(12.0) // The thumb itself is too thin to aim at
+UI_SCROLLBAR_MIN_THUMB_LP :: f32(20.0)
+UI_SCROLLBAR_HIT_LP       :: f32(12.0) // The thumb itself is too thin to aim at
 
 // See `ui.scrollbar_mode`.
 kit_scrollbar_overlay :: proc(kit: UI_Kit, scroll_id: UI_Id, flags: UI_Box_Flags = { .Scroll_Y }) {
@@ -797,8 +797,8 @@ kit_scrollbar_axis :: proc(
     scale     := ui.dpi_scale
     across    := 1 - axis
     is_gutter := ui.scrollbar_mode == .Gutter
-    gutter_px := ui_metric_scrollbar_gutter_px(theme.metrics) * scale
-    strip_px  := gutter_px if is_gutter else UI_SCROLLBAR_HIT_PX * scale
+    gutter_px := ui_metric_scrollbar_gutter_lp(theme.metrics) * scale
+    strip_px  := gutter_px if is_gutter else UI_SCROLLBAR_HIT_LP * scale
     thumb_px  := max((5.0 if is_gutter else 4.0) * scale, 2.0)
     pad_px    := (2.0 if is_gutter else 4.0) * scale
     corner_px := (gutter_px if is_gutter else 8.0 * scale) if both_shown else 0
@@ -809,7 +809,7 @@ kit_scrollbar_axis :: proc(
 
     track_start := rect_pos[axis] + pad_px
     track_len   := max(rect_size[axis] - pad_px * 2 - corner_px, 1.0)
-    min_len     := min(ui_metric_scrollbar_min_thumb_px(theme.metrics) * scale, track_len)
+    min_len     := min(ui_metric_scrollbar_min_thumb_lp(theme.metrics) * scale, track_len)
     thumb_len   := clamp(track_len * (entry.view_px[axis] / entry.content_px[axis]), min_len, track_len)
     travel      := track_len - thumb_len
     max_scroll  := max(entry.content_px[axis] - entry.view_px[axis], 1.0)
@@ -858,7 +858,7 @@ kit_scrollbar_axis :: proc(
         floating_rect = make_rect(thumb_pos, thumb_size),
         style         = UI_Box_Style{
             fill_color = color_with_alpha(color, u8(255.0 * alpha)),
-            radii_px   = radii_all(theme_round_px(theme, thumb_px / scale)),
+            radii_lp   = radii_all(theme_round_lp(theme, thumb_px / scale)),
         },
     })
 }
@@ -873,23 +873,23 @@ kit_divider :: proc(kit: UI_Kit, label: string = "", loc := #caller_location) {
         _ = ui_push_box(kit.ui, {
             id    = ui_id_from_string(kit.ui, "", loc),
             flags = { .Draw_Background },
-            size  = { size_grow(), size_px(1) },
+            size  = { size_grow(), size_lp(1) },
             style = UI_Box_Style{ fill_color = theme.hair },
         })
         return
     }
-    if ui_row(kit.ui, { width = size_grow(), gap_px = 8, cross_align = .Center }, loc) {
+    if ui_row(kit.ui, { width = size_grow(), gap_lp = 8, cross_align = .Center }, loc) {
         _ = ui_push_box(kit.ui, {
             id    = ui_id_from_string(kit.ui, "__dl"),
             flags = { .Draw_Background },
-            size  = { size_grow(), size_px(1) },
+            size  = { size_grow(), size_lp(1) },
             style = UI_Box_Style{ fill_color = theme.hair },
         })
-        kit_mono(kit, label, .Dim, theme.text_px[.Caption])
+        kit_mono(kit, label, .Dim, theme.text_lp[.Caption])
         _ = ui_push_box(kit.ui, {
             id    = ui_id_from_string(kit.ui, "__dr"),
             flags = { .Draw_Background },
-            size  = { size_grow(), size_px(1) },
+            size  = { size_grow(), size_lp(1) },
             style = UI_Box_Style{ fill_color = theme.hair },
         })
     }
@@ -931,16 +931,16 @@ kit_badge :: proc(kit: UI_Kit, text: string, tone: Kit_Badge_Tone = .Neutral, lo
     _ = ui_push_box(kit.ui, {
         id     = ui_id_from_string(kit.ui, text, loc),
         flags  = { .Draw_Background, .Draw_Border, .Draw_Text },
-        size   = { size_fit(), size_px(18) },
-        pad_px = { 7, 0 },
+        size   = { size_fit(), size_lp(18) },
+        pad_lp = { 7, 0 },
         text   = text,
         style  = UI_Box_Style{
             fill_color    = bg_color,
             border_color  = edge_color,
             borders_px    = borders_all(1),
-            radii_px      = radii_all(theme_round_px(theme, 18)),
+            radii_lp      = radii_all(theme_round_lp(theme, 18)),
             font_id       = .Mono_500,
-            font_size_px  = theme.text_px[.Caption],
+            font_size_lp  = theme.text_lp[.Caption],
             text_centered = true,
             text_color    = text_color,
         },
@@ -952,16 +952,16 @@ kit_progress_bar :: proc(
     fraction:  f32,
     label:     string  = "",
     width:     UI_Size = { .Grow, 1.0 },
-    height_px: f32     = 18.0,
+    height_lp: f32     = 18.0,
     loc        := #caller_location,
 ) {
     theme   := kit.theme
     clamped := clamp(fraction, 0.0, 1.0)
     track_style := style_well(theme)
-    track_style.radii_px = radii_all(theme_round_px(theme, height_px))
+    track_style.radii_lp = radii_all(theme_round_lp(theme, height_lp))
 
     track_id := ui_id_from_string(kit.ui, "", loc)
-    if ui_row(kit.ui, { width = width, height = size_px(height_px), flags = { .Clip_Children }, style = track_style }, loc) {
+    if ui_row(kit.ui, { width = width, height = size_lp(height_lp), flags = { .Clip_Children }, style = track_style }, loc) {
         if clamped > 0.0 {
             _ = ui_push_box(kit.ui, {
                 id    = ui_id_from_string(kit.ui, "__fill"),
@@ -969,7 +969,7 @@ kit_progress_bar :: proc(
                 size  = { size_percent(clamped), size_grow() },
                 style = UI_Box_Style{
                     fill_color = theme.lime,
-                    radii_px   = radii_all(theme_round_px(theme, height_px)),
+                    radii_lp   = radii_all(theme_round_lp(theme, height_lp)),
                 },
             })
         }
@@ -982,7 +982,7 @@ kit_progress_bar :: proc(
                     text          = label,
                     style         = UI_Box_Style{
                         font_id       = .Mono_500,
-                        font_size_px  = theme.text_px[.Caption],
+                        font_size_lp  = theme.text_lp[.Caption],
                         text_centered = true,
                         text_color    = theme.on_lime if clamped > 0.52 else theme.ink,
                     },
@@ -1011,17 +1011,17 @@ kit_checkbox :: proc(
 
     checked := value^
     is_lit  := checked || indeterminate
-    if ui_row(kit.ui, { id = label, height = size_px(22), pad_px = { 2, 0 }, gap_px = 7, cross_align = .Center, flags = flags }, loc) {
+    if ui_row(kit.ui, { id = label, height = size_lp(22), pad_lp = { 2, 0 }, gap_lp = 7, cross_align = .Center, flags = flags }, loc) {
         check_style := style_well(theme)
-        check_style.radii_px      = radii_all(theme.radius_item_px)
+        check_style.radii_lp      = radii_all(theme.radius_item_lp)
         check_style.font_id       = .Icons
-        check_style.font_size_px  = 13.0
+        check_style.font_size_lp  = 13.0
         check_style.text_centered = true
         if is_lit {
             check_style.fill_color     = theme.lime
             check_style.fill_color_end = theme.lime
             check_style.border_color   = theme.lime_edge
-            check_style.inset_px       = 0
+            check_style.inset_lp       = 0
             check_style.text_color     = theme.on_lime
         } else if signal.hovered {
             check_style.border_color = theme.lit
@@ -1031,7 +1031,7 @@ kit_checkbox :: proc(
         _ = ui_push_box(kit.ui, {
             id    = ui_id_from_string(kit.ui, "__chk"),
             flags = { .Draw_Background, .Draw_Border } | ({ .Draw_Text } if is_lit else {}) | ({ .Focus_Ring } if signal.focus_visible else {}),
-            size  = { size_px(16), size_px(16) },
+            size  = { size_lp(16), size_lp(16) },
             style = check_style,
             text  = mark,
         })
@@ -1039,7 +1039,7 @@ kit_checkbox :: proc(
         display := ui_display_label(label)
         if len(display) > 0 {
             lbl := kit
-            lbl.font_size_px = theme.text_px[.Control]
+            lbl.font_size_lp = theme.text_lp[.Control]
             kit_label(lbl, display, .Primary if (signal.hovered || is_lit) else .Secondary)
         }
     }
@@ -1057,14 +1057,14 @@ kit_segmented :: proc(
     assert(selected != nil)
     theme := kit.theme
     well_style := style_well(theme)
-    well_style.radii_px = radii_all(theme.radius_popup_px)
+    well_style.radii_lp = radii_all(theme.radius_popup_lp)
 
-    if ui_row(kit.ui, { id = id_str, pad_px = { 2, 2 }, gap_px = 2, cross_align = .Center, style = well_style }, loc) {
+    if ui_row(kit.ui, { id = id_str, pad_lp = { 2, 2 }, gap_lp = 2, cross_align = .Center, style = well_style }, loc) {
         for opt_idx in 0 ..< len(options) {
             is_active := selected^ == opt_idx
             sig := kit_button_box(
                 kit, ui_id_from_int(kit.ui, "__seg", opt_idx), options[opt_idx],
-                .Sans_500 if is_active else .Sans_400, theme.text_px[.Small], size_fit(), { 9, 0 },
+                .Sans_500 if is_active else .Sans_400, theme.text_lp[.Small], size_fit(), { 9, 0 },
                 { variant = .Tab, size = .Sm, selected = is_active },
             )
             if sig.clicked && !is_active {
@@ -1098,7 +1098,7 @@ kit_section :: proc(
     }
 
     hdr_style := UI_Box_Style{
-        radii_px     = radii_all(theme.radius_item_px),
+        radii_lp     = radii_all(theme.radius_item_lp),
         borders_px   = { 0, 0, 1, 0 },
         border_color = theme.hair,
     }
@@ -1106,17 +1106,17 @@ kit_section :: proc(
         hdr_style.fill_color = theme.hover
     }
     hdr_flags := UI_Box_Flags{ .Clickable, .Focusable } | ({ .Focus_Ring } if hdr_sig.focus_visible else {})
-    if ui_row(kit.ui, { id = label, width = size_grow(), height = size_px(theme.control_h_px[.Md]), pad_px = { 4, 0 }, gap_px = 6, cross_align = .Center, flags = hdr_flags, style = hdr_style }, loc) {
+    if ui_row(kit.ui, { id = label, width = size_grow(), height = size_lp(theme.control_h_lp[.Md]), pad_lp = { 4, 0 }, gap_lp = 6, cross_align = .Center, flags = hdr_flags, style = hdr_style }, loc) {
         kit_icon_color(kit, .Chevron_Down if open^ else .Chevron_Right, 13.0, theme.lime_line if open^ else theme.dim)
-        kit_heading(kit, ui_display_label(label), theme.text_px[.Control])
+        kit_heading(kit, ui_display_label(label), theme.text_lp[.Control])
     }
 
     if !open^ do return false
     return ui_push_container(kit.ui, .Col, {
         id     = fmt.tprintf("%s_body", label),
         width  = size_grow(),
-        pad_px = { 10, 6 },
-        gap_px = 6,
+        pad_lp = { 10, 6 },
+        gap_lp = 6,
     }, loc)
 }
 
@@ -1179,7 +1179,7 @@ kit_slider :: proc(
     min_f := f64(min_val)
     max_f := f64(max_val)
 
-    if ui_row(ui, { id = fmt.tprintf("%s_row", id_str), width = width, height = size_px(22), gap_px = 8, cross_align = .Center }, loc) {
+    if ui_row(ui, { id = fmt.tprintf("%s_row", id_str), width = width, height = size_lp(22), gap_lp = 8, cross_align = .Center }, loc) {
         // The whole row takes the mouse, not only the 6 px line.
         flags := UI_Box_Flags{ .Clickable, .Draggable, .Focusable }
         id    := ui_id_from_string(ui, id_str, loc)
@@ -1200,10 +1200,10 @@ kit_slider :: proc(
         if to_max && kit_value_set(ui, value, max_f, min_val, max_val) do changed = true
 
         norm := f32(clamp((f64(value^) - min_f) / (max_f - min_f), 0.0, 1.0))
-        if ui_row(ui, { id_override = id, width = size_grow(), height = size_px(22), cross_align = .Center, flags = flags }) {
+        if ui_row(ui, { id_override = id, width = size_grow(), height = size_lp(22), cross_align = .Center, flags = flags }) {
             track_style := style_well(theme)
-            track_style.radii_px = radii_all(theme_round_px(theme, 6))
-            if ui_row(ui, { id = "__strack", width = size_grow(), height = size_px(6), style = track_style }) {
+            track_style.radii_lp = radii_all(theme_round_lp(theme, 6))
+            if ui_row(ui, { id = "__strack", width = size_grow(), height = size_lp(6), style = track_style }) {
                 if norm > 0.0 {
                     _ = ui_push_box(ui, {
                         id    = ui_id_from_string(ui, "__sfill"),
@@ -1211,7 +1211,7 @@ kit_slider :: proc(
                         size  = { size_percent(norm), size_grow() },
                         style = UI_Box_Style{
                             fill_color = theme.lime,
-                            radii_px   = radii_all(theme_round_px(theme, 6)),
+                            radii_lp   = radii_all(theme_round_lp(theme, 6)),
                         },
                     })
                 }
@@ -1228,7 +1228,7 @@ kit_slider :: proc(
                         fill_color   = theme.ink if (sig.active || sig.hovered) else theme.face1,
                         border_color = theme.lime_line if sig.active else theme.lit,
                         borders_px   = borders_all(1.5),
-                        radii_px     = radii_all(theme_round_px(theme, 14)),
+                        radii_lp     = radii_all(theme_round_lp(theme, 14)),
                     },
                 })
             }
@@ -1236,13 +1236,13 @@ kit_slider :: proc(
         default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
         active_fmt  := format if len(format) > 0 else default_fmt
         // Fixed: a longer number must not move the track under the mouse.
-        font_px    := theme.text_px[.Small] * scale
+        font_px    := theme.text_lp[.Small] * scale
         value_w_px := max(
             value_w_lp * scale,
             ui_measure_text(ui, font_px, fmt.tprintf(active_fmt, min_val), .Mono_400).x,
             ui_measure_text(ui, font_px, fmt.tprintf(active_fmt, max_val), .Mono_400).x,
         )
-        if ui_row(ui, { id = "__svalue", width = size_px(math.ceil(value_w_px) / scale) }) {
+        if ui_row(ui, { id = "__svalue", width = size_lp(math.ceil(value_w_px) / scale) }) {
             ui_spacer(ui)
             kit_mono_f(kit, active_fmt, value^, tone = .Primary if sig.active else .Secondary)
         }
@@ -1287,7 +1287,7 @@ kit_drag :: proc(
 
     style := style_well(theme)
     style.font_id       = .Mono_400
-    style.font_size_px  = theme.text_px[.Control]
+    style.font_size_lp  = theme.text_lp[.Control]
     style.text_centered = true
     style.text_color    = theme.lime_line if sig.active else theme.ink
     if sig.active {
@@ -1302,16 +1302,16 @@ kit_drag :: proc(
     _ = ui_push_box(ui, {
         id     = id,
         flags  = flags | { .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children } | ({ .Focus_Ring } if sig.focus_visible else {}),
-        size   = { width, size_px(theme.control_h_px[.Md]) },
-        pad_px = { 8, 0 },
+        size   = { width, size_lp(theme.control_h_lp[.Md]) },
+        pad_lp = { 8, 0 },
         style  = style,
         text   = formatted if len(unit) == 0 else fmt.tprintf("%s %s", formatted, unit),
     })
     return changed
 }
 
-KIT_DROPDOWN_MIN_W_PX     :: f32(96.0)
-KIT_DROPDOWN_MAX_H_PX     :: f32(240.0)
+KIT_DROPDOWN_MIN_W_LP     :: f32(96.0)
+KIT_DROPDOWN_MAX_H_LP     :: f32(240.0)
 KIT_DROPDOWN_MEASURED_MAX :: 32 // To size a .Fit dropdown
 
 // Keys: Down, Up, Space, Enter open it; arrows, Home, End, first letter move; Enter picks.
@@ -1329,7 +1329,7 @@ kit_dropdown :: proc(
     theme   := kit.theme
     ui      := kit.ui
     scale   := ui.dpi_scale
-    font_px := theme.text_px[.Control]
+    font_lp := theme.text_lp[.Control]
     cur_idx := clamp(selected^, 0, len(options) - 1)
 
     drop_id := ui_id_from_string(ui, id_str, loc)
@@ -1349,19 +1349,19 @@ kit_dropdown :: proc(
     if width.kind == .Fit {
         text_w: f32
         for option in options[:min(len(options), KIT_DROPDOWN_MEASURED_MAX)] {
-            text_w = max(text_w, ui_measure_text(ui, font_px * scale, option, .Sans_500).x / scale)
+            text_w = max(text_w, ui_measure_text(ui, font_lp * scale, option, .Sans_500).x / scale)
         }
-        box_width = size_px(math.ceil(text_w) + PAD_X * 2 + CHEVRON_W + 6)
+        box_width = size_lp(math.ceil(text_w) + PAD_X * 2 + CHEVRON_W + 6)
     }
 
     style, parts := kit_control_style(theme, .Default, kit_control_state(sig, is_open))
     if ui_row(ui, {
         id_override = drop_id,
         width       = box_width,
-        height      = size_px(theme.control_h_px[.Md]),
-        min_size_px = { KIT_DROPDOWN_MIN_W_PX, 0 },
-        pad_px      = { PAD_X, 0 },
-        gap_px      = 6,
+        height      = size_lp(theme.control_h_lp[.Md]),
+        min_size_lp = { KIT_DROPDOWN_MIN_W_LP, 0 },
+        pad_lp      = { PAD_X, 0 },
+        gap_lp      = 6,
         cross_align = .Center,
         flags       = flags | parts | ({ .Focus_Ring } if sig.focus_visible else {}),
         style       = style,
@@ -1373,7 +1373,7 @@ kit_dropdown :: proc(
             text  = options[cur_idx],
             style = UI_Box_Style{
                 font_id        = .Sans_500,
-                font_size_px   = font_px,
+                font_size_lp   = font_lp,
                 text_vcentered = true,
                 text_overflow  = .Ellipsis,
                 text_color     = style.text_color,
@@ -1388,7 +1388,7 @@ kit_dropdown :: proc(
     for option, idx in options {
         items[idx] = { id = u32(idx + 1), label = option, flags = { .Checked } if idx == cur_idx else {} }
     }
-    picked := int(kit_menu(kit, drop_id, items, sig.rect.width_px, KIT_DROPDOWN_MAX_H_PX * scale)) - 1
+    picked := int(kit_menu(kit, drop_id, items, sig.rect.width_px, KIT_DROPDOWN_MAX_H_LP * scale)) - 1
     if picked < 0 do return false
 
     changed   = picked != selected^
@@ -1439,14 +1439,14 @@ kit_tooltip_show :: proc(kit: UI_Kit) {
     tip.shown_at = time.tick_now()
 
     style := style_popover(theme)
-    style.shadow_offset_px = { 0, 4 }
-    style.shadow_blur_px   = 12
+    style.shadow_offset_lp = { 0, 4 }
+    style.shadow_blur_lp   = 12
     style.font_id          = tip.cut_font_id if is_cut else .Sans_400
-    style.font_size_px     = tip.cut_font_px if is_cut else theme.text_px[.Small]
+    style.font_size_lp     = tip.cut_font_lp if is_cut else theme.text_lp[.Small]
     style.text_centered    = true
     style.text_color       = theme.ink
 
-    text_px := ui_measure_text(ui, style.font_size_px * scale, tip.text, style.font_id)
+    text_px := ui_measure_text(ui, style.font_size_lp * scale, tip.text, style.font_id)
     pad_px  := KIT_TOOLTIP_PAD_LP * scale
     size_px := [2]f32{ math.ceil(text_px.x), math.ceil(text_px.y) } + pad_px * 2
     rect: UI_Rect
@@ -1476,8 +1476,8 @@ Kit_Image_Desc :: struct {
     width:         UI_Size,
     height:        UI_Size,
     uv_rect:       [4]f32,           // 0 -> the whole texture
-    radii_px:      f32,              // Logical px
-    border_px:     f32,              // Logical px
+    radii_lp:      f32,
+    border_px:     f32,              // Not scaled, like borders_px
     border_color:  Color_Rgba8_Packed,
     tint:          Color_Rgba8_Packed, // 0 -> untinted
     force_nearest: bool,               // Sharp pixels
@@ -1488,7 +1488,7 @@ Kit_Image_Draw_Ctx :: struct {
     tex_slot:     u16,
     flags:        Primitive_Flags,
     uv_rect:      [4]f32,
-    radii_px:     f32,
+    radii_lp:     f32,
     border_px:    f32,
     border_color: Color_Rgba8_Packed,
     tint:         Color_Rgba8_Packed,
@@ -1503,7 +1503,7 @@ kit_image_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) 
     ui_push_primitive(ui, Primitive_Instance{
         pos_px       = { box.rect.x_px, box.rect.y_px },
         size_px      = { box.rect.width_px, box.rect.height_px },
-        radii_px     = radii_all(ctx.radii_px * scale),
+        radii_px     = radii_all(ctx.radii_lp * scale),
         borders_px   = borders_all(ctx.border_px) if ctx.border_px > 0 else {},
         clip_px      = box.clip_px,
         uv_rect      = ctx.uv_rect,
@@ -1525,8 +1525,8 @@ kit_image :: proc(
     tex_w, tex_h, _, valid := rhi_texture_info(rhi, handle)
     tex_slot, _ := rhi_texture_slot(rhi, handle)
 
-    width  := desc.width  if desc.width.kind  != .Fit else size_px(f32(tex_w) if valid else 32.0)
-    height := desc.height if desc.height.kind != .Fit else size_px(f32(tex_h) if valid else 32.0)
+    width  := desc.width  if desc.width.kind  != .Fit else size_lp(f32(tex_w) if valid else 32.0)
+    height := desc.height if desc.height.kind != .Fit else size_lp(f32(tex_h) if valid else 32.0)
     uv     := desc.uv_rect
     if uv == {} do uv = { 0, 0, 1, 1 }
 
@@ -1535,7 +1535,7 @@ kit_image :: proc(
         tex_slot     = tex_slot,
         flags        = rhi_texture_prim_flags(rhi, handle) + ({ .Nearest } if desc.force_nearest else {}),
         uv_rect      = uv,
-        radii_px     = desc.radii_px,
+        radii_lp     = desc.radii_lp,
         border_px    = desc.border_px,
         border_color = desc.border_color if desc.border_color != 0 else kit.theme.edge2,
         tint         = desc.tint if desc.tint != 0 else rgba8(255, 255, 255, 255),

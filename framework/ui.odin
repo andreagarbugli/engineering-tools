@@ -23,9 +23,9 @@ UI_PARENT_STACK_CAPACITY         :: 32
 UI_OVERLAY_CAPACITY              :: 16
 UI_POINTER_PATH_CAPACITY         :: 8    // The target and its ancestors
 UI_LAYER_COUNT                   :: 3    // 0 = normal, 1 = popups and dialogs, 2 = tooltips
-UI_WHEEL_SCROLL_STEP_PX          :: f32(36.0)
-UI_SCROLLBAR_GUTTER_PX           :: f32(10.0)
-UI_DRAG_THRESHOLD_PX             :: f32(6.0)
+UI_WHEEL_SCROLL_STEP_LP          :: f32(36.0)
+UI_SCROLLBAR_GUTTER_LP           :: f32(10.0)
+UI_DRAG_THRESHOLD_LP             :: f32(6.0)
 
 UI_Scrollbar_Mode :: enum u8 {
     Overlay_Auto_Hide, // Default: fades when idle
@@ -69,9 +69,10 @@ UI_Rect :: struct {
     height_px: f32,
 }
 
+// Units: _lp = logical px, what apps write; _px = real px on the screen. px = lp * dpi_scale
 UI_Size_Kind :: enum u8 {
     Fit,
-    Fixed_Px,
+    Fixed_Lp,
     Grow,
     Percent,
 }
@@ -150,22 +151,22 @@ UI_Box_Style :: struct {
     grad_stop:        f32,
     border_color:     Color_Rgba8_Packed,
     borders_px:       [4]f32, // Physical px: top, right, bottom, left
-    radii_px:         [4]f32, // TL, TR, BR, BL
+    radii_lp:         [4]f32, // TL, TR, BR, BL
     shadow_color:     Color_Rgba8_Packed,
-    shadow_offset_px: [2]f32,
-    shadow_blur_px:   f32,
+    shadow_offset_lp: [2]f32,
+    shadow_blur_lp:   f32,
     inset_color:      Color_Rgba8_Packed,
-    inset_px:         f32,
+    inset_lp:         f32,
     flags:            Primitive_Flags, // e.g. { .Hatch }
 
     text_color:       Color_Rgba8_Packed,
     font_id:          Font_Id,
-    font_size_px:     f32,
+    font_size_lp:     f32,
     text_overflow:    UI_Text_Overflow,
     text_centered:    bool,
     text_vcentered:   bool, // For inputs
-    text_offset_x_px: f32,  // Horizontal scroll
-    text_offset_y_px: f32,  // e.g. while pressed
+    text_offset_x_lp: f32,  // Horizontal scroll
+    text_offset_y_lp: f32,  // e.g. while pressed
 }
 
 // Zero = .Row, .Fit, .Start. Logical px, except floating_rect.
@@ -175,9 +176,9 @@ UI_Box_Desc :: struct {
     axis:          UI_Axis,      // Set by ui_row and ui_col
     width:         UI_Size,
     height:        UI_Size,
-    min_size_px:   [2]f32,
-    pad_px:        [2]f32,       // Horizontal, vertical
-    gap_px:        f32,
+    min_size_lp:   [2]f32,
+    pad_lp:        [2]f32,       // Horizontal, vertical
+    gap_lp:        f32,
     cross_align:   UI_Align,
     floating_rect: UI_Rect,      // Physical px, with .Floating
     flags:         UI_Box_Flags,
@@ -193,9 +194,9 @@ UI_Box_Spec :: struct {
     cross_align:      UI_Align,
     layer:            u8,
     size:             [2]UI_Size,
-    min_size_px:      [2]f32,
-    pad_px:           [2]f32,
-    gap_px:           f32,
+    min_size_lp:      [2]f32,
+    pad_lp:           [2]f32,
+    gap_lp:           f32,
     scroll_offset_px: [2]f32,
     floating_rect:    UI_Rect,
     style:            UI_Box_Style,
@@ -215,8 +216,8 @@ UI_Box :: struct {
     child_count:      u32,
 
     size:             [2]UI_Size,
-    min_size_px:      [2]f32,
-    pad_px:           [2]f32,           // Horizontal, vertical
+    min_size_lp:      [2]f32,
+    pad_lp:           [2]f32,           // Horizontal, vertical
 
     // Physical px, solved by ui_layout_solve (a floating_rect starts in `rect`)
     computed_size_px: [2]f32,
@@ -224,7 +225,7 @@ UI_Box :: struct {
     clip_px:          [4]f32,
     scroll_offset_px: [2]f32,
     text_size_px:     [2]f32,
-    gap_px:           f32,
+    gap_lp:           f32,
     axis:             UI_Axis,
     cross_align:      UI_Align,
     layer:            u8,               // See UI_LAYER_COUNT
@@ -286,7 +287,7 @@ UI_Tooltip_State :: struct {
     cut_id:      UI_Id,
     cut_rect:    UI_Rect,   // From the first letter to the end of the box
     cut_font_id: Font_Id,
-    cut_font_px: f32,
+    cut_font_lp: f32,
     cut_text:    Text_Buf(UI_TOOLTIP_TEXT_MAX),
 }
 
@@ -476,7 +477,7 @@ ui_draw_text_ellipsis :: proc(
 // =================================================================================================
 
 size_fit     :: proc() -> UI_Size                 { return { .Fit, 0 } }
-size_px      :: proc(value_px: f32) -> UI_Size    { return { .Fixed_Px, value_px } }
+size_lp      :: proc(value_lp: f32) -> UI_Size    { return { .Fixed_Lp, value_lp } }
 size_grow    :: proc(weight: f32 = 1.0) -> UI_Size { return { .Grow, weight } }
 size_percent :: proc(fraction: f32) -> UI_Size    { return { .Percent, fraction } }
 
@@ -487,8 +488,8 @@ ui_draw_flags_from_style :: proc(s: UI_Box_Style, has_text := false) -> UI_Box_F
     if s.borders_px.x > 0 || s.borders_px.y > 0 || s.borders_px.z > 0 || s.borders_px.w > 0 {
         flags += { .Draw_Border }
     }
-    if s.shadow_blur_px > 0 do flags += { .Draw_Shadow }
-    if has_text && s.font_size_px > 0 do flags += { .Draw_Text }
+    if s.shadow_blur_lp > 0 do flags += { .Draw_Shadow }
+    if has_text && s.font_size_lp > 0 do flags += { .Draw_Text }
     return flags
 }
 
@@ -1028,11 +1029,11 @@ ui_push_box :: proc(ui: ^UI_State, spec: UI_Box_Spec) -> i32 {
         last_child       = UI_BOX_NIL,
         next_sibling     = UI_BOX_NIL,
         size             = spec.size,
-        min_size_px      = spec.min_size_px,
-        pad_px           = spec.pad_px,
+        min_size_lp      = spec.min_size_lp,
+        pad_lp           = spec.pad_lp,
         rect             = spec.floating_rect if (.Floating in spec.flags) else {},
         scroll_offset_px = spec.scroll_offset_px,
-        gap_px           = spec.gap_px,
+        gap_lp           = spec.gap_lp,
         axis             = spec.axis,
         cross_align      = spec.cross_align,
         layer            = layer,
@@ -1084,7 +1085,7 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc :
         prev  := entry.offset_px
 
         if id == ui.wheel_target_id {
-            wheel_step_px := ui_metric_wheel_step_px(ui.metrics) * ui.dpi_scale
+            wheel_step_px := ui_metric_wheel_step_lp(ui.metrics) * ui.dpi_scale
             step_px       := ui.input.wheel_delta * wheel_step_px
             if has_scroll_x do entry.offset_px.x += step_px.x
             if has_scroll_x && (!has_scroll_y || .Shift in ui.input.modifiers) {
@@ -1109,9 +1110,9 @@ ui_push_container :: proc(ui: ^UI_State, axis: UI_Axis, desc: UI_Box_Desc, loc :
         axis             = axis,
         cross_align      = desc.cross_align,
         size             = { desc.width, desc.height },
-        min_size_px      = desc.min_size_px,
-        pad_px           = desc.pad_px,
-        gap_px           = desc.gap_px,
+        min_size_lp      = desc.min_size_lp,
+        pad_lp           = desc.pad_lp,
+        gap_lp           = desc.gap_lp,
         scroll_offset_px = scroll_offset,
         floating_rect    = desc.floating_rect,
         style            = desc.style,
@@ -1440,7 +1441,7 @@ ui_child_can_shrink :: proc(child: ^UI_Box, axis: int) -> bool {
     case .Fit:
         // .Fit never shrinks in Y, and in X only if it wraps, clips or shortens its text.
         return axis == 0 && (child.text_overflow != .Clip || .Clip_Children in child.flags)
-    case .Fixed_Px, .Percent:
+    case .Fixed_Lp, .Percent:
         return false
     }
     return false
@@ -1474,11 +1475,11 @@ ui_resolve_main_axis_sizes :: proc(
 
         switch child.size[axis].kind {
         case .Percent:
-            child.computed_size_px[axis] = max(child.min_size_px[axis] * scale, ui_percent_px(inner_px, gap_px, child.size[axis].value))
+            child.computed_size_px[axis] = max(child.min_size_lp[axis] * scale, ui_percent_px(inner_px, gap_px, child.size[axis].value))
             used_non_grow_px += child.computed_size_px[axis]
         case .Grow:
             grow_weight_sum += max(child.size[axis].value, 0.0001)
-        case .Fit, .Fixed_Px:
+        case .Fit, .Fixed_Lp:
             used_non_grow_px += child.computed_size_px[axis]
         }
     }
@@ -1492,19 +1493,19 @@ ui_resolve_main_axis_sizes :: proc(
         if .Floating in child.flags do continue
         if child.size[axis].kind == .Grow && grow_weight_sum > 0 {
             share := max(child.size[axis].value, 0.0001) / grow_weight_sum
-            child.computed_size_px[axis] = max(child.min_size_px[axis] * scale, remaining_px * share)
+            child.computed_size_px[axis] = max(child.min_size_lp[axis] * scale, remaining_px * share)
         }
         total_used_px += child.computed_size_px[axis]
     }
 
-    // In proportion, down to min_size_px.
+    // In proportion, down to min_size_lp.
     if allow_shrink && total_used_px > inner_px && flow_child_count > 0 {
         excess_px := total_used_px - inner_px
         shrinkable_sum: f32 = 0
         for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
             child := &ui.boxes[child_idx]
             if !ui_child_can_shrink(child, axis) do continue
-            min_px := child.min_size_px[axis] * scale
+            min_px := child.min_size_lp[axis] * scale
             shrinkable_sum += max(child.computed_size_px[axis] - min_px, 0)
         }
         if shrinkable_sum > 0 {
@@ -1512,7 +1513,7 @@ ui_resolve_main_axis_sizes :: proc(
             for child_idx := b.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
                 child := &ui.boxes[child_idx]
                 if !ui_child_can_shrink(child, axis) do continue
-                min_px := child.min_size_px[axis] * scale
+                min_px := child.min_size_lp[axis] * scale
                 can_shrink := max(child.computed_size_px[axis] - min_px, 0)
                 child.computed_size_px[axis] -= can_shrink * ratio
             }
@@ -1531,8 +1532,8 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
             box.text_size_px = {}
             if .Draw_Text in box.flags {
                 draw := &ui.box_draws[box_idx]
-                if len(draw.text) > 0 && draw.style.font_size_px > 0 {
-                    box.text_size_px = ui_measure_text(ui, draw.style.font_size_px * scale, draw.text, draw.style.font_id)
+                if len(draw.text) > 0 && draw.style.font_size_lp > 0 {
+                    box.text_size_px = ui_measure_text(ui, draw.style.font_size_lp * scale, draw.text, draw.style.font_id)
                 }
             }
         }
@@ -1549,8 +1550,8 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
         is_wrap_row := box.axis == .Row && .Wrap_Children in box.flags
         if is_wrap_row && axis == .Col {
             // Pass 4 for .Wrap_Children: the sum of its lines.
-            inner_width_px := max(box.computed_size_px.x - box.pad_px.x * 2 * scale, 1.0)
-            gap_px         := box.gap_px * scale
+            inner_width_px := max(box.computed_size_px.x - box.pad_lp.x * 2 * scale, 1.0)
+            gap_px         := box.gap_lp * scale
             line_x_px      := f32(0)
             line_h_px      := f32(0)
             line_count     := 0
@@ -1589,12 +1590,12 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
                 }
             }
             if box.axis == axis && !is_wrap_row && flow_child_count > 1 {
-                children_px += box.gap_px * scale * f32(flow_child_count - 1)
+                children_px += box.gap_lp * scale * f32(flow_child_count - 1)
             }
         }
 
-        pad_px := box.pad_px[axis_idx] * scale
-        min_px := box.min_size_px[axis_idx] * scale
+        pad_px := box.pad_lp[axis_idx] * scale
+        min_px := box.min_size_lp[axis_idx] * scale
         text_dim_px: f32
         if axis == .Row {
             text_dim_px = 0.0 if (box.text_overflow != .Clip && box.size[0].kind == .Grow) else math.ceil(box.text_size_px.x)
@@ -1607,7 +1608,7 @@ ui_measure_axis :: proc(ui: ^UI_State, axis: UI_Axis, scale: f32) {
         intrinsic_px := max(text_dim_px, children_px) + pad_px * 2
 
         switch box.size[axis_idx].kind {
-        case .Fixed_Px:
+        case .Fixed_Lp:
             box.computed_size_px[axis_idx] = box.size[axis_idx].value * scale
         case .Fit:
             box.computed_size_px[axis_idx] = max(intrinsic_px, min_px)
@@ -1629,7 +1630,7 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
             for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
                 child := &ui.boxes[child_idx]
                 if .Floating in child.flags do continue
-                child_min_px := child.min_size_px.x * scale
+                child_min_px := child.min_size_lp.x * scale
                 switch child.size[0].kind {
                 case .Percent:
                     child.computed_size_px.x = max(child_min_px, ui_percent_px(inner_px, gap_px, child.size[0].value))
@@ -1640,7 +1641,7 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
                     if child.computed_size_px.x > inner_px && ui_child_can_shrink(child, 0) {
                         child.computed_size_px.x = max(child_min_px, inner_px)
                     }
-                case .Fixed_Px:
+                case .Fixed_Lp:
                 }
             }
             return
@@ -1652,7 +1653,7 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
     for child_idx := box.first_child; child_idx != UI_BOX_NIL; child_idx = ui.boxes[child_idx].next_sibling {
         child := &ui.boxes[child_idx]
         if .Floating in child.flags do continue
-        child_min_px := child.min_size_px[axis_idx] * scale
+        child_min_px := child.min_size_lp[axis_idx] * scale
         switch child.size[axis_idx].kind {
         case .Percent:
             child.computed_size_px[axis_idx] = max(child_min_px, inner_px * child.size[axis_idx].value)
@@ -1662,7 +1663,7 @@ ui_resolve_axis_sizes :: proc(ui: ^UI_State, box: ^UI_Box, axis: UI_Axis, inner_
             if axis == .Row && child.text_overflow != .Clip && child.computed_size_px.x > inner_px {
                 child.computed_size_px.x = max(child_min_px, inner_px)
             }
-        case .Fixed_Px:
+        case .Fixed_Lp:
         }
     }
 }
@@ -1691,8 +1692,8 @@ ui_layout_solve :: proc(ui: ^UI_State) {
     for box_idx := int(UI_BOX_ROOT); box_idx < ui.box_count; box_idx += 1 {
         box := &ui.boxes[box_idx]
         if box.first_child == UI_BOX_NIL do continue
-        inner_width_px := max(box.computed_size_px.x - box.pad_px.x * scale * 2, 0)
-        ui_resolve_axis_sizes(ui, box, .Row, inner_width_px, box.gap_px * scale, scale)
+        inner_width_px := max(box.computed_size_px.x - box.pad_lp.x * scale * 2, 0)
+        ui_resolve_axis_sizes(ui, box, .Row, inner_width_px, box.gap_lp * scale, scale)
     }
 
     // 3. Wrap text
@@ -1702,9 +1703,9 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         is_wrap := box.text_overflow == .Wrap_Word || box.text_overflow == .Wrap_Char
         if is_wrap && .Draw_Text in box.flags {
             draw := &ui.box_draws[box_idx]
-            if len(draw.text) > 0 && draw.style.font_size_px > 0 {
-                avail_width_px := max(box.computed_size_px.x - box.pad_px.x * 2 * scale, 1.0)
-                ui_wrap_box_text(ui, box, draw, avail_width_px, draw.style.font_size_px * scale)
+            if len(draw.text) > 0 && draw.style.font_size_lp > 0 {
+                avail_width_px := max(box.computed_size_px.x - box.pad_lp.x * 2 * scale, 1.0)
+                ui_wrap_box_text(ui, box, draw, avail_width_px, draw.style.font_size_lp * scale)
             }
         }
     }
@@ -1746,9 +1747,9 @@ ui_layout_solve :: proc(ui: ^UI_State) {
 
         if box.first_child == UI_BOX_NIL do continue
 
-        pad_x_px   := box.pad_px.x * scale
-        pad_y_px   := box.pad_px.y * scale
-        gap_px     := box.gap_px * scale
+        pad_x_px   := box.pad_lp.x * scale
+        pad_y_px   := box.pad_lp.y * scale
+        gap_px     := box.gap_lp * scale
         inner_pos  := [2]f32{ box.rect.x_px + pad_x_px, box.rect.y_px + pad_y_px }
         inner_size := [2]f32{
             max(box.rect.width_px  - pad_x_px * 2, 0),
@@ -1763,7 +1764,7 @@ ui_layout_solve :: proc(ui: ^UI_State) {
         // Room for the .Gutter scrollbar.
         if ui.scrollbar_mode == .Gutter && (has_scroll_x || has_scroll_y) && .Hide_Scrollbars not_in box.flags {
             if entry := ui_scroll_entry_ptr(ui, box.id); entry != nil {
-                gutter_px := ui_metric_scrollbar_gutter_px(ui.metrics) * scale
+                gutter_px := ui_metric_scrollbar_gutter_lp(ui.metrics) * scale
                 if has_scroll_y && entry.content_px.y > entry.view_px.y + 0.5 && inner_size.x > gutter_px * 2 {
                     inner_size.x -= gutter_px
                 }
@@ -1914,11 +1915,11 @@ ui_draw_surface :: proc(ui: ^UI_State, rect: UI_Rect, clip_px: [4]f32, style: ^U
     ui_push_primitive(ui, Primitive_Instance{
         pos_px           = { rect.x_px, rect.y_px },
         size_px          = { rect.width_px, rect.height_px },
-        radii_px         = style.radii_px * scale,
+        radii_px         = style.radii_lp * scale,
         borders_px       = style.borders_px if draw_border else {},
         clip_px          = clip_px,
-        shadow_offset_px = (style.shadow_offset_px * scale) if draw_shadow else {},
-        shadow_blur_px   = (style.shadow_blur_px * scale) if draw_shadow else 0,
+        shadow_offset_px = (style.shadow_offset_lp * scale) if draw_shadow else {},
+        shadow_blur_px   = (style.shadow_blur_lp * scale) if draw_shadow else 0,
         grad_stop        = style.grad_stop if draw_bg else 0,
         fill_color       = style.fill_color if draw_bg else 0,
         fill_color_mid   = style.fill_color_mid if draw_bg else 0,
@@ -1926,7 +1927,7 @@ ui_draw_surface :: proc(ui: ^UI_State, rect: UI_Rect, clip_px: [4]f32, style: ^U
         border_color     = style.border_color if draw_border else 0,
         shadow_color     = style.shadow_color if draw_shadow else 0,
         inset_color      = style.inset_color if draw_bg else 0,
-        inset_px         = (style.inset_px * scale) if draw_bg else 0,
+        inset_px         = (style.inset_lp * scale) if draw_bg else 0,
         kind             = .Rect,
         flags            = style.flags,
     })
@@ -1948,7 +1949,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
             rect  := box.rect
             style := draw.style
 
-            shadow_pad_px := (style.shadow_blur_px * 2.0 + max(abs(style.shadow_offset_px.x), abs(style.shadow_offset_px.y))) * scale if (.Draw_Shadow in box.flags) else 0.0
+            shadow_pad_px := (style.shadow_blur_lp * 2.0 + max(abs(style.shadow_offset_lp.x), abs(style.shadow_offset_lp.y))) * scale if (.Draw_Shadow in box.flags) else 0.0
             if rect.x_px + rect.width_px + shadow_pad_px < box.clip_px.x ||
                rect.x_px - shadow_pad_px > box.clip_px.z ||
                rect.y_px + rect.height_px + shadow_pad_px < box.clip_px.y ||
@@ -1963,22 +1964,22 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                 draw.custom_draw(ui, box, draw.custom_draw_data)
             }
 
-            if .Draw_Text in box.flags && len(draw.text) > 0 && style.font_size_px > 0 {
-                font_px := style.font_size_px * scale
-                pos     := [2]f32{ rect.x_px + box.pad_px.x * scale, rect.y_px + box.pad_px.y * scale }
+            if .Draw_Text in box.flags && len(draw.text) > 0 && style.font_size_lp > 0 {
+                font_px := style.font_size_lp * scale
+                pos     := [2]f32{ rect.x_px + box.pad_lp.x * scale, rect.y_px + box.pad_lp.y * scale }
                 if style.text_centered {
-                    avail_w := max(rect.width_px - box.pad_px.x * 2 * scale, 0)
-                    pos.x = rect.x_px + box.pad_px.x * scale + max(avail_w - box.text_size_px.x, 0) * 0.5
+                    avail_w := max(rect.width_px - box.pad_lp.x * 2 * scale, 0)
+                    pos.x = rect.x_px + box.pad_lp.x * scale + max(avail_w - box.text_size_px.x, 0) * 0.5
                     pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
                 } else if style.text_vcentered {
                     pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
                 }
-                pos.x += style.text_offset_x_px * scale
-                pos.y += style.text_offset_y_px * scale
+                pos.x += style.text_offset_x_lp * scale
+                pos.y += style.text_offset_y_lp * scale
 
                 text_clip := box.clip_px
                 if .Clip_Children in box.flags {
-                    pad_x := box.pad_px.x * scale
+                    pad_x := box.pad_lp.x * scale
                     self_clip := [4]f32{
                         rect.x_px + pad_x,
                         rect.y_px,
@@ -2004,8 +2005,8 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
                         }
                     }
                 } else if (box.text_overflow == .Ellipsis || box.text_overflow == .Ellipsis_Middle) &&
-                          box.text_size_px.x > max(rect.width_px - box.pad_px.x * 2 * scale, 0) + 0.5 {
-                    avail_w := max(rect.width_px - box.pad_px.x * 2 * scale, 0)
+                          box.text_size_px.x > max(rect.width_px - box.pad_lp.x * 2 * scale, 0) + 0.5 {
+                    avail_w := max(rect.width_px - box.pad_lp.x * 2 * scale, 0)
                     ui_draw_text_ellipsis(
                         ui, pos, avail_w, font_px, style.text_color, draw.text, text_clip, style.font_id,
                         box.text_overflow == .Ellipsis_Middle,
@@ -2037,7 +2038,7 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
         if ring_box != UI_BOX_NIL {
             box     := &ui.boxes[ring_box]
             grow_px := math.round(2.0 * scale)
-            radii   := ui.box_draws[ring_box].style.radii_px * scale
+            radii   := ui.box_draws[ring_box].style.radii_lp * scale
             ui_push_primitive(ui, Primitive_Instance{
                 pos_px       = { box.rect.x_px - grow_px, box.rect.y_px - grow_px },
                 size_px      = { box.rect.width_px + grow_px * 2, box.rect.height_px + grow_px * 2 },
@@ -2057,10 +2058,10 @@ ui_draw_boxes :: proc(ui: ^UI_State) {
     tip.cut_id = cut_id
     if cut_id != UI_ID_NIL {
         draw           := &ui.box_draws[cut_text]
-        pad_x_px       := box.pad_px.x * scale
+        pad_x_px       := box.pad_lp.x * scale
         tip.cut_rect    = { box.rect.x_px + pad_x_px, box.rect.y_px, box.rect.width_px - pad_x_px, box.rect.height_px }
         tip.cut_font_id = draw.style.font_id
-        tip.cut_font_px = draw.style.font_size_px
+        tip.cut_font_lp = draw.style.font_size_lp
         tip.cut_text    = text_buf_make(UI_TOOLTIP_TEXT_MAX, draw.text)
     }
 }

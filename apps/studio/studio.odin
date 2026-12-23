@@ -87,7 +87,7 @@ studio_draw_dock_view :: proc(
 		fw.kit_heading(k, "Stream Properties")
 		if fw.kit_row(
 			k,
-			{id = "props_bar", width = fw.size_grow(), gap_px = 4, cross_align = .Center},
+			{id = "props_bar", width = fw.size_grow(), gap_lp = 4, cross_align = .Center},
 		) {
 			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !fw.undo_tree_can_undo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Undo{})
@@ -107,7 +107,7 @@ studio_draw_dock_view :: proc(
 		if cur := model_get_stream(&app.model, app.model.selected_stream); cur != nil {
 			sub := k
 			sub.font = .Mono_400
-			sub.font_size_px = t.text_px[.Small]
+			sub.font_size_lp = t.text_lp[.Small]
 			fw.kit_paragraph_f(
 				sub,
 				"Stream #%d (gen %d)  ·  rev %d  ·  commits %d",
@@ -141,14 +141,14 @@ studio_draw_dock_view :: proc(
 	case "checks":
 		fw.kit_heading(k, "Live TSN Validation")
 		if !app.worker.has_report {
-			fw.kit_mono(k, "Running background checks...", .Dim, t.text_px[.Small])
+			fw.kit_mono(k, "Running background checks...", .Dim, t.text_lp[.Small])
 			return true, false
 		}
 
 		rep := &app.worker.latest_report
 		sub := k
 		sub.font = .Mono_400
-		sub.font_size_px = t.text_px[.Small]
+		sub.font_size_lp = t.text_lp[.Small]
 		fw.kit_paragraph_f(
 			sub,
 			"1G Util: %.1f%%  ·  Pass %d  ·  Warn %d  ·  Fail %d  ·  %.2fms",
@@ -166,7 +166,7 @@ studio_draw_dock_view :: proc(
 			for i in u32(0) ..< rep.diag_count {
 				d := &rep.diags[i]
 				// Red is for the few words that matter, not for whole rows.
-				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = fw.size_grow(), gap_px = 4, cross_align = .Center}) {
+				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = fw.size_grow(), gap_lp = 4, cross_align = .Center}) {
 					if d.severity == .Error do fw.kit_badge(k, "ERR", .Danger)
 					else                    do fw.kit_badge(k, "WARN", .Warn)
 					if fw.kit_button_f(k, "%s###open", fw.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = fw.size_grow(), align_left = true}).clicked {
@@ -350,19 +350,19 @@ studio_draw_editor_status :: proc(k: fw.UI_Kit, editor: ^fw.Kit_Code_Editor_Stat
 		{
 			id = "ed_status",
 			width = fw.size_grow(),
-			height = fw.size_px(24),
-			pad_px = {12, 0},
-			gap_px = 16,
+			height = fw.size_lp(24),
+			pad_lp = {12, 0},
+			gap_lp = 16,
 			cross_align = .Center,
 			style = style,
 		},
 	) {
 		caret_line := fw.text_buffer_line_from_byte(&editor.buf, editor.cursor_byte)
 		line_start, _ := fw.text_buffer_line_range(&editor.buf, caret_line)
-		text_px := k.theme.text_px[.Caption]
-		fw.kit_mono_f(k, "Line %d, Column %d", caret_line + 1, editor.cursor_byte - line_start + 1, size_px = text_px)
+		text_lp := k.theme.text_lp[.Caption]
+		fw.kit_mono_f(k, "Line %d, Column %d", caret_line + 1, editor.cursor_byte - line_start + 1, size_lp = text_lp)
 		fw.kit_spacer(k)
-		fw.kit_mono_f(k, "%d lines", fw.text_buffer_line_count(&editor.buf), size_px = text_px)
+		fw.kit_mono_f(k, "%d lines", fw.text_buffer_line_count(&editor.buf), size_lp = text_lp)
 	}
 }
 
@@ -401,22 +401,22 @@ studio_build_scene :: proc(app: ^App_State) {
 	t := k.theme
 	scale := ui.dpi_scale
 
-	TOPBAR_H_PX :: f32(36)
-	STATUSBAR_H_PX :: f32(24)
+	TOPBAR_H_LP :: f32(36)
+	STATUSBAR_H_LP :: f32(24)
 
 	// 1. Title bar with the workspaces
-	if fw.kit_title_bar(&app.host, TOPBAR_H_PX) {
+	if fw.kit_title_bar(&app.host, TOPBAR_H_LP) {
 		fw.kit_mono(k, "haze", .Accent, 13.0)
 		studio_menu_bar(app, k)
 
 		ws_well_style := fw.style_well(t)
-		ws_well_style.radii_px = fw.radii_all(t.radius_popup_px)
+		ws_well_style.radii_lp = fw.radii_all(t.radius_popup_lp)
 		if fw.kit_row(
 			k,
 			{
 				id = "ws_well",
-				pad_px = {2, 2},
-				gap_px = 2,
+				pad_lp = {2, 2},
+				gap_lp = 2,
 				cross_align = .Center,
 				style = ws_well_style,
 			},
@@ -444,9 +444,9 @@ studio_build_scene :: proc(app: ^App_State) {
 	}
 
 	// 2. Dock
-	gap_phys_px := t.gap_px * scale
-	dock_top_px := TOPBAR_H_PX * scale
-	dock_bot_px := STATUSBAR_H_PX * scale
+	gap_phys_px := t.gap_lp * scale
+	dock_top_px := TOPBAR_H_LP * scale
+	dock_bot_px := STATUSBAR_H_LP * scale
 	dock_bounds := fw.UI_Rect {
 		x_px      = gap_phys_px,
 		y_px      = dock_top_px,
@@ -466,9 +466,9 @@ studio_build_scene :: proc(app: ^App_State) {
 		{
 			id = "status",
 			width = fw.size_grow(),
-			height = fw.size_px(STATUSBAR_H_PX),
-			pad_px = {12, 0},
-			gap_px = 16,
+			height = fw.size_lp(STATUSBAR_H_LP),
+			pad_lp = {12, 0},
+			gap_lp = 16,
 			cross_align = .Center,
 		},
 	) {
@@ -512,45 +512,45 @@ studio_views_init :: proc(app: ^App_State) {
 	columns := [?]fw.Kit_Table_Column {
 		{
 			title = "Stream Name",
-			width_px = 190,
-			min_width_px = 90,
+			width_lp = 190,
+			min_width_lp = 90,
 			sortable = true,
 			resizable = true,
 		},
 		{
 			title = "Period (us)",
-			width_px = 95,
-			min_width_px = 60,
+			width_lp = 95,
+			min_width_lp = 60,
 			sortable = true,
 			resizable = true,
 		},
-		{title = "Frame (B)", width_px = 85, min_width_px = 55, sortable = true, resizable = true},
+		{title = "Frame (B)", width_lp = 85, min_width_lp = 55, sortable = true, resizable = true},
 		{
 			title = "PCP",
-			width_px = 52,
-			min_width_px = 42,
+			width_lp = 52,
+			min_width_lp = 42,
 			align = .Center,
 			sortable = true,
 			resizable = true,
 		},
 		{
 			title = "Jitter (ms)",
-			width_px = 95,
-			min_width_px = 60,
+			width_lp = 95,
+			min_width_lp = 60,
 			sortable = true,
 			resizable = true,
 		},
-		{title = "Shaper", width_px = 125, min_width_px = 70, sortable = true, resizable = true},
+		{title = "Shaper", width_lp = 125, min_width_lp = 70, sortable = true, resizable = true},
 		{
 			title = "State",
-			width_px = 72,
-			min_width_px = 52,
+			width_lp = 72,
+			min_width_lp = 52,
 			align = .Center,
 			sortable = true,
 			resizable = true,
 		},
 	}
-	fw.kit_table_init(&app.streams_table, columns[:], row_height_px = 24.0)
+	fw.kit_table_init(&app.streams_table, columns[:], row_height_lp = 24.0)
 
 	capacity := len(app.model.streams)
 	app.sorted_ids = make([]Stream_Id, capacity)

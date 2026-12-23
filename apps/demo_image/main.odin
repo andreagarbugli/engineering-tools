@@ -156,11 +156,11 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 	size_texels  := [2]f64{ f64(tex_w), f64(tex_h) }
 	cursor_texel := [2]i32{ -1, -1 }
 
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 12, 10 }, gap_px = 8 }) {
+	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 12, 10 }, gap_lp = 8 }) {
 		view_id      := fw.ui_id_from_string(ui, "viewport")
 		view_rect, _ := fw.ui_last_rect(ui, view_id)
 
-		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_px = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			fw.kit_heading(kit, "Image Viewer", 14.0)
 			_ = fw.kit_segmented(kit, "img_pick", state.names[:], &state.active_idx)
 			if fw.kit_button(kit, "Fit", { size = .Sm }).clicked {
@@ -223,12 +223,12 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			custom_draw_data = draw_ctx,
 		}) {}
 
-		if fw.kit_row(kit, { id = "status", width = fw.size_grow(), gap_px = 12, cross_align = .Center }) {
+		if fw.kit_row(kit, { id = "status", width = fw.size_grow(), gap_lp = 12, cross_align = .Center }) {
 			filter_str := "Nearest (Pixel Grid)" if use_nearest else "Bilinear"
-			fw.kit_mono_f(kit, "%s  |  %dx%d  |  Zoom %.0f%%  |  %s", state.names[state.active_idx], tex_w, tex_h, px_per_texel * 100.0, filter_str, tone = .Secondary, size_px = 11.0)
+			fw.kit_mono_f(kit, "%s  |  %dx%d  |  Zoom %.0f%%  |  %s", state.names[state.active_idx], tex_w, tex_h, px_per_texel * 100.0, filter_str, tone = .Secondary, size_lp = 11.0)
 			fw.kit_spacer(kit)
 			if cursor_texel.x >= 0 {
-				fw.kit_mono_f(kit, "Texel (%d, %d)", cursor_texel.x, cursor_texel.y, tone = .Accent, size_px = 11.0)
+				fw.kit_mono_f(kit, "Texel (%d, %d)", cursor_texel.x, cursor_texel.y, tone = .Accent, size_lp = 11.0)
 			} else {
 				fw.kit_mono(kit, "Wheel = zoom to cursor  |  Drag = pan  |  F11 = DevTools", .Dim, 11.0)
 			}
@@ -238,7 +238,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 1120, height_px = 720, title = "Demo — GPU Image Viewer", quit_on_escape = true, devtools = .Always }) {
+	if !fw.app_init(&host, { width = fw.size_lp(1120), height = fw.size_lp(720), title = "Demo — GPU Image Viewer", options = { .Quit_On_Escape }, devtools = .Always }) {
 		fmt.eprintln("demo_image: app_init failed")
 		return
 	}

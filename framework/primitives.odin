@@ -212,5 +212,5 @@ color_more_readable :: proc(background, text_a, text_b: Color_Rgba8_Packed) -> C
 	return text_a if color_contrast(background, text_a) >= color_contrast(background, text_b) else text_b
 }
 
-radii_all   :: proc(radius_px: f32) -> [4]f32 { return { radius_px, radius_px, radius_px, radius_px } }
+radii_all   :: proc(radius: f32) -> [4]f32 { return { radius, radius, radius, radius } }
 borders_all :: proc(width_px: f32) -> [4]f32  { return { width_px, width_px, width_px, width_px } }

@@ -116,27 +116,27 @@ ui_icon_rune_str :: proc(codepoint: rune) -> string {
 kit_icon :: proc(
 	kit:          UI_Kit,
 	icon:         UI_Icon,
-	icon_size_px: f32      = 15.0,
+	icon_size_lp: f32      = 15.0,
 	tone:         Kit_Tone = .Secondary,
 ) {
-	kit_icon_color(kit, icon, icon_size_px, kit_tone_color(kit.theme, tone))
+	kit_icon_color(kit, icon, icon_size_lp, kit_tone_color(kit.theme, tone))
 }
 
 kit_icon_color :: proc(
 	kit:          UI_Kit,
 	icon:         UI_Icon,
-	icon_size_px: f32,
+	icon_size_lp: f32,
 	color:        Color_Rgba8_Packed,
 ) {
-	box_size := max(icon_size_px, 12.0)
+	box_size := max(icon_size_lp, 12.0)
 	_ = ui_push_box(kit.ui, {
 		id    = ui_id_from_int(kit.ui, "__ico", int(icon)),
 		flags = { .Draw_Text },
-		size  = { size_px(box_size), size_px(box_size) },
+		size  = { size_lp(box_size), size_lp(box_size) },
 		text  = ui_icon_str(icon),
 		style = UI_Box_Style{
 			font_id       = .Icons,
-			font_size_px  = icon_size_px,
+			font_size_lp  = icon_size_lp,
 			text_centered = true,
 			text_color    = color,
 		},
@@ -148,12 +148,12 @@ kit_icon_button :: proc(
 	id_str:       string,
 	icon:         UI_Icon,
 	desc:         Kit_Button_Desc = { variant = .Ghost, size = .Sm },
-	icon_size_px: f32             = 14.0,
+	icon_size_lp: f32             = 14.0,
 	loc           := #caller_location,
 ) -> UI_Signal {
-	width := desc.width if desc.width.kind != .Fit else size_px(kit.theme.control_h_px[desc.size])
+	width := desc.width if desc.width.kind != .Fit else size_lp(kit.theme.control_h_lp[desc.size])
 	return kit_button_box(
-		kit, ui_id_from_string(kit.ui, id_str, loc), ui_icon_str(icon), .Icons, icon_size_px, width, { 0, 0 }, desc,
+		kit, ui_id_from_string(kit.ui, id_str, loc), ui_icon_str(icon), .Icons, icon_size_lp, width, { 0, 0 }, desc,
 	)
 }
 

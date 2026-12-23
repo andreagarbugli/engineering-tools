@@ -147,7 +147,7 @@ canvas_input :: proc(ui: ^UI_State, id: UI_Id, view: ^Canvas_View, desc: Canvas_
     }
     if wheel != {} {
         if .Shift in ui.input.modifiers do wheel = { wheel.x - wheel.y, 0 }
-        step_lp := f64(ui_metric_wheel_step_px(ui.metrics))
+        step_lp := f64(ui_metric_wheel_step_lp(ui.metrics))
         view.origin += [2]f64{ f64(wheel.x), -f64(wheel.y) } * step_lp / view.lp_per_unit
     }
 

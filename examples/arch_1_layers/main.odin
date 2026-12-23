@@ -68,8 +68,8 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	sync_derived_cache(&state.doc, &state.derived)
 	kit := fw.app_kit(host)
 
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_px = { 18, 16 }, gap_px = 12, flags = { .Scroll_Y } }) {
-		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
+	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12, flags = { .Scroll_Y } }) {
+		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "1. 4-Layer Lifetime Split (Document / Derived / View / UI)", 15.0)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, fmt.tprintf("doc.gen = %d", state.doc.generation), .Accent)
@@ -77,17 +77,17 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		}
 		fw.kit_paragraph(kit, "Drag View controls on the right: `recomputes` stays frozen because Layer 3 never touches Layer 1/2. Edit any Document rate on the left: `doc.gen` bumps and Derived rebuilds once.", .Secondary)
 
-		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_px = 12 }) {
+		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_lp = 12 }) {
 			// Left card: Layer 1 (Document) mutations
-			if fw.kit_card(kit, { id = "doc_card", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 8 }) {
+			if fw.kit_card(kit, { id = "doc_card", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 8 }) {
 				fw.kit_heading(kit, "Layer 1: Document (Source of Truth)", 13.0)
 				if fw.kit_slider(kit, "limit", &state.doc.limit_total_hz, f32(200), f32(1200), "Budget %.0f Hz") {
 					state.doc.generation += 1
 				}
 				fw.kit_divider(kit)
 				for idx in 0 ..< CHANNEL_COUNT {
-					if fw.kit_row(kit, { id = fmt.tprintf("ch_%d", idx), width = fw.size_grow(), gap_px = 8, cross_align = .Center }) {
-						fw.kit_mono_f(kit, "CH%d", idx, tone = .Dim, size_px = 11.5)
+					if fw.kit_row(kit, { id = fmt.tprintf("ch_%d", idx), width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
+						fw.kit_mono_f(kit, "CH%d", idx, tone = .Dim, size_lp = 11.5)
 						if fw.kit_slider(kit, fmt.tprintf("r_%d", idx), &state.doc.rates_hz[idx], f32(10), f32(200), "%.0f Hz") {
 							state.doc.generation += 1
 						}
@@ -96,19 +96,19 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 			}
 
 			// Right column: Layer 2 (Derived readout) + Layer 3 (View controls)
-			if fw.kit_col(kit, { id = "right", width = fw.size_grow(), gap_px = 12 }) {
-				if fw.kit_card(kit, { id = "derived_card", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 6 }) {
+			if fw.kit_col(kit, { id = "right", width = fw.size_grow(), gap_lp = 12 }) {
+				if fw.kit_card(kit, { id = "derived_card", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
 					fw.kit_heading(kit, "Layer 2: Derived Cache (Read-Only)", 13.0)
 					util := state.derived.total_hz / max(state.doc.limit_total_hz, 1.0)
 					fw.kit_progress_bar(kit, util, fmt.tprintf("Bus Load %.0f / %.0f Hz", state.derived.total_hz, state.doc.limit_total_hz))
-					fw.kit_mono_f(kit, "Peak: CH%d (%.0f Hz)  |  Status: %s", state.derived.peak_channel, state.derived.peak_hz, "OVERLOAD" if state.derived.overloaded else "OK", tone = .Accent if state.derived.overloaded else .Secondary, size_px = 11.5)
+					fw.kit_mono_f(kit, "Peak: CH%d (%.0f Hz)  |  Status: %s", state.derived.peak_channel, state.derived.peak_hz, "OVERLOAD" if state.derived.overloaded else "OK", tone = .Accent if state.derived.overloaded else .Secondary, size_lp = 11.5)
 				}
 
-				if fw.kit_card(kit, { id = "view_card", width = fw.size_grow(), pad_px = { 14, 12 }, gap_px = 8 }) {
+				if fw.kit_card(kit, { id = "view_card", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 8 }) {
 					fw.kit_heading(kit, "Layer 3: View State (0 Derived Recomputes)", 13.0)
 					_ = fw.kit_slider(kit, "flt", &state.view.min_filter_hz, f32(0), f32(180), "Min %.0f Hz")
 					_ = fw.kit_slider(kit, "scl", &state.view.bar_scale, f32(0.5), f32(2.0), "Zoom %.2fx")
-					if fw.kit_row(kit, { id = "v_toggles", width = fw.size_grow(), gap_px = 12, flags = { .Wrap_Children } }) {
+					if fw.kit_row(kit, { id = "v_toggles", width = fw.size_grow(), gap_lp = 12, flags = { .Wrap_Children } }) {
 						fw.kit_switch(kit, "Highlight Peak", &state.view.highlight_peak)
 						fw.kit_switch(kit, "Sort Descending", &state.view.sort_desc)
 					}
@@ -144,7 +144,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width_px = 960, height_px = 580, title = "Arch 1 — 4-Layer Lifetime Split", quit_on_escape = true }) {
+	if !fw.app_init(&host, { width = fw.size_lp(960), height = fw.size_lp(580), title = "Arch 1 — 4-Layer Lifetime Split", options = { .Quit_On_Escape } }) {
 		return
 	}
 	defer fw.app_shutdown(&host)
