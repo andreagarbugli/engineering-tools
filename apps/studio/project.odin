@@ -9,11 +9,11 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Project file: JSON with a line per stream and per line of script, so git shows what changed
@@ -63,25 +63,25 @@ stream_from_record :: proc(record: ^Stream_Record) -> TSN_Stream {
 	}
 }
 
-project_revisions :: proc(app: ^App_State) -> [3]u64 {
-	return {app.model.revision, app.script_editor.buf.revision, app.notes_editor.buf.revision}
+project_revisions :: proc(state: ^App_State) -> [3]u64 {
+	return {state.model.revision, state.script_editor.buf.revision, state.notes_editor.buf.revision}
 }
 
-project_name :: proc(app: ^App_State) -> string {
-	path := base.text_buf_str(&app.project.path)
+project_name :: proc(state: ^App_State) -> string {
+	path := base.text_buf_str(&state.project.path)
 	return filepath.stem(path) if len(path) > 0 else "Untitled"
 }
 
 @(require_results)
-project_write :: proc(app: ^App_State, allocator: mem.Allocator) -> (data: []u8, ok: bool) {
+project_write :: proc(state: ^App_State, allocator: mem.Allocator) -> (data: []u8, ok: bool) {
 	out := strings.builder_make(0, 1 << 20, allocator)
 	fmt.sbprintf(&out, "{{\n\"format\": \"%s\",\n\"version\": %d,\n", PROJECT_FORMAT, PROJECT_VERSION)
-	project_write_lines(&out, "script", &app.script_editor.buf)
-	project_write_lines(&out, "notes", &app.notes_editor.buf)
+	project_write_lines(&out, "script", &state.script_editor.buf)
+	project_write_lines(&out, "notes", &state.notes_editor.buf)
 
 	strings.write_string(&out, "\"streams\": [")
 	separator := "\n"
-	for &slot, slot_idx in app.model.streams {
+	for &slot, slot_idx in state.model.streams {
 		if !slot.occupied do continue
 		stream := &slot.data
 		record := Stream_Record {
@@ -141,19 +141,19 @@ project_read :: proc(data: []u8, stream_capacity: int, allocator: mem.Allocator)
 	return file, ""
 }
 
-project_set :: proc(app: ^App_State, file: Project_File, path: string, allocator: mem.Allocator) {
-	model_load(&app.model, file.streams)
-	kit.code_editor_set_text(&app.script_editor, strings.join(file.script, "\n", allocator))
-	kit.code_editor_set_text(&app.notes_editor, strings.join(file.notes, "\n", allocator))
+project_set :: proc(state: ^App_State, file: Project_File, path: string, allocator: mem.Allocator) {
+	model_load(&state.model, file.streams)
+	kit.code_editor_set_text(&state.script_editor, strings.join(file.script, "\n", allocator))
+	kit.code_editor_set_text(&state.notes_editor, strings.join(file.notes, "\n", allocator))
 	// Not the hash of the file: git or an editor may have changed its line endings.
-	data, _ := project_write(app, allocator)
-	project_mark_saved(app, path, data)
+	data, _ := project_write(state, allocator)
+	project_mark_saved(state, path, data)
 }
 
-project_mark_saved :: proc(app: ^App_State, path: string, data: []u8) {
-	app.project.path            = base.text_buf_make(platform.PATH_MAX, path)
-	app.project.saved_revisions = project_revisions(app)
-	app.project.saved_hash      = xxhash.XXH3_64(data)
+project_mark_saved :: proc(state: ^App_State, path: string, data: []u8) {
+	state.project.path            = base.text_buf_make(platform.PATH_MAX, path)
+	state.project.saved_revisions = project_revisions(state)
+	state.project.saved_hash      = xxhash.XXH3_64(data)
 }
 
 // =================================================================================================
@@ -173,101 +173,101 @@ Studio_Answer :: enum u8 {
 	Discard,
 }
 
-studio_save :: proc(app: ^App_State, ask_path := false) -> (ok: bool) {
-	path := strings.clone(base.text_buf_str(&app.project.path), context.temp_allocator) // project_mark_saved writes that buffer
+studio_save :: proc(state: ^App_State, ask_path := false) -> (ok: bool) {
+	path := strings.clone(base.text_buf_str(&state.project.path), context.temp_allocator) // project_mark_saved writes that buffer
 	if ask_path || len(path) == 0 {
-		path = platform.file_dialog(&app.host.os, app.host.window, .Save, "Haze project", PROJECT_EXTENSION, path)
+		path = platform.file_dialog(&state.host.os, state.host.window, .Save, "Haze project", PROJECT_EXTENSION, path)
 		if len(path) == 0 do return false // Cancelled
 	}
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
-	data, written := project_write(app, virtual.arena_allocator(&arena))
+	data, written := project_write(state, virtual.arena_allocator(&arena))
 	if !written {
-		studio_show_problem(app, "Cannot save", "A value in it is not a number.")
+		studio_show_problem(state, "Cannot save", "A value in it is not a number.")
 		return false
 	}
 	if err := platform.replace_file(path, data); err != nil {
 		reason := "The folder does not exist." if err == os.General_Error.Not_Exist else os.error_string(err)
-		studio_show_problem(app, fmt.tprintf("Cannot save %s", filepath.base(path)), reason)
+		studio_show_problem(state, fmt.tprintf("Cannot save %s", filepath.base(path)), reason)
 		return false
 	}
-	project_mark_saved(app, path, data)
+	project_mark_saved(state, path, data)
 	return true
 }
 
-studio_open :: proc(app: ^App_State, path: string) {
+studio_open :: proc(state: ^App_State, path: string) {
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
 	allocator := virtual.arena_allocator(&arena)
 	title     := fmt.tprintf("Cannot open %s", filepath.base(path))
 	if len(path) > platform.PATH_MAX {
-		studio_show_problem(app, title, "Its path is too long.")
+		studio_show_problem(state, title, "Its path is too long.")
 		return
 	}
 	data, err := os.read_entire_file(path, allocator)
 	if err != nil {
-		studio_show_problem(app, title, os.error_string(err))
+		studio_show_problem(state, title, os.error_string(err))
 		return
 	}
-	file, problem := project_read(data, len(app.model.streams), allocator)
+	file, problem := project_read(data, len(state.model.streams), allocator)
 	if len(problem) > 0 {
-		studio_show_problem(app, title, problem)
+		studio_show_problem(state, title, problem)
 		return
 	}
-	project_set(app, file, path, allocator)
+	project_set(state, file, path, allocator)
 }
 
 // Revisions go up on an undo too, so when they differ the text decides.
-studio_has_changes :: proc(app: ^App_State) -> bool {
-	if project_revisions(app) == app.project.saved_revisions do return false
+studio_has_changes :: proc(state: ^App_State) -> bool {
+	if project_revisions(state) == state.project.saved_revisions do return false
 	arena: virtual.Arena
 	defer virtual.arena_destroy(&arena)
-	data, ok := project_write(app, virtual.arena_allocator(&arena))
-	return !ok || xxhash.XXH3_64(data) != app.project.saved_hash
+	data, ok := project_write(state, virtual.arena_allocator(&arena))
+	return !ok || xxhash.XXH3_64(data) != state.project.saved_hash
 }
 
 // Asks first when something would be lost.
-studio_leave :: proc(app: ^App_State, leave: Studio_Leave) {
-	app.leaving = leave
-	if !studio_has_changes(app) do studio_leave_now(app)
+studio_leave :: proc(state: ^App_State, leave: Studio_Leave) {
+	state.leaving = leave
+	if !studio_has_changes(state) do studio_leave_now(state)
 }
 
-studio_leave_now :: proc(app: ^App_State) {
-	leave := app.leaving
-	app.leaving = .None
+studio_leave_now :: proc(state: ^App_State) {
+	leave := state.leaving
+	state.leaving = .None
 	switch leave {
 	case .None:
-	case .Exit: fw.app_quit(&app.host)
-	case .New:  project_set(app, {}, "", context.temp_allocator)
+	case .Exit: app.quit(&state.host)
+	case .New:  project_set(state, {}, "", context.temp_allocator)
 	case .Open:
-		path := platform.file_dialog(&app.host.os, app.host.window, .Open, "Haze project", PROJECT_EXTENSION, "")
-		if len(path) > 0 do studio_open(app, path)
+		path := platform.file_dialog(&state.host.os, state.host.window, .Open, "Haze project", PROJECT_EXTENSION, "")
+		if len(path) > 0 do studio_open(state, path)
 	}
 }
 
-studio_take_answer :: proc(app: ^App_State) {
-	answer := app.answer
-	app.answer = .None
-	if answer == .None || (answer == .Save && !studio_save(app)) do return // Not saved: the question stays
-	studio_leave_now(app)
-	fw.app_request_redraw(&app.host)
+studio_take_answer :: proc(state: ^App_State) {
+	answer := state.answer
+	state.answer = .None
+	if answer == .None || (answer == .Save && !studio_save(state)) do return // Not saved: the question stays
+	studio_leave_now(state)
+	app.request_redraw(&state.host)
 }
 
-studio_show_problem :: proc(app: ^App_State, title, text: string) {
-	app.problem_title = base.text_buf_make(128, title)
-	app.problem       = base.text_buf_make(256, text)
-	fw.app_request_redraw(&app.host)
+studio_show_problem :: proc(state: ^App_State, title, text: string) {
+	state.problem_title = base.text_buf_make(128, title)
+	state.problem       = base.text_buf_make(256, text)
+	app.request_redraw(&state.host)
 }
 
 QUESTION_SIZE_LP :: [2]f32{400, 132}
 
-studio_question_panel :: proc(app: ^App_State, k: kit.Kit) {
-	has_problem := app.problem.len > 0
-	if !has_problem && app.leaving == .None do return
+studio_question_panel :: proc(state: ^App_State, k: kit.Kit) {
+	has_problem := state.problem.len > 0
+	if !has_problem && state.leaving == .None do return
 	ctx, t := k.ui, k.theme
 	rect   := studio_centered_rect(ctx, QUESTION_SIZE_LP)
-	title  := base.text_buf_str(&app.problem_title) if has_problem else fmt.tprintf("Save the changes to %s?", project_name(app))
-	text   := base.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
+	title  := base.text_buf_str(&state.problem_title) if has_problem else fmt.tprintf("Save the changes to %s?", project_name(state))
+	text   := base.text_buf_str(&state.problem) if has_problem else "They are lost if you don't."
 
 	closes := false
 	if ui.overlay(ctx, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = kit.style_popover(t), flags = {.Clip_Children}}, modal = true) {
@@ -279,20 +279,20 @@ studio_question_panel :: proc(app: ^App_State, k: kit.Kit) {
 			if has_problem {
 				if kit.button(k, "OK", {variant = .Primary}).clicked do closes = true
 			} else {
-				if kit.button(k, "Save", {variant = .Primary}).clicked do app.answer = .Save
-				if kit.button(k, "Don't save").clicked                 do app.answer = .Discard
+				if kit.button(k, "Save", {variant = .Primary}).clicked do state.answer = .Save
+				if kit.button(k, "Don't save").clicked                 do state.answer = .Discard
 				if kit.button(k, "Cancel").clicked                     do closes = true
 			}
 		}
 	}
 	if base.input_consume_key_press(ctx.events, .Enter) {
 		if has_problem do closes = true
-		else           do app.answer = .Save
+		else           do state.answer = .Save
 	}
 	if base.input_consume_key_press(ctx.events, .Escape) do closes = true
 	if closes {
-		if has_problem do app.problem = {}
-		else           do app.leaving = .None
+		if has_problem do state.problem = {}
+		else           do state.leaving = .None
 	}
-	if closes || app.answer != .None do ui.request_redraw(ctx)
+	if closes || state.answer != .None do ui.request_redraw(ctx)
 }

@@ -2,11 +2,11 @@ package main
 
 import "core:fmt"
 import "core:math"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Demo: image viewer
@@ -142,13 +142,12 @@ viewer_zoom_to :: proc(view: ^ui.Canvas_View, rect: base.Rect, dpi_scale: f32, p
 	ui.canvas_hold(view, rect, dpi_scale, middle, middle_px)
 }
 
-viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
+viewer_frame :: proc(host: ^app.App, state: ^Image_Viewer_State, k: kit.Kit) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
 		viewer_load_textures(&host.rhi, state) // The GPU was reset
 	}
 
-	k := fw.app_kit(host)
 	ctx := k.ui
 	if state.active_idx != state.prev_idx {
 		state.prev_idx   = state.active_idx
@@ -241,12 +240,12 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(1120), height = ui.size_lp(720), title = "Demo — GPU Image Viewer", options = { .Quit_On_Escape }, devtools = .Always }) {
-		fmt.eprintln("demo_image: app_init failed")
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(1120), height = ui.size_lp(720), title = "Demo — GPU Image Viewer", options = { .Quit_On_Escape }, devtools = .Always }) {
+		fmt.eprintln("demo_image: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := Image_Viewer_State{
 		names        = { "kodim23.png", "dice.qoi", "dice.png" },
@@ -257,5 +256,5 @@ main :: proc() {
 	}
 	viewer_load_textures(&host.rhi, &state)
 
-	fw.app_run(&host, &state, viewer_frame)
+	app.run(&host, &state, { frame = viewer_frame })
 }

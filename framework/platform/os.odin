@@ -64,7 +64,7 @@ Window :: struct {
     needs_resize:                bool,
     flags:                       Window_Flags,
 
-    // Filled each frame by kit_title_bar and app_end_frame.
+    // Filled each frame by app.title_bar and app.end_frame.
     title_bar_height_px:         i32,
     title_bar_max_rect_px:       [4]i32, // left, top, right, bottom
     title_bar_max_hovered:       bool,

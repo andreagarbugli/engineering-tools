@@ -3,10 +3,10 @@ package main
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Demo: 10k-row table, tree and code editor
@@ -26,7 +26,6 @@ DEMO_VIEW_MODE_LABELS := [?]string{"Tree + Table (10k)", "Code Editor", "Plain T
 DEMO_SAMPLE_ODIN_CODE :: `package example
 
 import "core:fmt"
-import fw "../../framework"
 
 // Virtualized O(visible) code editor backed by a decoupled Gap Buffer + branching Undo_Tree.
 // Try: Ctrl+Wheel to zoom, Tab/Shift+Tab to indent, Ctrl+Z/Y to undo/redo, Shift+Arrows to select!
@@ -340,9 +339,8 @@ demo_data_rebuild_tree :: proc(state: ^Data_Demo_State) {
 	state.tree_dirty     = false
 }
 
-demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
+demo_data_frame :: proc(host: ^app.App, state: ^Data_Demo_State, k: kit.Kit) {
 	host.theme = kit.theme_make_dark() if state.dark_theme else kit.theme_make_light()
-	k := fw.app_kit(host)
 
 	if kit.col(k, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
 		if kit.row(k, {id = "top_controls", width = ui.size_grow(), gap_lp = 12, cross_align = .Center}) {
@@ -484,17 +482,17 @@ demo_data_frame :: proc(host: ^fw.App, state: ^Data_Demo_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, {width = ui.size_lp(1140), height = ui.size_lp(680), title = "Demo — Composite Data Widgets (10k Rows)", options = {.Quit_On_Escape}, devtools = .Always}) {
-		fmt.eprintln("demo_data: app_init failed")
+	host: app.App
+	if !app.init(&host, {width = ui.size_lp(1140), height = ui.size_lp(680), title = "Demo — Composite Data Widgets (10k Rows)", options = {.Quit_On_Escape}, devtools = .Always}) {
+		fmt.eprintln("demo_data: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := new(Data_Demo_State)
 	defer free(state)
 	demo_data_init(state)
 	defer demo_data_shutdown(state)
 
-	fw.app_run(&host, state, demo_data_frame)
+	app.run(&host, state, {frame = demo_data_frame})
 }

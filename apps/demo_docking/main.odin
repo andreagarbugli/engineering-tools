@@ -1,10 +1,10 @@
 package main
 
 import "core:fmt"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Demo: docking, with every option of kit.Dock_UI_Desc
@@ -176,14 +176,13 @@ demo_draw_dock_view :: proc(user_data: rawptr, k: kit.Kit, view_id: string, grou
 	return false, false
 }
 
-demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
+demo_docking_frame :: proc(host: ^app.App, state: ^Docking_Demo_State, k: kit.Kit) {
 	host.theme = kit.theme_make_dark() if state.dark_theme else kit.theme_make_light()
 
 	state.dock_desc.flags = {}
 	if state.hide_focus_edge do state.dock_desc.flags += {.Hide_Focus_Border}
 	if state.hover_pane_edge do state.dock_desc.flags += {.Highlight_Hover_Pane}
 
-	k     := fw.app_kit(host)
 	scale := host.ui.dpi_scale
 	TOPBAR_H_LP :: f32(36)
 
@@ -215,12 +214,12 @@ demo_docking_frame :: proc(host: ^fw.App, state: ^Docking_Demo_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, {width = ui.size_lp(1180), height = ui.size_lp(720), title = "Demo — Layout & Docking Playground", options = {.Quit_On_Escape}, devtools = .Always}) {
-		fmt.eprintln("demo_docking: app_init failed")
+	host: app.App
+	if !app.init(&host, {width = ui.size_lp(1180), height = ui.size_lp(720), title = "Demo — Layout & Docking Playground", options = {.Quit_On_Escape}, devtools = .Always}) {
+		fmt.eprintln("demo_docking: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := new(Docking_Demo_State)
 	defer free(state)
@@ -235,5 +234,5 @@ main :: proc() {
 	kit.dock_find_view(&state.dock, "console").badge_count = 3
 	kit.dock_find_view(&state.dock, "canvas").modified     = true
 
-	fw.app_run(&host, state, demo_docking_frame)
+	app.run(&host, state, {frame = demo_docking_frame})
 }

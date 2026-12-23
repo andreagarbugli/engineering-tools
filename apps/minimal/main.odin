@@ -1,9 +1,9 @@
 package main
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // The smallest app: no docking, no JSON
@@ -16,10 +16,10 @@ Minimal_State :: struct {
 }
 
 main :: proc() {
-	app: fw.App
-	if fw.app_init(
-		&app,
-		fw.App_Desc {
+	host: app.App
+	if app.init(
+		&host,
+		app.Desc {
 			width      = ui.size_lp(640),
 			height     = ui.size_lp(360),
 			title      = "Minimal Example",
@@ -27,20 +27,18 @@ main :: proc() {
 			ui         = {box_capacity = 256, cache_capacity = 512, scroll_capacity = 16},
 		},
 	) {
-		defer fw.app_shutdown(&app)
+		defer app.shutdown(&host)
 
 		state := Minimal_State {
 			name = base.text_buf_make(64, "Odin Framework Example"),
 		}
-		fw.app_run(&app, &state, minimal_frame)
+		app.run(&host, &state, {frame = minimal_frame})
 	}
 }
 
 
-minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
-	app.theme = kit.theme_make_dark() if state.dark_mode else kit.theme_make_light()
-
-	k := fw.app_kit(app)
+minimal_frame :: proc(host: ^app.App, state: ^Minimal_State, k: kit.Kit) {
+	host.theme = kit.theme_make_dark() if state.dark_mode else kit.theme_make_light()
 
 	if kit.col(
 		k,

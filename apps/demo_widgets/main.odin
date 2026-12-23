@@ -3,12 +3,12 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:slice"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/font"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Demo: every widget
@@ -159,7 +159,7 @@ demo_create_textures :: proc(rhi: ^gfx.State, state: ^Widgets_Demo_State) {
 	state.tex_dice_qoi, _  = gfx.image_load_from_bytes(rhi, #load("../../assets/test/dice.qoi"))
 }
 
-demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
+demo_render_rtt_scope :: proc(host: ^app.App, state: ^Widgets_Demo_State) {
 	if state.tex_rtt_scope == gfx.TEXTURE_NIL do return
 	if state.animate_rtt {
 		state.rtt_phase_rad += host.ui.dt_s * 3.0
@@ -210,7 +210,7 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 }
 
 // Menus, icon buttons and keys all end here, so they cannot do different things.
-demo_run :: proc(host: ^fw.App, state: ^Widgets_Demo_State, command: Demo_Command) {
+demo_run :: proc(host: ^app.App, state: ^Widgets_Demo_State, command: Demo_Command) {
 	switch command {
 	case .None:         return
 	case .Open_Dialog:  state.show_modal = true
@@ -222,7 +222,7 @@ demo_run :: proc(host: ^fw.App, state: ^Widgets_Demo_State, command: Demo_Comman
 		state.scrollbar_idx = int(command) - int(Demo_Command.Bars_Auto_Hide)
 	}
 	state.last_command = command
-	fw.app_request_redraw(host)
+	app.request_redraw(host)
 }
 
 demo_menus_card :: proc(k: kit.Kit, state: ^Widgets_Demo_State) -> (command: Demo_Command) {
@@ -273,7 +273,7 @@ demo_menus_card :: proc(k: kit.Kit, state: ^Widgets_Demo_State) -> (command: Dem
 	return command
 }
 
-demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
+demo_widgets_frame :: proc(host: ^app.App, state: ^Widgets_Demo_State, k: kit.Kit) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
 		demo_create_textures(&host.rhi, state) // The GPU was reset
@@ -286,7 +286,6 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	host.theme = theme
 	host.ui.scrollbar_mode = ui.Scrollbar_Mode(state.scrollbar_idx)
 
-	k := fw.app_kit(host)
 	demo_render_rtt_scope(host, state)
 
 	command: Demo_Command
@@ -532,12 +531,12 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, {width = ui.size_lp(1060), height = ui.size_lp(680), title = "Demo — Widgets Gallery", options = {.Quit_On_Escape}, devtools = .Always}) {
-		fmt.eprintln("demo_widgets: app_init failed")
+	host: app.App
+	if !app.init(&host, {width = ui.size_lp(1060), height = ui.size_lp(680), title = "Demo — Widgets Gallery", options = {.Quit_On_Escape}, devtools = .Always}) {
+		fmt.eprintln("demo_widgets: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := Widgets_Demo_State{
 		dark_theme       = true,
@@ -565,5 +564,5 @@ main :: proc() {
 		rtt_phase_rad    = 0.6,
 	}
 	demo_create_textures(&host.rhi, &state)
-	fw.app_run(&host, &state, demo_widgets_frame)
+	app.run(&host, &state, {frame = demo_widgets_frame})
 }

@@ -5,12 +5,12 @@ import "core:math"
 import "core:slice"
 import "core:time"
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/font"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Canvas Benchmark (`--bench canvas`): made-up data with the load of the heavy views.
@@ -137,32 +137,32 @@ bench_draw_nodes :: proc(ctx: ^ui.State, box: ^ui.Box, bench: ^Bench_Canvas) {
 
 // 12 notches in, 12 out, while the middle button drags in a circle.
 @(private = "file")
-bench_push_input :: proc(app: ^fw.App, frame: int) {
+bench_push_input :: proc(host: ^app.App, frame: int) {
 	angle  := f32(frame) * 0.05
 	pos_px := [2]f32{f32(BENCH_CANVAS_W), f32(BENCH_CANVAS_H)} * 0.5 + [2]f32{math.cos(angle), math.sin(angle)} * 200
-	events := &app.os.events
-	base.event_push(events, {kind = .Mouse_Move, window = app.window, pos_px = pos_px})
+	events := &host.os.events
+	base.event_push(events, {kind = .Mouse_Move, window = host.window, pos_px = pos_px})
 	if frame == 0 || frame == 2 { // Frame 0 ends the drag of the scene before
-		base.event_push(events, {kind = .Mouse_Button, window = app.window, mouse_button = .Middle, is_down = frame == 2, pos_px = pos_px})
+		base.event_push(events, {kind = .Mouse_Button, window = host.window, mouse_button = .Middle, is_down = frame == 2, pos_px = pos_px})
 	}
 	notches := f32(1) if (frame / 12) % 2 == 0 else -1
-	base.event_push(events, {kind = .Mouse_Wheel, window = app.window, pos_px = pos_px, wheel_delta = {0, notches}, modifiers = {.Ctrl}})
+	base.event_push(events, {kind = .Mouse_Wheel, window = host.window, pos_px = pos_px, wheel_delta = {0, notches}, modifiers = {.Ctrl}})
 }
 
 studio_run_bench_canvas :: proc() {
-	app := new(fw.App)
-	defer free(app)
-	if !fw.app_init(app, {width = ui.size_lp(640), height = ui.size_lp(360), title = "Bench", prim_capacity = BENCH_CANVAS_PRIMS_MAX}) {
-		fmt.eprintln("bench: app_init failed")
+	host := new(app.App)
+	defer free(host)
+	if !app.init(host, {width = ui.size_lp(640), height = ui.size_lp(360), title = "Bench", prim_capacity = BENCH_CANVAS_PRIMS_MAX}) {
+		fmt.eprintln("bench: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(app)
+	defer app.shutdown(host)
 
 	bench := new(Bench_Canvas)
 	defer free(bench)
 	bench.theme = kit.theme_make_dark()
-	gfx.set_clear_color(&app.rhi, base.color_to_f32(bench.theme.ground))
-	gfx.set_text_gamma(&app.rhi, bench.theme.text_gamma)
+	gfx.set_clear_color(&host.rhi, base.color_to_f32(bench.theme.ground))
+	gfx.set_text_gamma(&host.rhi, bench.theme.text_gamma)
 	when ODIN_DEBUG do fmt.println("bench: debug build, so there is no verdict. Use build.bat release studio.")
 
 	cpu_ms, gpu_ms: [BENCH_CANVAS_FRAMES]f64
@@ -176,16 +176,16 @@ studio_run_bench_canvas :: proc() {
 
 		for frame in 0 ..< BENCH_CANVAS_WARMUP + BENCH_CANVAS_FRAMES {
 			free_all(context.temp_allocator)
-			bench_push_input(app, frame)
+			bench_push_input(host, frame)
 			alloc_counter.alloc_frame_count = 0
 			alloc_counter.in_frame          = frame >= BENCH_CANVAS_WARMUP // The first frames fill the caches
 
 			start := time.tick_now()
-			ctx   := &app.ui
-			base.input_begin_frame(&app.input, &app.os.events)
-			font.begin_frame(&app.text)
-			base.prim_reset(&app.prims)
-			ui.begin_frame(ctx, app.window, &app.input, &app.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
+			ctx   := &host.ui
+			base.input_begin_frame(&host.input, &host.os.events)
+			font.begin_frame(&host.text)
+			base.prim_reset(&host.prims)
+			ui.begin_frame(ctx, host.window, &host.input, &host.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
 			_ = ui.canvas_input(ctx, ui.id_from_string(ctx, "canvas"), &bench.view, canvas_desc)
 			if ui.box(ctx, .Row, {
 				id               = "canvas",
@@ -200,19 +200,19 @@ studio_run_bench_canvas :: proc() {
 				},
 			}) {}
 			_ = ui.end_frame(ctx)
-			gfx.submit_offscreen(&app.rhi, base.prim_slice(&app.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
+			gfx.submit_offscreen(&host.rhi, base.prim_slice(&host.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
 			elapsed := time.tick_since(start)
-			base.input_end_frame(&app.os.events)
+			base.input_end_frame(&host.os.events)
 
-			gpu_frame_ms, has_gpu := gfx.gpu_wait_last_ms(&app.rhi)
+			gpu_frame_ms, has_gpu := gfx.gpu_wait_last_ms(&host.rhi)
 			if frame < BENCH_CANVAS_WARMUP do continue
 			cpu_ms[frame - BENCH_CANVAS_WARMUP] = time.duration_milliseconds(elapsed)
 			if has_gpu {
 				gpu_ms[gpu_count] = f64(gpu_frame_ms)
 				gpu_count        += 1
 			}
-			prims_max     = max(prims_max, int(app.prims.count))
-			dropped       = max(dropped, int(app.prims.dropped_count))
+			prims_max     = max(prims_max, int(host.prims.count))
+			dropped       = max(dropped, int(host.prims.dropped_count))
 			frame_allocs += alloc_counter.alloc_frame_count
 			zoom_lo       = min(zoom_lo, bench.view.lp_per_unit.x)
 			zoom_hi       = max(zoom_hi, bench.view.lp_per_unit.x)

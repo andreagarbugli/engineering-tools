@@ -2,10 +2,10 @@ package main
 
 import "core:fmt"
 import "core:time"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Architecture Demo 4: Metadata / Reflection Schema-Driven UI + Dynamic Rules + Undo Patching
@@ -81,8 +81,7 @@ motor_set :: proc(state: ^App_State, wanted: Motor_Drive_Config) {
 	state.generation    += 1
 }
 
-arch_frame :: proc(host: ^fw.App, state: ^App_State) {
-	k        := fw.app_kit(host)
+arch_frame :: proc(host: ^app.App, state: ^App_State, k: kit.Kit) {
 	key_undo := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
 	key_redo := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 	btn_undo := false
@@ -140,11 +139,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(940), height = ui.size_lp(560), title = "Arch 4 — Schema-Driven UI & Dynamic Rules", options = { .Quit_On_Escape } }) {
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(940), height = ui.size_lp(560), title = "Arch 4 — Schema-Driven UI & Dynamic Rules", options = { .Quit_On_Escape } }) {
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := App_State{
 		cfg = {
@@ -162,5 +161,5 @@ main :: proc() {
 	base.undo_tree_init(&state.undo, 128)
 	defer base.undo_tree_shutdown(&state.undo)
 
-	fw.app_run(&host, &state, arch_frame)
+	app.run(&host, &state, { frame = arch_frame })
 }

@@ -6,8 +6,8 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
-import fw "../../framework"
 import "../../framework/base"
+import "../../framework/app"
 
 WORKER_MAX_DIAGNOSTICS :: 32
 
@@ -52,7 +52,7 @@ Analysis_Worker :: struct {
     thread_handle: ^thread.Thread,
     wake_sema:     sync.Sema,
     stop_flag:     bool, // Atomic
-    wake_app:      ^fw.App,
+    wake_app:      ^app.App,
 
     // One job at a time, one buffer
     snap_buf:      []Stream_Timing_Snap,
@@ -65,14 +65,14 @@ Analysis_Worker :: struct {
     has_report:    bool,
 }
 
-worker_init :: proc(w: ^Analysis_Worker, wake_app: ^fw.App, capacity := MODEL_STREAM_CAPACITY_DEFAULT) {
+worker_init :: proc(w: ^Analysis_Worker, wake_app: ^app.App, capacity := MODEL_STREAM_CAPACITY_DEFAULT) {
     w^ = {}
     w.wake_app      = wake_app
     w.snap_buf      = make([]Stream_Timing_Snap, capacity)
     w.thread_handle = thread.create_and_start_with_poly_data(w, worker_thread_main, name = "tsn-analysis")
 }
 
-// Before fw.app_shutdown, or platform.wake wakes a destroyed window.
+// Before app.shutdown(), or platform.wake wakes a destroyed window.
 worker_shutdown :: proc(w: ^Analysis_Worker) {
     if w.thread_handle != nil {
         sync.atomic_store_explicit(&w.stop_flag, true, .Release)
@@ -137,7 +137,7 @@ worker_thread_main :: proc(w: ^Analysis_Worker) {
 
             _ = base.spsc_push(&w.results, report)
             if w.wake_app != nil {
-                fw.app_wake(w.wake_app)
+                app.wake(w.wake_app)
             }
             free_all(context.temp_allocator)
         }

@@ -6,8 +6,8 @@ import "core:thread"
 import "core:time"
 import w32 "core:sys/windows"
 
-import fw "../../framework"
 import "../../framework/base"
+import "../../framework/app"
 
 // =================================================================================================
 // Shell: a program running in a Windows pseudo console (ConPTY)
@@ -26,7 +26,7 @@ Shell_Chunk :: struct {
 
 // NOTE(garbu): must not move while open: two threads keep its address.
 Shell :: struct {
-    app:          ^fw.App,
+    host:         ^app.App,
     console:      w32.HPCON,
     process:      w32.HANDLE,
     exit_wait:    w32.HANDLE,
@@ -48,8 +48,8 @@ foreign kernel32 {
 }
 
 @(require_results)
-shell_open :: proc(shell: ^Shell, app: ^fw.App, command: string, cols, rows: u16) -> (ok: bool) {
-    shell.app = app
+shell_open :: proc(shell: ^Shell, host: ^app.App, command: string, cols, rows: u16) -> (ok: bool) {
+    shell.host = host
     defer if !ok do shell_close(shell)
 
     console_input, console_output: w32.HANDLE
@@ -134,7 +134,7 @@ shell_write :: proc(shell: ^Shell, data: []u8) {
 shell_wake_app :: proc "contextless" (shell: ^Shell) {
     if sync.atomic_exchange(&shell.wake_pending, true) do return
     context = runtime.default_context()
-    fw.app_wake(shell.app)
+    app.wake(shell.host)
 }
 
 @(private = "file")

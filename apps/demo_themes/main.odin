@@ -1,10 +1,10 @@
 package main
 
 import "core:fmt"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Demo: 7 themes, made by the app
@@ -139,7 +139,7 @@ draw_swatch :: proc(k: kit.Kit, label: string, color: base.Color) {
 	}
 }
 
-demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
+demo_themes_frame :: proc(host: ^app.App, state: ^Theme_Demo_State, k: kit.Kit) {
 	if base.input_consume_key_press(&host.os.events, .F12) {
 		if host.ui.debug_flags == {} {
 			host.ui.debug_flags = {.Highlight_Overflow, .Highlight_Duplicate_Ids}
@@ -149,7 +149,6 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 	}
 
 	host.theme = build_preset_theme(state)
-	k := fw.app_kit(host)
 
 	if kit.scroll_col(k, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {20, 18}, gap_lp = 14}) {
 		kit.heading(k, "User-Space Theme Studio", 18.0)
@@ -232,12 +231,12 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, {width = ui.size_lp(980), height = ui.size_lp(600), title = "Demo — Theme Studio", options = {.Quit_On_Escape}, devtools = .Always}) {
-		fmt.eprintln("demo_themes: app_init failed")
+	host: app.App
+	if !app.init(&host, {width = ui.size_lp(980), height = ui.size_lp(600), title = "Demo — Theme Studio", options = {.Quit_On_Escape}, devtools = .Always}) {
+		fmt.eprintln("demo_themes: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := Theme_Demo_State{
 		preset         = .Nord,
@@ -247,5 +246,5 @@ main :: proc() {
 		sample_port    = 4840,
 		sample_enabled = true,
 	}
-	fw.app_run(&host, &state, demo_themes_frame)
+	app.run(&host, &state, {frame = demo_themes_frame})
 }

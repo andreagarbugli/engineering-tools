@@ -7,11 +7,11 @@ import "core:sync"
 import "core:time"
 import "core:unicode/utf8"
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 import vt "ghostty"
 
 // =================================================================================================
@@ -40,7 +40,7 @@ TERMINAL_FLAGS :: ui.Box_Flags{ .Draggable, .Focusable, .Editable, .Takes_Wheel,
 
 // NOTE(garbu): must not move while open: the library and the shell threads keep its address.
 Terminal :: struct {
-    app:           ^fw.App,
+    host:          ^app.App,
     shell:         Shell,
     screen:        vt.Terminal,
     render:        vt.Render_State,
@@ -58,8 +58,8 @@ Terminal :: struct {
 }
 
 @(require_results)
-terminal_open :: proc(terminal: ^Terminal, app: ^fw.App, command: string) -> (ok: bool) {
-    terminal.app  = app
+terminal_open :: proc(terminal: ^Terminal, host: ^app.App, command: string) -> (ok: bool) {
+    terminal.host = host
     terminal.size = { TERMINAL_COLS_START, TERMINAL_ROWS_START }
     defer if !ok do terminal_close(terminal)
 
@@ -70,7 +70,7 @@ terminal_open :: proc(terminal: ^Terminal, app: ^fw.App, command: string) -> (ok
     if vt.key_encoder_new(nil, &terminal.key_encoder)                       != .Success do return false
     if vt.key_event_new(nil, &terminal.key_event)                           != .Success do return false
 
-    theme            := &app.theme
+    theme            := &host.theme
     foreground       := vt_from_color(theme.ink)
     background       := vt_from_color(theme.ground)
     cursor           := vt_from_color(theme.lime)
@@ -90,7 +90,7 @@ terminal_open :: proc(terminal: ^Terminal, app: ^fw.App, command: string) -> (ok
     for option in options {
         if vt.terminal_set(terminal.screen, option.option, option.value) != .Success do return false
     }
-    return shell_open(&terminal.shell, app, command, terminal.size.x, terminal.size.y)
+    return shell_open(&terminal.shell, host, command, terminal.size.x, terminal.size.y)
 }
 
 terminal_close :: proc(terminal: ^Terminal) {
@@ -118,7 +118,7 @@ terminal_read_output :: proc(terminal: ^Terminal) {
         if !ok do break
         vt.terminal_vt_write(terminal.screen, raw_data(&chunk.data), c.size_t(chunk.len))
         if time.duration_milliseconds(time.tick_since(start)) > TERMINAL_PARSE_MS_MAX {
-            fw.app_request_redraw(terminal.app)
+            app.request_redraw(terminal.host)
             break
         }
     }
@@ -127,7 +127,7 @@ terminal_read_output :: proc(terminal: ^Terminal) {
         terminal.title_changed = false
         title: vt.String
         if vt.terminal_get(terminal.screen, .Title, &title) == .Success {
-            platform.window_set_title(&terminal.app.os, terminal.app.window, string(title.ptr[:title.len]))
+            platform.window_set_title(&terminal.host.os, terminal.host.window, string(title.ptr[:title.len]))
         }
     }
 }
@@ -403,14 +403,14 @@ terminal_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
         width_px := math.round(TERMINAL_SCROLLBAR_LP * ctx.dpi_scale)
         terminal_draw_rect(
             ctx, { box.rect.x_px + box.rect.width_px - width_px, box.rect.y_px + (track_px - thumb_px) * at }, { width_px, thumb_px },
-            terminal.app.theme.bar, clip_px,
+            terminal.host.theme.bar, clip_px,
         )
     }
 
     if terminal.message != "" {
         at_px := [2]f32{ box.rect.x_px, box.rect.y_px + box.rect.height_px - cell_px.y - pad_px }
-        terminal_draw_rect(ctx, at_px, { box.rect.width_px, cell_px.y + pad_px }, terminal.app.theme.over, clip_px)
-        _ = ui.draw_text(ctx, at_px + pad_px * 0.5, font_px, terminal.app.theme.ground, terminal.message, clip_px, .Mono_400)
+        terminal_draw_rect(ctx, at_px, { box.rect.width_px, cell_px.y + pad_px }, terminal.host.theme.over, clip_px)
+        _ = ui.draw_text(ctx, at_px + pad_px * 0.5, font_px, terminal.host.theme.ground, terminal.message, clip_px, .Mono_400)
     }
 }
 

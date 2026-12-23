@@ -4,10 +4,10 @@ import "core:fmt"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Architecture Demo 6: All 5 Patterns Combined (Layers + Commands + SoA + Schema UI + Async Worker)
@@ -72,7 +72,7 @@ Cmd_Delete_Link :: struct { slot: u16, spec: Link_Spec }
 Studio_Cmd      :: union  { Cmd_Edit_Link, Cmd_Spawn_Link, Cmd_Delete_Link }
 
 Studio_State :: struct {
-	host:          ^fw.App,
+	host:          ^app.App,
 	doc:           Link_Doc,
 	derived:       Solve_Result,
 	view:          View_State,
@@ -165,11 +165,11 @@ worker_proc :: proc(thr: ^thread.Thread) {
 			solve_ms   = f32(time.duration_milliseconds(time.tick_diff(t0, time.tick_now()))),
 		}
 		_ = base.spsc_push(&st.results_out, res)
-		fw.app_wake(st.host)
+		app.wake(st.host)
 	}
 }
 
-studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
+studio_frame :: proc(host: ^app.App, st: ^Studio_State, k: kit.Kit) {
 	// 1. Take every result, also an outdated one, or a drag shows none
 	for {
 		res, ok := base.spsc_pop(&st.results_out)
@@ -179,7 +179,6 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 	is_outdated := st.derived.source_gen != st.doc.generation
 
 	st.queue_count = 0
-	k        := fw.app_kit(host)
 	do_undo  := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
 	do_redo  := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
 
@@ -289,9 +288,9 @@ studio_frame :: proc(host: ^fw.App, st: ^Studio_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(980), height = ui.size_lp(540), title = "Arch 6 — All 5 Patterns Combined", options = { .Quit_On_Escape } }) do return
-	defer fw.app_shutdown(&host)
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(980), height = ui.size_lp(540), title = "Arch 6 — All 5 Patterns Combined", options = { .Quit_On_Escape } }) do return
+	defer app.shutdown(&host)
 
 	st := Studio_State{ host = &host, start = time.tick_now() }
 	base.undo_tree_init(&st.undo, 256)
@@ -313,5 +312,5 @@ main :: proc() {
 		thread.destroy(worker)
 	}
 
-	fw.app_run(&host, &st, studio_frame)
+	app.run(&host, &st, { frame = studio_frame })
 }

@@ -2,11 +2,11 @@ package main
 
 import "core:fmt"
 import "core:math"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Demo: frosted and liquid glass
@@ -39,7 +39,7 @@ Effects_Demo_State :: struct {
 PHOTO_PNG :: #load("../../assets/test/kodim23.png") // In the exe, so it starts from any folder
 
 // Glass reads what is on screen, so the backdrop needs no texture.
-draw_backdrop :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
+draw_backdrop :: proc(host: ^app.App, state: ^Effects_Demo_State) {
 	w := host.ui.viewport_size_px.x
 	h := host.ui.viewport_size_px.y
 	bg_prims: [128]base.Primitive_Instance
@@ -222,7 +222,7 @@ attach_glass_backdrop :: proc(
 	ctx.box_draws[box_idx].custom_draw_data = draw_ctx
 }
 
-effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
+effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 	if state.device_generation != host.device_generation {
 		state.device_generation = host.device_generation
 		state.tex_photo, _      = gfx.image_load_from_bytes(&host.rhi, PHOTO_PNG)
@@ -238,10 +238,9 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 		host.theme = kit.theme_make_dark() if state.dark_glass else kit.theme_make_light()
 	}
 
-	k     := fw.app_kit(host)
 	scale := max(host.ui.dpi_scale, 0.25)
 
-	Backdrop_Ctx :: struct { host: ^fw.App, state: ^Effects_Demo_State }
+	Backdrop_Ctx :: struct { host: ^app.App, state: ^Effects_Demo_State }
 	backdrop_ctx := new(Backdrop_Ctx, context.temp_allocator)
 	backdrop_ctx^ = { host, state }
 	_ = ui.push_box(&host.ui, {
@@ -378,12 +377,12 @@ effects_frame :: proc(host: ^fw.App, state: ^Effects_Demo_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(1200), height = ui.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
-		fmt.eprintln("demo_effects: app_init failed")
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(1200), height = ui.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
+		fmt.eprintln("demo_effects: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := Effects_Demo_State{
 		backdrop_mode  = 0,
@@ -398,5 +397,5 @@ main :: proc() {
 	}
 	state.tex_photo, _ = gfx.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 
-	fw.app_run(&host, &state, effects_frame)
+	app.run(&host, &state, { frame = effects_frame })
 }

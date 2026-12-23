@@ -1,14 +1,14 @@
-package framework
+package app
 
 import "core:fmt"
 import "core:math"
 import "core:reflect"
 import "core:strings"
-import "base"
-import "platform"
-import "gfx"
-import "ui"
-import "kit"
+import "../base"
+import "../platform"
+import "../gfx"
+import "../ui"
+import "../kit"
 
 // =================================================================================================
 // DevTools: docked to the right edge, with the box tree and the selected box or system facts.
@@ -71,12 +71,12 @@ devtools_theme_make :: proc() -> kit.Theme {
 
 // Runs before ui.begin_frame. Returns the width the app does not get.
 @(private)
-devtools_begin_frame :: proc(app: ^App, client_width_px: i32, scale: f32) -> i32 {
-    dt := &app.devtools
-    ctx := &app.ui
+devtools_begin_frame :: proc(host: ^App, client_width_px: i32, scale: f32) -> i32 {
+    dt := &host.devtools
+    ctx := &host.ui
     client_w_px := f32(client_width_px)
     room_lp     := client_w_px / scale - DEVTOOLS_APP_MIN_LP
-    docked      := app.debug_hud.open && !dt.floating && room_lp >= DEVTOOLS_WIDTH_MIN_LP
+    docked      := host.debug_hud.open && !dt.floating && room_lp >= DEVTOOLS_WIDTH_MIN_LP
 
     if dt.width_lp == 0 {
         dt.width_lp = DEVTOOLS_WIDTH_DEFAULT_LP
@@ -86,13 +86,13 @@ devtools_begin_frame :: proc(app: ^App, client_width_px: i32, scale: f32) -> i32
     if docked {
         // Read here and not when the panel is built, so the edge stays under the mouse.
         if ctx.active_id != base.ID_NIL && ctx.active_id == dt.grip_id {
-            width_lp   := (client_w_px - app.input.mouse_pos_px.x + dt.grab_px) / scale
+            width_lp   := (client_w_px - host.input.mouse_pos_px.x + dt.grab_px) / scale
             dt.width_lp = clamp(width_lp, DEVTOOLS_WIDTH_MIN_LP, room_lp)
         }
         dt.width_px = math.round(min(dt.width_lp, room_lp) * scale)
     }
 
-    if !docked || (dt.picking && base.input_consume_key_press(&app.os.events, .Escape)) do dt.picking = false
+    if !docked || (dt.picking && base.input_consume_key_press(&host.os.events, .Escape)) do dt.picking = false
     ctx.pointer_floor_layer = ui.LAYER_COUNT - 1 if dt.picking else 0
     if docked && ctx.names == nil {
         ui.names_enable(ctx, true)
@@ -244,33 +244,33 @@ devtools_fact :: proc(k: kit.Kit, label, value: string) {
 
 // As of the last frame drawn: an idle app does not wake up for this.
 @(private = "file")
-devtools_system :: proc(k: kit.Kit, app: ^App) {
+devtools_system :: proc(k: kit.Kit, host: ^App) {
     MB :: 1.0 / f64(1024 * 1024)
-    gpu     := gfx.info(&app.rhi)
+    gpu     := gfx.info(&host.rhi)
     process := platform.process_info()
 
     devtools_fact(k, "Graphics", gpu.backend)
-    devtools_fact(k, "GPU",      "none, the CPU draws" if app.rhi.is_software else gpu.adapter)
-    devtools_fact(k, "Driver",   fmt.tprintf("%s%s", gpu.driver, ", no own threads" if app.rhi.no_driver_threads else ""))
+    devtools_fact(k, "GPU",      "none, the CPU draws" if host.rhi.is_software else gpu.adapter)
+    devtools_fact(k, "Driver",   fmt.tprintf("%s%s", gpu.driver, ", no own threads" if host.rhi.no_driver_threads else ""))
     in_ram := fmt.tprintf(", %.0f in RAM", f64(process.private_ram_bytes) * MB) if process.private_ram_bytes > 0 else ""
     devtools_fact(k, "Memory",   fmt.tprintf("%.0f MB committed%s", f64(process.committed_bytes) * MB, in_ram))
     devtools_fact(k, "GPU mem",  fmt.tprintf("%.0f MB, window %.0f", f64(gpu.gpu_used_bytes) * MB, f64(gpu.window_bytes) * MB))
-    devtools_fact(k, "Shapes",   fmt.tprintf("%.1f MB, room for %d of %d", f64(gpu.prims_bytes) * MB, gpu.prims_room, len(app.prims.items)))
+    devtools_fact(k, "Shapes",   fmt.tprintf("%.1f MB, room for %d of %d", f64(gpu.prims_bytes) * MB, gpu.prims_room, len(host.prims.items)))
     devtools_fact(k, "Textures", fmt.tprintf("text %.0f, glass %.1f, images %.1f MB", f64(gpu.atlas_bytes) * MB, f64(gpu.glass_bytes) * MB, f64(gpu.images_bytes) * MB))
     devtools_fact(k, "Handles",  fmt.tprintf("%d", process.handle_count))
 }
 
 @(private)
-kit_devtools :: proc(app: ^App) {
-    dt, ctx, theme := &app.devtools, &app.ui, &app.devtools.theme
+devtools :: proc(host: ^App) {
+    dt, ctx, theme := &host.devtools, &host.ui, &host.devtools.theme
     k              := kit.create(ctx, theme)
     scale          := ctx.dpi_scale
     app_size_px    := ctx.viewport_size_px
-    top_px         := f32(platform.window_get(&app.os, app.window).title_bar_height_px)
+    top_px         := f32(platform.window_get(&host.os, host.window).title_bar_height_px)
     panel_rect     := base.Rect{ app_size_px.x, top_px, dt.width_px, app_size_px.y - top_px }
     app_box_count  := ctx.box_count
     dt.hovered_id  = base.ID_NIL
-    debug_hud_snapshot(app)
+    debug_hud_snapshot(host)
 
     if dt.picking && ctx.input.mouse_window == ctx.window && !base.rect_contains(panel_rect, ctx.input.mouse_pos_px) {
         dt.hovered_id = devtools_box_at(ctx, ctx.input.mouse_pos_px)
@@ -343,10 +343,10 @@ kit_devtools :: proc(app: ^App) {
                 dt.floating = true
             }
             if kit.icon_button(k, "dt_close", .Close, { variant = .Ghost, size = .Sm }).clicked {
-                app.debug_hud.open = false
+                host.debug_hud.open = false
             }
         }
-        debug_hud_body(k, app)
+        debug_hud_body(k, host)
         kit.divider(k)
 
         if kit.col(k, { id = "dt_tree_area", width = ui.size_grow(), height = ui.size_grow() }) {
@@ -390,8 +390,8 @@ kit_devtools :: proc(app: ^App) {
             }
         }
         if kit.col(k, { id = "dt_details", width = ui.size_grow(), height = ui.size_lp(DEVTOOLS_DETAILS_H_LP), gap_lp = 3, flags = { .Scroll_Y } }) {
-            if selected_box == ui.BOX_NIL do devtools_system(k, app)
-            else                          do devtools_details(k, &app.theme, selected_box)
+            if selected_box == ui.BOX_NIL do devtools_system(k, host)
+            else                          do devtools_details(k, &host.theme, selected_box)
         }
     }
 

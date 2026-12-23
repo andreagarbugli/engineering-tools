@@ -3,12 +3,12 @@ package main
 import "core:fmt"
 import "core:slice"
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/font"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Actions: what a key, a menu item or a button starts. One row each, so they cannot disagree.
@@ -121,10 +121,10 @@ STUDIO_ACTIONS := [Studio_Action]Studio_Action_Info {
 }
 
 // "" = no such workspace.
-studio_action_label :: proc(app: ^App_State, action: Studio_Action) -> string {
+studio_action_label :: proc(state: ^App_State, action: Studio_Action) -> string {
 	workspace_idx := int(action) - int(Studio_Action.Workspace_1)
 	if workspace_idx < 0 || action > .Workspace_9 do return STUDIO_ACTIONS[action].label
-	return app.dock.templates[workspace_idx].name if workspace_idx < app.dock.template_count else ""
+	return state.dock.templates[workspace_idx].name if workspace_idx < state.dock.template_count else ""
 }
 
 studio_key_text :: proc(chord: Key_Chord) -> string {
@@ -145,55 +145,55 @@ studio_key_text :: proc(chord: Key_Chord) -> string {
 }
 
 // "DevTools (F3)"
-studio_action_tooltip :: proc(app: ^App_State, action: Studio_Action) -> string {
-	label := studio_action_label(app, action)
+studio_action_tooltip :: proc(state: ^App_State, action: Studio_Action) -> string {
+	label := studio_action_label(state, action)
 	keys  := studio_key_text(STUDIO_ACTIONS[action].keys[0])
 	return fmt.tprintf("%s (%s)", label, keys) if len(keys) > 0 else label
 }
 
-studio_is_editing_text :: proc(app: ^App_State) -> bool {
-	ctx := &app.host.ui
+studio_is_editing_text :: proc(state: ^App_State) -> bool {
+	ctx := &state.host.ui
 	if ctx.text_edit.id != base.ID_NIL do return true
 	if ctx.focus_id == base.ID_NIL do return false
-	return ctx.focus_id == app.script_editor.scroll_id || ctx.focus_id == app.notes_editor.scroll_id
+	return ctx.focus_id == state.script_editor.scroll_id || ctx.focus_id == state.notes_editor.scroll_id
 }
 
 // Greyed out or checked, right now.
-studio_action_state :: proc(app: ^App_State, action: Studio_Action) -> kit.Menu_Item_Flags {
-	tree    := &app.dock.active_tree
+studio_action_state :: proc(state: ^App_State, action: Studio_Action) -> kit.Menu_Item_Flags {
+	tree    := &state.dock.active_tree
 	enabled := true
 	checked := false
 	#partial switch action {
-	case .Undo:           enabled = studio_is_editing_text(app) || base.undo_tree_can_undo(&app.model.history)
-	case .Redo:           enabled = studio_is_editing_text(app) || base.undo_tree_can_redo(&app.model.history)
-	case .Delete_Stream:  enabled = model_get_stream(&app.model, app.model.selected_stream) != nil
-	case .Dark_Theme:     checked = app.theme_kind == .Dark
-	case .Flat_Style:     checked = app.flat_style
-	case .Devtools:       checked = app.host.debug_hud.open
+	case .Undo:           enabled = studio_is_editing_text(state) || base.undo_tree_can_undo(&state.model.history)
+	case .Redo:           enabled = studio_is_editing_text(state) || base.undo_tree_can_redo(&state.model.history)
+	case .Delete_Stream:  enabled = model_get_stream(&state.model, state.model.selected_stream) != nil
+	case .Dark_Theme:     checked = state.theme_kind == .Dark
+	case .Flat_Style:     checked = state.flat_style
+	case .Devtools:       checked = state.host.debug_hud.open
 	case .Maximize_Group: checked = tree.maximized_group != kit.DOCK_NODE_NIL
 	case .Tabs_Underline ..= .Tabs_Folder:
-		checked = int(action) - int(Studio_Action.Tabs_Underline) == int(app.dock_desc.tab_style)
+		checked = int(action) - int(Studio_Action.Tabs_Underline) == int(state.dock_desc.tab_style)
 	case .Workspace_1 ..= .Workspace_9:
-		checked = int(action) - int(Studio_Action.Workspace_1) == app.dock.active_workspace
+		checked = int(action) - int(Studio_Action.Workspace_1) == state.dock.active_workspace
 	}
 	return (enabled ? {} : {.Disabled}) + (checked ? {.Checked} : {})
 }
 
-// Only between app_step, which empties the event queue, and the frame. Buttons and menus set `app.picked_action`.
-studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
-	if action == .None || .Disabled in studio_action_state(app, action) do return
-	host := &app.host
+// Only between app.step(), which empties the event queue, and the frame. Buttons and menus set `state.picked_action`.
+studio_run_action :: proc(state: ^App_State, action: Studio_Action) {
+	if action == .None || .Disabled in studio_action_state(state, action) do return
+	host := &state.host
 	info := STUDIO_ACTIONS[action]
-	fw.app_request_redraw(host)
+	app.request_redraw(host)
 
 	if .Ends_Edit in info.flags && host.ui.text_edit.id != base.ID_NIL {
-		host.ui.focus_id  = base.ID_NIL // The field commits in this frame, and the action follows
-		app.picked_action = action
+		host.ui.focus_id    = base.ID_NIL // The field commits in this frame, and the action follows
+		state.picked_action = action
 		return
 	}
 
 	// Whoever has the key also does the work: press it for them.
-	if .Text_First in info.flags && studio_is_editing_text(app) || .Key_Elsewhere in info.flags && action != .Exit {
+	if .Text_First in info.flags && studio_is_editing_text(state) || .Key_Elsewhere in info.flags && action != .Exit {
 		base.event_push(&host.os.events, {
 			kind      = .Key,
 			window    = host.window,
@@ -206,16 +206,16 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 
 	switch action {
 	case .None, .Devtools, .Next_Tab, .Close_Tab:
-	case .New:           studio_leave(app, .New)
-	case .Open:          studio_leave(app, .Open)
-	case .Save:          _ = studio_save(app)
-	case .Save_As:       _ = studio_save(app, ask_path = true)
-	case .Exit:          studio_leave(app, .Exit)
-	case .Undo:          cmd_push(&app.cmds, Cmd_Undo{})
-	case .Redo:          cmd_push(&app.cmds, Cmd_Redo{})
-	case .Delete_Stream: cmd_push(&app.cmds, Cmd_Delete_Stream{id = app.model.selected_stream})
+	case .New:           studio_leave(state, .New)
+	case .Open:          studio_leave(state, .Open)
+	case .Save:          _ = studio_save(state)
+	case .Save_As:       _ = studio_save(state, ask_path = true)
+	case .Exit:          studio_leave(state, .Exit)
+	case .Undo:          cmd_push(&state.cmds, Cmd_Undo{})
+	case .Redo:          cmd_push(&state.cmds, Cmd_Redo{})
+	case .Delete_Stream: cmd_push(&state.cmds, Cmd_Delete_Stream{id = state.model.selected_stream})
 	case .Add_Stream:
-		cmd_push(&app.cmds, Cmd_Add_Stream{initial = {
+		cmd_push(&state.cmds, Cmd_Add_Stream{initial = {
 			name            = base.text_buf_make(64, "New_Cyclic_Stream"),
 			period_us       = 1000,
 			max_frame_bytes = 256,
@@ -227,44 +227,44 @@ studio_run_action :: proc(app: ^App_State, action: Studio_Action) {
 	case .Zoom_In:         host.ui_zoom = min(host.ui_zoom + 0.125, 4.0)
 	case .Zoom_Out:        host.ui_zoom = max(host.ui_zoom - 0.125, 0.75)
 	case .Zoom_Reset:      host.ui_zoom = 1.0
-	case .Dark_Theme:      app.theme_kind = .Light if app.theme_kind == .Dark else .Dark
-	case .Flat_Style:      app.flat_style = !app.flat_style
+	case .Dark_Theme:      state.theme_kind = .Light if state.theme_kind == .Dark else .Dark
+	case .Flat_Style:      state.flat_style = !state.flat_style
 	case .Full_Screen:     platform.window_toggle_fullscreen(&host.os, host.window)
-	case .Reset_Workspace: kit.dock_reset_workspace(&app.dock)
+	case .Reset_Workspace: kit.dock_reset_workspace(&state.dock)
 	case .Maximize_Group:
-		tree := &app.dock.active_tree
+		tree := &state.dock.active_tree
 		kit.dock_toggle_maximize(tree, tree.maximized_group if tree.maximized_group != kit.DOCK_NODE_NIL else tree.focused_group)
-	case .Show_Keys:       app.keys_open = !app.keys_open
+	case .Show_Keys:       state.keys_open = !state.keys_open
 	case .Tabs_Underline, .Tabs_Pill, .Tabs_Folder:
-		app.dock_desc.tab_style = kit.Dock_Tab_Style(int(action) - int(Studio_Action.Tabs_Underline))
+		state.dock_desc.tab_style = kit.Dock_Tab_Style(int(action) - int(Studio_Action.Tabs_Underline))
 	case .Workspace_1, .Workspace_2, .Workspace_3, .Workspace_4, .Workspace_5, .Workspace_6, .Workspace_7, .Workspace_8, .Workspace_9:
-		if len(studio_action_label(app, action)) > 0 {
-			kit.dock_select_workspace(&app.dock, int(action) - int(Studio_Action.Workspace_1))
+		if len(studio_action_label(state, action)) > 0 {
+			kit.dock_select_workspace(&state.dock, int(action) - int(Studio_Action.Workspace_1))
 		}
 	}
 }
 
 // Before the frame, so nothing in it takes these keys.
-studio_handle_keys :: proc(app: ^App_State) {
-	if app.leaving != .None || app.problem.len > 0 do return // The question has the keys
-	events := &app.host.os.events
+studio_handle_keys :: proc(state: ^App_State) {
+	if state.leaving != .None || state.problem.len > 0 do return // The question has the keys
+	events := &state.host.os.events
 	for &info, action in STUDIO_ACTIONS {
-		if app.keys_open && action != .Show_Keys do continue
-		if .Key_Elsewhere in info.flags || .Text_First in info.flags && studio_is_editing_text(app) do continue
+		if state.keys_open && action != .Show_Keys do continue
+		if .Key_Elsewhere in info.flags || .Text_First in info.flags && studio_is_editing_text(state) do continue
 		for chord in info.keys {
 			if chord.key != .None && base.input_consume_key_press(events, chord.key, chord.mods, .Repeats in info.flags) {
-				studio_run_action(app, action)
+				studio_run_action(state, action)
 				break
 			}
 		}
 	}
 }
 
-studio_menu_bar :: proc(app: ^App_State, k: kit.Kit) {
+studio_menu_bar :: proc(state: ^App_State, k: kit.Kit) {
 	// As long as the frame, like the boxes made from it. Room for a line above each.
 	items := new([Studio_Menu][dynamic; 2 * len(Studio_Action)]kit.Menu_Item, context.temp_allocator)
 	for &info, action in STUDIO_ACTIONS {
-		label := studio_action_label(app, action)
+		label := studio_action_label(state, action)
 		if len(label) == 0 do continue
 		if .Line_Above in info.flags do append(&items[info.menu], kit.Menu_Item{})
 		append(&items[info.menu], kit.Menu_Item {
@@ -272,13 +272,13 @@ studio_menu_bar :: proc(app: ^App_State, k: kit.Kit) {
 			label    = label,
 			shortcut = studio_key_text(info.keys[0]),
 			icon     = info.icon,
-			flags    = studio_action_state(app, action),
+			flags    = studio_action_state(state, action),
 		})
 	}
 	menus: [Studio_Menu]kit.Menu
 	for &menu, kind in menus do menu = {title = fmt.tprint(kind), items = items[kind][:]}
 	if picked := kit.menu_bar(k, "menu_bar", slice.enumerated_array(&menus)); picked != 0 {
-		app.picked_action = Studio_Action(picked)
+		state.picked_action = Studio_Action(picked)
 	}
 }
 
@@ -292,8 +292,8 @@ KEYS_PANEL_W_LP      :: f32(340)
 KEYS_PANEL_ROW_H_LP  :: f32(22)
 KEYS_PANEL_HEAD_H_LP :: f32(38)
 
-studio_keys_panel :: proc(app: ^App_State, k: kit.Kit) {
-	if !app.keys_open do return
+studio_keys_panel :: proc(state: ^App_State, k: kit.Kit) {
+	if !state.keys_open do return
 	ctx, t := k.ui, k.theme
 	margin := t.gap_lp * 2
 
@@ -313,7 +313,7 @@ studio_keys_panel :: proc(app: ^App_State, k: kit.Kit) {
 			for &info, action in STUDIO_ACTIONS {
 				if info.keys[0].key == .None do continue
 				if kit.row(k, {id = fmt.tprint(action), width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_ROW_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
-					kit.label(k, studio_action_label(app, action), .Secondary)
+					kit.label(k, studio_action_label(state, action), .Secondary)
 					kit.spacer(k)
 					kit.mono(k, studio_key_text(info.keys[0]), .Primary, t.text_lp[.Small])
 				}
@@ -321,7 +321,7 @@ studio_keys_panel :: proc(app: ^App_State, k: kit.Kit) {
 		}
 	}
 	if kit.popup_closes(ctx, rect) || closes {
-		app.keys_open = false
+		state.keys_open = false
 		ui.request_redraw(ctx)
 	}
 }

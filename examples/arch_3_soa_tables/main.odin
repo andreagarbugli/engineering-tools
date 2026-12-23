@@ -1,10 +1,10 @@
 package main
 
 import "core:fmt"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Architecture Demo 3: Typed Generational Slot-Map + Hot/Cold SoA + Sparse Selection Bitmask
@@ -87,8 +87,7 @@ App_State :: struct {
 	pinned_probe: Node_Handle, // Held across delete/respawn to prove generational safety!
 }
 
-arch_frame :: proc(host: ^fw.App, state: ^App_State) {
-	k := fw.app_kit(host)
+arch_frame :: proc(host: ^app.App, state: ^App_State, k: kit.Kit) {
 	avg_load, overloaded := table_hot_scan(&state.tbl)
 	probe_valid          := table_valid(&state.tbl, state.pinned_probe)
 
@@ -150,11 +149,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(960), height = ui.size_lp(540), title = "Arch 3 — Generational SoA & Sparse Bitmask", options = { .Quit_On_Escape } }) {
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(960), height = ui.size_lp(540), title = "Arch 3 — Generational SoA & Sparse Bitmask", options = { .Quit_On_Escape } }) {
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state: App_State
 	state.pinned_probe = table_spawn(&state.tbl, 250, 42, "Servo")
@@ -163,5 +162,5 @@ main :: proc() {
 	_ = table_spawn(&state.tbl, 1000, 55, "Safety")
 	_ = table_spawn(&state.tbl, 200, 74, "PLC")
 
-	fw.app_run(&host, &state, arch_frame)
+	app.run(&host, &state, { frame = arch_frame })
 }

@@ -4,11 +4,11 @@ import "core:fmt"
 import "core:strings"
 import "core:slice"
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/font"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Studio: assets, demo data, views
@@ -33,22 +33,22 @@ STUDIO_WORKSPACE_ORDER := [?]string {
 @(rodata)
 STUDIO_EDITOR_VIEWS := [?]string{"script", "log"}
 
-studio_sync_theme :: proc(app: ^App_State) {
-	t := kit.theme_make_dark() if app.theme_kind == .Dark else kit.theme_make_light()
-	if app.flat_style {
+studio_sync_theme :: proc(state: ^App_State) {
+	t := kit.theme_make_dark() if state.theme_kind == .Dark else kit.theme_make_light()
+	if state.flat_style {
 		kit.theme_apply_flat(&t)
 	}
-	app.host.theme = t
+	state.host.theme = t
 }
 
-studio_apply_commands :: proc(app: ^App_State) {
-	if app.cmds.count == 0 do return
-	now_ms := model_now_ms(&app.model)
-	for i in u32(0) ..< app.cmds.count {
-		_ = model_apply_command(&app.model, app.cmds.items[i], now_ms)
+studio_apply_commands :: proc(state: ^App_State) {
+	if state.cmds.count == 0 do return
+	now_ms := model_now_ms(&state.model)
+	for i in u32(0) ..< state.cmds.count {
+		_ = model_apply_command(&state.model, state.cmds.items[i], now_ms)
 	}
-	app.cmds.count = 0
-	fw.app_request_redraw(&app.host)
+	state.cmds.count = 0
+	app.request_redraw(&state.host)
 }
 
 // Limits that depend on other fields.
@@ -83,8 +83,8 @@ studio_draw_dock_view :: proc(
 	changed: bool,
 ) {
 	_ = group_idx
-	app := cast(^App_State)user_data
-	t   := k.theme
+	state := cast(^App_State)user_data
+	t     := k.theme
 
 	switch view_id {
 	case "props":
@@ -93,44 +93,44 @@ studio_draw_dock_view :: proc(
 			k,
 			{id = "props_bar", width = ui.size_grow(), gap_lp = 4, cross_align = .Center},
 		) {
-			if kit.button(k, "Undo###cmd_undo", {size = .Sm, disabled = !base.undo_tree_can_undo(&app.model.history)}).clicked {
-				cmd_push(&app.cmds, Cmd_Undo{})
+			if kit.button(k, "Undo###cmd_undo", {size = .Sm, disabled = !base.undo_tree_can_undo(&state.model.history)}).clicked {
+				cmd_push(&state.cmds, Cmd_Undo{})
 			}
-			if kit.button(k, "Redo###cmd_redo", {size = .Sm, disabled = !base.undo_tree_can_redo(&app.model.history)}).clicked {
-				cmd_push(&app.cmds, Cmd_Redo{})
+			if kit.button(k, "Redo###cmd_redo", {size = .Sm, disabled = !base.undo_tree_can_redo(&state.model.history)}).clicked {
+				cmd_push(&state.cmds, Cmd_Redo{})
 			}
 			kit.spacer(k)
 			if kit.button(k, "+ Add###cmd_add", {size = .Sm}).clicked {
-				app.picked_action = .Add_Stream
+				state.picked_action = .Add_Stream
 			}
-			if kit.button(k, "Del###cmd_del", {variant = .Danger, size = .Sm, disabled = .Disabled in studio_action_state(app, .Delete_Stream)}).clicked {
-				app.picked_action = .Delete_Stream
+			if kit.button(k, "Del###cmd_del", {variant = .Danger, size = .Sm, disabled = .Disabled in studio_action_state(state, .Delete_Stream)}).clicked {
+				state.picked_action = .Delete_Stream
 			}
 		}
 
-		if cur := model_get_stream(&app.model, app.model.selected_stream); cur != nil {
+		if cur := model_get_stream(&state.model, state.model.selected_stream); cur != nil {
 			sub := k
 			sub.font = .Mono_400
 			sub.font_size_lp = t.text_lp[.Small]
 			kit.paragraph_f(
 				sub,
 				"Stream #%d (gen %d)  ·  rev %d  ·  commits %d",
-				app.model.selected_stream.index,
-				app.model.selected_stream.gen,
-				app.model.revision,
-				app.model.history.count - 1,
+				state.model.selected_stream.index,
+				state.model.selected_stream.gen,
+				state.model.revision,
+				state.model.history.count - 1,
 				tone = .Dim,
 			)
 
 			// Edits a copy and sends a command. The ids carry the stream, so a field still being edited does not
 			// move over to the stream just selected.
 			edited    := cur^
-			id_prefix := fmt.tprintf("stream_%d_%d", app.model.selected_stream.index, app.model.selected_stream.gen)
+			id_prefix := fmt.tprintf("stream_%d_%d", state.model.selected_stream.index, state.model.selected_stream.gen)
 			if kit.inspect_struct(k, &edited, id_prefix, studio_stream_field_rule, &edited) {
 				cmd_push(
-					&app.cmds,
+					&state.cmds,
 					Cmd_Update_Stream {
-						id = app.model.selected_stream,
+						id = state.model.selected_stream,
 						before = cur^,
 						after = edited,
 					},
@@ -144,12 +144,12 @@ studio_draw_dock_view :: proc(
 
 	case "checks":
 		kit.heading(k, "Live TSN Validation")
-		if !app.worker.has_report {
+		if !state.worker.has_report {
 			kit.mono(k, "Running background checks...", .Dim, t.text_lp[.Small])
 			return true, false
 		}
 
-		rep := &app.worker.latest_report
+		rep := &state.worker.latest_report
 		sub := k
 		sub.font = .Mono_400
 		sub.font_size_lp = t.text_lp[.Small]
@@ -174,7 +174,7 @@ studio_draw_dock_view :: proc(
 					if d.severity == .Error do kit.badge(k, "ERR", .Danger)
 					else                    do kit.badge(k, "WARN", .Warn)
 					if kit.button_f(k, "%s###open", base.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = ui.size_grow(), align_left = true}).clicked {
-						cmd_push(&app.cmds, Cmd_Select_Stream{id = d.stream})
+						cmd_push(&state.cmds, Cmd_Select_Stream{id = d.stream})
 						changed = true
 					}
 				}
@@ -186,21 +186,21 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "streams":
-		studio_sync_sorted_streams(app, force_resort = false)
-		active_count := int(app.model.active_count)
+		studio_sync_sorted_streams(state, force_resort = false)
+		active_count := int(state.model.active_count)
 
-		if kit.table(k, "streams_tbl", &app.streams_table, active_count) {
-			visible_range := app.streams_table.range
+		if kit.table(k, "streams_tbl", &state.streams_table, active_count) {
+			visible_range := state.streams_table.range
 			for row_idx in visible_range.first_row ..< visible_range.last_row {
-				stream_id := app.sorted_ids[row_idx]
-				stream := &app.model.streams[stream_id.index].data
-				is_selected := stream_id == app.model.selected_stream
+				stream_id := state.sorted_ids[row_idx]
+				stream := &state.model.streams[stream_id.index].data
+				is_selected := stream_id == state.model.selected_stream
 
-				if kit.table_row(k, &app.streams_table, row_idx, is_selected) {
-					kit.table_cell(k, &app.streams_table, 0, base.text_buf_str(&stream.name))
+				if kit.table_row(k, &state.streams_table, row_idx, is_selected) {
+					kit.table_cell(k, &state.streams_table, 0, base.text_buf_str(&stream.name))
 					kit.table_cell_f(
 						k,
-						&app.streams_table,
+						&state.streams_table,
 						1,
 						"%d",
 						stream.period_us,
@@ -209,7 +209,7 @@ studio_draw_dock_view :: proc(
 					)
 					kit.table_cell_f(
 						k,
-						&app.streams_table,
+						&state.streams_table,
 						2,
 						"%d",
 						stream.max_frame_bytes,
@@ -218,7 +218,7 @@ studio_draw_dock_view :: proc(
 					)
 					kit.table_cell_f(
 						k,
-						&app.streams_table,
+						&state.streams_table,
 						3,
 						"%d",
 						stream.pcp,
@@ -227,7 +227,7 @@ studio_draw_dock_view :: proc(
 					)
 					kit.table_cell_f(
 						k,
-						&app.streams_table,
+						&state.streams_table,
 						4,
 						"%.3f",
 						stream.jitter_ms,
@@ -236,14 +236,14 @@ studio_draw_dock_view :: proc(
 					)
 					kit.table_cell(
 						k,
-						&app.streams_table,
+						&state.streams_table,
 						5,
 						STUDIO_SHAPER_NAMES[stream.shaper],
 						tone = .Dim,
 					)
 					kit.table_cell(
 						k,
-						&app.streams_table,
+						&state.streams_table,
 						6,
 						"ON" if stream.enabled else "OFF",
 						tone = .Accent if stream.enabled else .Dim,
@@ -252,37 +252,37 @@ studio_draw_dock_view :: proc(
 				}
 			}
 		}
-		if app.streams_table.sort_changed {
-			studio_sync_sorted_streams(app, force_resort = true)
+		if state.streams_table.sort_changed {
+			studio_sync_sorted_streams(state, force_resort = true)
 			changed = true
 		}
-		if app.streams_table.clicked_row >= 0 && app.streams_table.clicked_row < active_count {
+		if state.streams_table.clicked_row >= 0 && state.streams_table.clicked_row < active_count {
 			cmd_push(
-				&app.cmds,
-				Cmd_Select_Stream{id = app.sorted_ids[app.streams_table.clicked_row]},
+				&state.cmds,
+				Cmd_Select_Stream{id = state.sorted_ids[state.streams_table.clicked_row]},
 			)
 			changed = true
 		}
 		selected_row := -1
 		for scan_idx in 0 ..< active_count {
-			if app.sorted_ids[scan_idx] == app.model.selected_stream {
+			if state.sorted_ids[scan_idx] == state.model.selected_stream {
 				selected_row = scan_idx
 				break
 			}
 		}
-		if next_row, nav_changed := kit.table_navigate(k, &app.streams_table, selected_row, active_count); nav_changed {
-			cmd_push(&app.cmds, Cmd_Select_Stream{id = app.sorted_ids[next_row]})
+		if next_row, nav_changed := kit.table_navigate(k, &state.streams_table, selected_row, active_count); nav_changed {
+			cmd_push(&state.cmds, Cmd_Select_Stream{id = state.sorted_ids[next_row]})
 			changed = true
 		}
 		return true, changed
 
 	case "project":
-		studio_sync_project_tree(app)
-		selected_tree_id := studio_tree_id_from_stream(app.model.selected_stream)
+		studio_sync_project_tree(state)
+		selected_tree_id := studio_tree_id_from_stream(state.model.selected_stream)
 		tree_result := kit.tree(
 			k,
 			"project_tree",
-			app.tree_rows[:app.tree_row_count],
+			state.tree_rows[:state.tree_row_count],
 			selected_tree_id,
 		)
 
@@ -290,7 +290,7 @@ studio_draw_dock_view :: proc(
 		if toggle_id == 0 && tree_result.clicked_id != 0 {
 			if stream_id, is_stream := studio_stream_from_tree_id(tree_result.clicked_id);
 			   is_stream {
-				cmd_push(&app.cmds, Cmd_Select_Stream{id = stream_id})
+				cmd_push(&state.cmds, Cmd_Select_Stream{id = stream_id})
 				changed = true
 			} else {
 				// The label toggles too.
@@ -298,14 +298,14 @@ studio_draw_dock_view :: proc(
 			}
 		}
 		if toggle_id == TREE_ID_ROOT {
-			app.tree_expanded[0] = !app.tree_expanded[0]
-			app.tree_dirty = true
+			state.tree_expanded[0] = !state.tree_expanded[0]
+			state.tree_dirty = true
 			changed = true
 		} else if toggle_id >= TREE_ID_SHAPER_BASE &&
 		   toggle_id < TREE_ID_SHAPER_BASE + u64(len(TSN_Shaper_Kind)) {
 			slot := 1 + int(toggle_id - TREE_ID_SHAPER_BASE)
-			app.tree_expanded[slot] = !app.tree_expanded[slot]
-			app.tree_dirty = true
+			state.tree_expanded[slot] = !state.tree_expanded[slot]
+			state.tree_dirty = true
 			changed = true
 		}
 		return true, changed
@@ -314,7 +314,7 @@ studio_draw_dock_view :: proc(
 		if kit.code_editor(
 			k,
 			"studio_script_ed",
-			&app.script_editor,
+			&state.script_editor,
 			{
 				flags         = {.Frameless},
 				font_id       = .Mono_400,
@@ -324,14 +324,14 @@ studio_draw_dock_view :: proc(
 		) {
 			changed = true
 		}
-		studio_draw_editor_status(k, &app.script_editor)
+		studio_draw_editor_status(k, &state.script_editor)
 		return true, changed
 
 	case "log":
 		if kit.code_editor(
 			k,
 			"studio_notes_ed",
-			&app.notes_editor,
+			&state.notes_editor,
 			{
 				flags   = {.Frameless},
 				font_id = .Sans_400,
@@ -339,7 +339,7 @@ studio_draw_dock_view :: proc(
 		) {
 			changed = true
 		}
-		studio_draw_editor_status(k, &app.notes_editor)
+		studio_draw_editor_status(k, &state.notes_editor)
 		return true, changed
 
 	}
@@ -377,12 +377,12 @@ studio_draw_dock_settings :: proc(
 	view_id: string,
 	group_idx: i32,
 ) -> (handled: bool, changed: bool) {
-	app := cast(^App_State)user_data
+	state := cast(^App_State)user_data
 	switch view_id {
 	case "script":
-		return true, kit.inspect_struct(k, &app.script_editor.options, "script_opt", layout = .Rows)
+		return true, kit.inspect_struct(k, &state.script_editor.options, "script_opt", layout = .Rows)
 	case "log":
-		return true, kit.inspect_struct(k, &app.notes_editor.options, "notes_opt", layout = .Rows)
+		return true, kit.inspect_struct(k, &state.notes_editor.options, "notes_opt", layout = .Rows)
 	}
 	return false, false
 }
@@ -397,10 +397,10 @@ studio_dock_init :: proc(dock: ^kit.Dock_State) {
 	}
 }
 
-studio_build_scene :: proc(app: ^App_State) {
-	studio_sync_theme(app)
+studio_build_scene :: proc(state: ^App_State) {
+	studio_sync_theme(state)
 
-	k := fw.app_kit(&app.host)
+	k := app.make_kit(&state.host)
 	ctx := k.ui
 	t := k.theme
 	scale := ctx.dpi_scale
@@ -409,9 +409,9 @@ studio_build_scene :: proc(app: ^App_State) {
 	STATUSBAR_H_LP :: f32(24)
 
 	// 1. Title bar with the workspaces
-	if fw.kit_title_bar(&app.host, TOPBAR_H_LP) {
+	if app.title_bar(&state.host, TOPBAR_H_LP) {
 		kit.mono(k, "haze", .Accent, 13.0)
-		studio_menu_bar(app, k)
+		studio_menu_bar(state, k)
 
 		ws_well_style := kit.style_well(t)
 		ws_well_style.radii_lp = base.radii_all(t.radius_popup_lp)
@@ -425,26 +425,26 @@ studio_build_scene :: proc(app: ^App_State) {
 				style = ws_well_style,
 			},
 		) {
-			for wi in 0 ..< app.dock.template_count {
-				ws := &app.dock.templates[wi]
-				if kit.workspace_tab(k, ws.name, wi == app.dock.active_workspace).clicked {
-					kit.dock_select_workspace(&app.dock, wi)
+			for wi in 0 ..< state.dock.template_count {
+				ws := &state.dock.templates[wi]
+				if kit.workspace_tab(k, ws.name, wi == state.dock.active_workspace).clicked {
+					kit.dock_select_workspace(&state.dock, wi)
 				}
 			}
 		}
 
 		kit.spacer(k)
-		if kit.icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm, tooltip = studio_action_tooltip(app, .Reset_Workspace)}, 14.0).clicked {
-			app.picked_action = .Reset_Workspace
+		if kit.icon_button(k, "ws_reset", .Reset, {variant = .Ghost, size = .Sm, tooltip = studio_action_tooltip(state, .Reset_Workspace)}, 14.0).clicked {
+			state.picked_action = .Reset_Workspace
 		}
-		if kit.icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open, tooltip = studio_action_tooltip(app, .Devtools)}, 14.0).clicked {
-			app.host.debug_hud.open = !app.host.debug_hud.open
+		if kit.icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = state.host.debug_hud.open, tooltip = studio_action_tooltip(state, .Devtools)}, 14.0).clicked {
+			state.host.debug_hud.open = !state.host.debug_hud.open
 		}
-		theme_icon: font.Icon = .Sun if app.theme_kind == .Dark else .Moon
-		if kit.icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm, tooltip = "Light theme" if app.theme_kind == .Dark else "Dark theme"}, 14.0).clicked {
-			app.picked_action = .Dark_Theme
+		theme_icon: font.Icon = .Sun if state.theme_kind == .Dark else .Moon
+		if kit.icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm, tooltip = "Light theme" if state.theme_kind == .Dark else "Dark theme"}, 14.0).clicked {
+			state.picked_action = .Dark_Theme
 		}
-		fw.kit_title_bar_window_controls(&app.host)
+		app.title_bar_window_controls(&state.host)
 	}
 
 	// 2. Dock
@@ -459,10 +459,10 @@ studio_build_scene :: proc(app: ^App_State) {
 	}
 	kit.spacer(k)
 
-	if checks := kit.dock_find_view(&app.dock, "checks"); checks != nil {
-		checks.badge_count = int(app.worker.latest_report.fail_count)
+	if checks := kit.dock_find_view(&state.dock, "checks"); checks != nil {
+		checks.badge_count = int(state.worker.latest_report.fail_count)
 	}
-	kit.dock_workspace(k, &app.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, app, app.dock_desc, studio_draw_dock_settings)
+	kit.dock_workspace(k, &state.dock, dock_bounds, gap_phys_px, studio_draw_dock_view, state, state.dock_desc, studio_draw_dock_settings)
 
 	// 3. Status bar
 	if kit.row(
@@ -476,17 +476,17 @@ studio_build_scene :: proc(app: ^App_State) {
 			cross_align = .Center,
 		},
 	) {
-		ws_name := app.dock.templates[app.dock.active_workspace].name
-		is_changed := project_revisions(app) != app.project.saved_revisions
-		kit.label_f(k, "%s%s", project_name(app), " (not saved)" if is_changed else "", tone = .Primary)
+		ws_name := state.dock.templates[state.dock.active_workspace].name
+		is_changed := project_revisions(state) != state.project.saved_revisions
+		kit.label_f(k, "%s%s", project_name(state), " (not saved)" if is_changed else "", tone = .Primary)
 		kit.label_f(k, "Workspace: %s", ws_name, tone = .Secondary)
-		kit.mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
+		kit.mono_f(k, "Splitters: %d", state.dock.active_tree.splitter_count)
 		kit.spacer(k)
 		kit.mono_f(k, "Boxes: %d", ctx.box_count)
 	}
 
-	studio_keys_panel(app, k)
-	studio_question_panel(app, k)
+	studio_keys_panel(state, k)
+	studio_question_panel(state, k)
 }
 
 TREE_ID_ROOT :: u64(1)
@@ -512,7 +512,7 @@ studio_stream_from_tree_id :: proc(node_id: u64) -> (stream_id: Stream_Id, is_st
 		true
 }
 
-studio_views_init :: proc(app: ^App_State) {
+studio_views_init :: proc(state: ^App_State) {
 	columns := [?]kit.Table_Column {
 		{
 			title = "Stream Name",
@@ -554,27 +554,27 @@ studio_views_init :: proc(app: ^App_State) {
 			resizable = true,
 		},
 	}
-	kit.table_init(&app.streams_table, columns[:], row_height_lp = 24.0)
+	kit.table_init(&state.streams_table, columns[:], row_height_lp = 24.0)
 
-	capacity := len(app.model.streams)
-	app.sorted_ids = make([]Stream_Id, capacity)
-	app.tree_rows = make([]kit.Tree_Row, capacity + 16)
-	app.tree_expanded[0] = true // Project root
-	app.tree_expanded[2] = true // TAS_802_1Qbv
-	app.tree_dirty = true
+	capacity := len(state.model.streams)
+	state.sorted_ids = make([]Stream_Id, capacity)
+	state.tree_rows = make([]kit.Tree_Row, capacity + 16)
+	state.tree_expanded[0] = true // Project root
+	state.tree_expanded[2] = true // TAS_802_1Qbv
+	state.tree_dirty = true
 
-	kit.code_editor_init(&app.script_editor, STUDIO_SAMPLE_SCRIPT)
-	app.script_editor.options.line_numbers = true
-	kit.code_editor_init(&app.notes_editor, STUDIO_SAMPLE_NOTES)
+	kit.code_editor_init(&state.script_editor, STUDIO_SAMPLE_SCRIPT)
+	state.script_editor.options.line_numbers = true
+	kit.code_editor_init(&state.notes_editor, STUDIO_SAMPLE_NOTES)
 }
 
-studio_views_shutdown :: proc(app: ^App_State) {
-	kit.code_editor_shutdown(&app.script_editor)
-	kit.code_editor_shutdown(&app.notes_editor)
-	delete(app.sorted_ids)
-	delete(app.tree_rows)
-	app.sorted_ids = nil
-	app.tree_rows = nil
+studio_views_shutdown :: proc(state: ^App_State) {
+	kit.code_editor_shutdown(&state.script_editor)
+	kit.code_editor_shutdown(&state.notes_editor)
+	delete(state.sorted_ids)
+	delete(state.tree_rows)
+	state.sorted_ids = nil
+	state.tree_rows = nil
 }
 
 STUDIO_SAMPLE_SCRIPT :: `-- pilot.lua — IEEE 802.1Qbv TSN Gate Schedule Script
@@ -705,20 +705,20 @@ Studio_Sort_Context :: struct {
 
 // Only when the data or the sort order changed.
 @(private = "file")
-studio_sync_sorted_streams :: proc(app: ^App_State, force_resort: bool) {
-	if !force_resort && app.sorted_rev == app.model.revision do return
+studio_sync_sorted_streams :: proc(state: ^App_State, force_resort: bool) {
+	if !force_resort && state.sorted_rev == state.model.revision do return
 
-	active_count := int(app.model.active_count)
-	copy(app.sorted_ids[:active_count], app.model.active_ids[:active_count])
+	active_count := int(state.model.active_count)
+	copy(state.sorted_ids[:active_count], state.model.active_ids[:active_count])
 
-	if app.streams_table.sort_column >= 0 && app.streams_table.sort_direction != .None {
+	if state.streams_table.sort_column >= 0 && state.streams_table.sort_direction != .None {
 		sort_ctx := Studio_Sort_Context {
-			model     = &app.model,
-			column    = app.streams_table.sort_column,
-			ascending = app.streams_table.sort_direction == .Asc,
+			model     = &state.model,
+			column    = state.streams_table.sort_column,
+			ascending = state.streams_table.sort_direction == .Asc,
 		}
 		slice.sort_by_with_data(
-			app.sorted_ids[:active_count],
+			state.sorted_ids[:active_count],
 			proc(left_id, right_id: Stream_Id, user_data: rawptr) -> bool {
 				ctx := cast(^Studio_Sort_Context)user_data
 				left := &ctx.model.streams[left_id.index].data
@@ -753,55 +753,55 @@ studio_sync_sorted_streams :: proc(app: ^App_State, force_resort: bool) {
 			&sort_ctx,
 		)
 	}
-	app.sorted_rev = app.model.revision
+	state.sorted_rev = state.model.revision
 }
 
 // Only when the data or a folder changed.
 @(private = "file")
-studio_sync_project_tree :: proc(app: ^App_State) {
-	if !app.tree_dirty && app.tree_rev == app.model.revision do return
+studio_sync_project_tree :: proc(state: ^App_State) {
+	if !state.tree_dirty && state.tree_rev == state.model.revision do return
 
 	shaper_counts: [TSN_Shaper_Kind]u32
-	for active_idx in u32(0) ..< app.model.active_count {
-		stream_id := app.model.active_ids[active_idx]
-		shaper := app.model.streams[stream_id.index].data.shaper
+	for active_idx in u32(0) ..< state.model.active_count {
+		stream_id := state.model.active_ids[active_idx]
+		shaper := state.model.streams[stream_id.index].data.shaper
 		shaper_counts[shaper] += 1
 	}
 
 	row_count := 0
-	app.tree_root_badge = base.text_buf_make(16, fmt.tprintf("%d", app.model.active_count))
-	app.tree_rows[row_count] = kit.Tree_Row {
+	state.tree_root_badge = base.text_buf_make(16, fmt.tprintf("%d", state.model.active_count))
+	state.tree_rows[row_count] = kit.Tree_Row {
 		id    = TREE_ID_ROOT,
 		label = "TSN Project",
-		badge = base.text_buf_str(&app.tree_root_badge),
+		badge = base.text_buf_str(&state.tree_root_badge),
 		depth = 0,
 		flags = {.HasChildren},
 	}
-	if app.tree_expanded[0] do app.tree_rows[row_count].flags += {.Expanded}
+	if state.tree_expanded[0] do state.tree_rows[row_count].flags += {.Expanded}
 	row_count += 1
 
-	if app.tree_expanded[0] {
+	if state.tree_expanded[0] {
 		for shaper_kind in TSN_Shaper_Kind {
 			expand_slot := 1 + int(shaper_kind)
-			is_expanded := app.tree_expanded[expand_slot]
-			app.tree_shaper_badges[shaper_kind] = base.text_buf_make(16, fmt.tprintf("%d", shaper_counts[shaper_kind]))
-			app.tree_rows[row_count] = kit.Tree_Row {
+			is_expanded := state.tree_expanded[expand_slot]
+			state.tree_shaper_badges[shaper_kind] = base.text_buf_make(16, fmt.tprintf("%d", shaper_counts[shaper_kind]))
+			state.tree_rows[row_count] = kit.Tree_Row {
 				id    = TREE_ID_SHAPER_BASE + u64(shaper_kind),
 				label = STUDIO_SHAPER_NAMES[shaper_kind],
-				badge = base.text_buf_str(&app.tree_shaper_badges[shaper_kind]),
+				badge = base.text_buf_str(&state.tree_shaper_badges[shaper_kind]),
 				depth = 1,
 			}
-			if shaper_counts[shaper_kind] > 0 do app.tree_rows[row_count].flags += {.HasChildren}
-			if is_expanded do app.tree_rows[row_count].flags += {.Expanded}
+			if shaper_counts[shaper_kind] > 0 do state.tree_rows[row_count].flags += {.HasChildren}
+			if is_expanded do state.tree_rows[row_count].flags += {.Expanded}
 			row_count += 1
 
 			if is_expanded {
-				for active_idx in u32(0) ..< app.model.active_count {
-					if row_count >= len(app.tree_rows) do break
-					stream_id := app.model.active_ids[active_idx]
-					stream := &app.model.streams[stream_id.index].data
+				for active_idx in u32(0) ..< state.model.active_count {
+					if row_count >= len(state.tree_rows) do break
+					stream_id := state.model.active_ids[active_idx]
+					stream := &state.model.streams[stream_id.index].data
 					if stream.shaper != shaper_kind do continue
-					app.tree_rows[row_count] = kit.Tree_Row {
+					state.tree_rows[row_count] = kit.Tree_Row {
 						id    = studio_tree_id_from_stream(stream_id),
 						label = base.text_buf_str(&stream.name),
 						depth = 2,
@@ -812,7 +812,7 @@ studio_sync_project_tree :: proc(app: ^App_State) {
 		}
 	}
 
-	app.tree_row_count = row_count
-	app.tree_rev = app.model.revision
-	app.tree_dirty = false
+	state.tree_row_count = row_count
+	state.tree_rev = state.model.revision
+	state.tree_dirty = false
 }

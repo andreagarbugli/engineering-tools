@@ -12,7 +12,7 @@
 
   CODEBASE MAP (Compiler-Enforced Separation: `framework/` never imports `apps/`)
   -------------------------------------------------------------------------------
-    framework/                   Reusable `package framework` (imported as `fw`)
+    framework/                   Reusable packages. Each one imports only packages above it in this list.
       base/                      Package `base`: what the other parts share. Imports none of them.
         base.odin                Ids, rects and fixed text buffers.
         input.odin               Event queue (fixed, power of 2), keys, buttons, Input_State.
@@ -54,7 +54,11 @@
                                  JSON loader, rect solver, resize/close/place, non-recursive tidy.
         dock_ui.odin             Dock chrome: tab groups, 0-lag splitters, animated drop preview,
                                  and '+' Add-View popover.
-      devtools.odin              Panel docked at the right edge: timing, box tree, picker, box details.
+      app/                       Package `app`: window, GPU and UI tied together. Uses all the others.
+        app.odin                 App, start and stop, one frame, live resize, and `run`: the usual loop.
+        title_bar.odin           Title bar drawn by the app, with its window buttons.
+        debug_hud.odin           Small floating panel: frame times and counts.
+        devtools.odin            Panel docked at the right edge: timing, box tree, picker, box details.
 
     apps/studio/                 Engineering studio stress-test app (`package main`)
       main.odin                  Bootstrap, Alloc_Counter (0/frame), event loop.
@@ -116,7 +120,7 @@
   - [x] Clean separation: `framework/` reusable package + `apps/studio/` + `apps/minimal/`.
 
   [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (COMPLETE!)]
-  - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `ui.State` (~13 KB App),
+  - [x] Layer 1 (App & Kit Ergonomics): `app.App` pull+run host, startup-sized `ui.State` (~13 KB App),
         automatic UI redraw tracking, `ID_NIL`, `Text_Buf($N)`, combinatory `kit.Button_Desc`,
         `kit.*_f` formatting helpers (with explicit allocator), `kit.row/col/card/well`, `size_*`.
   - [x] Layer 2 (Docking & Overlays): Axis-agnostic 2D `.Scroll_X`/`.Scroll_Y`, `WM_MOUSEHWHEEL`
@@ -153,7 +157,7 @@
   [P1 — CORE GENERIC WIDGETS & DOCUMENT ARCHITECTURE]
   - [x] Pure-data Project Document (`model`) + POD `App_Command` union + VCS-style flat-pool Commit
         DAG (`Undo_Tree` with branching, coalescing, deterministic before/after POD deltas, `Ctrl+Z/Y`)
-        + `SPSC_Ring` + background worker with `app_wake` (`PostMessageW`) for heavy compute & I/O.
+        + `SPSC_Ring` + background worker with `app.wake()` (`PostMessageW`) for heavy compute & I/O.
   - [x] Virtualized Table (`kit.table()`, 10k+ rows in O(visible), sticky headers, resize/sort, keyboard
         nav + auto-scroll, POD `kit.Table_Desc`) + non-recursive Flat Tree View (`kit.tree()`, guides,
         keyboard nav, POD `kit.Tree_Desc`), stressed in `streams` & `project` + 4 standalone demos.
@@ -199,14 +203,14 @@
   - [ ] Verify `--shot` parity and `--bench` numbers across D3D11 and OpenGL.
 
   [POST-MVP / STUDY & EXPLORATIONS]
-  - [ ] Composable CPU/GPU Heavy-Work Tiers (all plugging into UI via `SPSC_Ring` + `app_wake`):
+  - [ ] Composable CPU/GPU Heavy-Work Tiers (all plugging into UI via `SPSC_Ring` + `app.wake()`):
         * Multi-core `framework/jobs.odin` (fixed-pool work-stealing `Job_Pool` + `parallel_for` with
           atomic counters, saturating cores for solvers & 1M-span pyramids without fiber complexity)
         * Explicit state-machine Async I/O reactor (`IOCP` / `io_uring` / `nbio` on 1 I/O thread for
           hundreds of concurrent NETCONF/OPC-UA/telemetry connections)
         * GPU Compute (`Dispatch` / async compute) once `gfx.State` splits into `rhi` + `ui_renderer`.
   - [ ] Multiplayer & Deterministic / Isochronous Companion Packages (built on top of pure `model`
-        + `App_Command` + `app_step` seam, never baked into core `framework/`):
+        + `App_Command` + `app.step()` seam, never baked into core `framework/`):
         * Collaborative editing: command replication (authoritative server or CRDT), presence overlays,
           and widening entity IDs to `{ client_id, seq }`
         * Isochronous / rollback simulation: fixed-step deterministic tick loop + `memcpy` POD state
@@ -229,7 +233,7 @@
         UIPainter backend behind the same primitive interface.
   - [ ] Domain vertical: TSN schedule synthesis, discrete-event simulation, YANG/NETCONF deploy,
         PCAP dissector, real-time plots/OPC UA telemetry.
-  - [ ] Auto-Updates & Private Distribution (background worker + `app_wake`, zero startup block):
+  - [ ] Auto-Updates & Private Distribution (background worker + `app.wake()`, zero startup block):
         * Signed static manifest (Ed25519 + SHA-256 via `core:crypto`), versioned per-user install
           (`%LOCALAPPDATA%` + atomic `current` flip + automatic crash rollback + `--restore-session`)
         * Private releases via Cloudflare R2 / Backblaze B2 (zero egress) + tiny Worker pre-signed
@@ -250,13 +254,13 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/gfx"
 import "../../framework/font"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // App State
@@ -280,7 +284,7 @@ STUDIO_DOCK_DESC :: kit.Dock_UI_Desc {
 STUDIO_PRIM_COUNT_MAX :: u32(131_072)
 
 App_State :: struct {
-	host:           fw.App,
+	host:           app.App,
 	dock:           kit.Dock_State,
 	model:          Project_Model,
 	cmds:           Command_Queue,
@@ -357,19 +361,19 @@ studio_run_shot :: proc(out_path: string, theme_kind: kit.Theme_Kind) {
 	SHOT_W :: i32(1280)
 	SHOT_H :: i32(720)
 
-	app := new(App_State)
-	defer free(app)
-	app.theme_kind = theme_kind
-	app.dock_desc  = STUDIO_DOCK_DESC
+	state := new(App_State)
+	defer free(state)
+	state.theme_kind = theme_kind
+	state.dock_desc  = STUDIO_DOCK_DESC
 
-	model_init(&app.model)
-	defer model_shutdown(&app.model)
+	model_init(&state.model)
+	defer model_shutdown(&state.model)
 
-	studio_views_init(app)
-	defer studio_views_shutdown(app)
+	studio_views_init(state)
+	defer studio_views_shutdown(state)
 
-	if !fw.app_init(
-		&app.host,
+	if !app.init(
+		&state.host,
 		{
 			width         = ui.size_lp(f32(SHOT_W)),
 			height        = ui.size_lp(f32(SHOT_H)),
@@ -378,41 +382,41 @@ studio_run_shot :: proc(out_path: string, theme_kind: kit.Theme_Kind) {
 			prim_capacity = STUDIO_PRIM_COUNT_MAX,
 		},
 	) {
-		fmt.eprintln("shot: app_init failed")
+		fmt.eprintln("shot: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(&app.host)
+	defer app.shutdown(&state.host)
 
-	studio_dock_init(&app.dock)
-	defer kit.dock_shutdown(&app.dock)
+	studio_dock_init(&state.dock)
+	defer kit.dock_shutdown(&state.dock)
 
-	ui.names_enable(&app.host.ui, true)
+	ui.names_enable(&state.host.ui, true)
 
 	// 2 frames: rects and layout settle.
 	for _ in 0 ..< 2 {
 		free_all(context.temp_allocator)
-		font.begin_frame(&app.host.text)
-		base.prim_reset(&app.host.prims)
+		font.begin_frame(&state.host.text)
+		base.prim_reset(&state.host.prims)
 		ui.begin_frame(
-			&app.host.ui,
-			app.host.window,
-			&app.host.input,
-			&app.host.os.events,
+			&state.host.ui,
+			state.host.window,
+			&state.host.input,
+			&state.host.os.events,
 			SHOT_W,
 			SHOT_H,
 			1.0,
 			1.0 / 60.0,
 		)
-		studio_build_scene(app)
-		_ = ui.end_frame(&app.host.ui)
+		studio_build_scene(state)
+		_ = ui.end_frame(&state.host.ui)
 	}
 
-	gfx.set_clear_color(&app.host.rhi, base.color_to_f32(app.host.theme.ground))
-	gfx.set_text_gamma(&app.host.rhi, app.host.theme.text_gamma)
-	ok := gfx.capture_png(&app.host.rhi, base.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
+	gfx.set_clear_color(&state.host.rhi, base.color_to_f32(state.host.theme.ground))
+	gfx.set_text_gamma(&state.host.rhi, state.host.theme.text_gamma)
+	ok := gfx.capture_png(&state.host.rhi, base.prim_slice(&state.host.prims), SHOT_W, SHOT_H, out_path)
 
 	tree := strings.builder_make(context.temp_allocator)
-	ui.write_tree(&app.host.ui, &tree)
+	ui.write_tree(&state.host.ui, &tree)
 	tree_path := fmt.tprintf("%s.txt", out_path)
 	if err := os.write_entire_file(tree_path, tree.buf[:]); err != nil {
 		fmt.eprintfln("shot: cannot write %s: %v", tree_path, err)
@@ -423,7 +427,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: kit.Theme_Kind) {
 			out_path,
 			SHOT_W,
 			SHOT_H,
-			len(base.prim_slice(&app.host.prims)),
+			len(base.prim_slice(&state.host.prims)),
 		)
 	} else {
 		fmt.eprintfln("shot_failed path=%s", out_path)
@@ -439,24 +443,24 @@ studio_run_bench :: proc(instance_count: int) {
 	count := clamp(instance_count, 1, 262_144)
 	cap_u32 := max(u32(count), 131_072)
 
-	app := new(fw.App)
-	defer free(app)
-	if !fw.app_init(
-		app,
+	host := new(app.App)
+	defer free(host)
+	if !app.init(
+		host,
 		{width = ui.size_lp(640), height = ui.size_lp(360), title = "Bench", prim_capacity = cap_u32},
 	) {
-		fmt.eprintln("bench: app_init failed")
+		fmt.eprintln("bench: app.init failed")
 		return
 	}
-	defer fw.app_shutdown(app)
+	defer app.shutdown(host)
 
 	prims := make([]base.Primitive_Instance, count)
 	defer delete(prims)
 
 	cols := max(int(BENCH_W) / 24, 1)
 	theme := kit.theme_make_dark()
-	gfx.set_clear_color(&app.rhi, base.color_to_f32(theme.ground))
-	gfx.set_text_gamma(&app.rhi, theme.text_gamma)
+	gfx.set_clear_color(&host.rhi, base.color_to_f32(theme.ground))
+	gfx.set_text_gamma(&host.rhi, theme.text_gamma)
 
 	for i in 0 ..< count {
 		gx := f32((i % cols) * 24)
@@ -493,9 +497,9 @@ studio_run_bench :: proc(instance_count: int) {
 	for frame in 0 ..< (WARMUP_FRAMES + TIMED_FRAMES) {
 		alloc_counter.alloc_frame_count = 0
 		t0 := time.tick_now()
-		gfx.submit_offscreen(&app.rhi, prims, BENCH_W, BENCH_H)
+		gfx.submit_offscreen(&host.rhi, prims, BENCH_W, BENCH_H)
 		t1 := time.tick_now()
-		gpu_ms, gpu_ok := gfx.gpu_wait_last_ms(&app.rhi)
+		gpu_ms, gpu_ok := gfx.gpu_wait_last_ms(&host.rhi)
 
 		if frame >= WARMUP_FRAMES {
 			idx := frame - WARMUP_FRAMES
@@ -563,76 +567,76 @@ main :: proc() {
 
 	startup_start_tick := time.tick_now()
 
-	app := new(App_State)
-	app.theme_kind = .Light
-	app.flat_style = true
-	app.dock_desc  = STUDIO_DOCK_DESC
-	defer free(app)
+	state := new(App_State)
+	state.theme_kind = .Light
+	state.flat_style = true
+	state.dock_desc  = STUDIO_DOCK_DESC
+	defer free(state)
 
-	model_init(&app.model)
-	defer model_shutdown(&app.model)
+	model_init(&state.model)
+	defer model_shutdown(&state.model)
 
-	studio_views_init(app)
-	defer studio_views_shutdown(app)
+	studio_views_init(state)
+	defer studio_views_shutdown(state)
 
-	if fw.app_init(
-		&app.host,
+	if app.init(
+		&state.host,
 		{
 			width            = ui.size_lp(1280),
 			height           = ui.size_lp(720),
 			title            = "Engineering Tools",
-			theme_kind       = app.theme_kind,
+			theme_kind       = state.theme_kind,
 			devtools         = .Always,
 			debug_hud_key    = STUDIO_ACTIONS[.Devtools].keys[0].key,
 			options          = {.Custom_Title_Bar, .Asks_To_Close},
 			prim_capacity    = STUDIO_PRIM_COUNT_MAX,
 		},
 	) {
-		defer fw.app_shutdown(&app.host)
+		defer app.shutdown(&state.host)
 
-		worker_init(&app.worker, &app.host)
-		defer worker_shutdown(&app.worker)
+		worker_init(&state.worker, &state.host)
+		defer worker_shutdown(&state.worker)
 
-		studio_dock_init(&app.dock)
-		defer kit.dock_shutdown(&app.dock)
+		studio_dock_init(&state.dock)
+		defer kit.dock_shutdown(&state.dock)
 
-		studio_layout_load(&app.dock)
-		defer studio_layout_save(&app.dock)
-		app.title_workspace = -1
-		app.project.saved_revisions = project_revisions(app) // The sample data is no loss
-		if len(os.args) >= 2 do studio_open(app, os.args[1]) // A double click on a project
+		studio_layout_load(&state.dock)
+		defer studio_layout_save(&state.dock)
+		state.title_workspace = -1
+		state.project.saved_revisions = project_revisions(state) // The sample data is no loss
+		if len(os.args) >= 2 do studio_open(state, os.args[1]) // A double click on a project
 
-		fw.app_set_live_resize(&app.host, proc(host: ^fw.App, user_data: rawptr) {
-				app := cast(^App_State)user_data
-				_    = worker_pump(&app.worker, &app.model)
+		app.set_live_resize(&state.host, proc(host: ^app.App, user_data: rawptr) {
+				state := cast(^App_State)user_data
+				_    = worker_pump(&state.worker, &state.model)
 				host.frame_alloc_count = alloc_counter.alloc_frame_count
-				studio_build_scene(app)
-			}, app)
-		defer fw.app_set_live_resize(&app.host, nil, nil)
+				studio_build_scene(state)
+			}, state)
+		defer app.set_live_resize(&state.host, nil, nil)
 
 		first_frame_done := false
 		defer {alloc_counter.in_frame = false}
 
-		for fw.app_step(&app.host) {
+		for app.step(&state.host) {
 			alloc_counter.alloc_frame_count = 0
-			if worker_pump(&app.worker, &app.model) {
-				fw.app_request_redraw(&app.host)
+			if worker_pump(&state.worker, &state.model) {
+				app.request_redraw(&state.host)
 			}
-			if fw.app_take_close_request(&app.host) do app.picked_action = .Exit
-			picked := app.picked_action
-			app.picked_action = .None
-			studio_run_action(app, picked)
-			studio_take_answer(app)
-			studio_handle_keys(app)
-			if platform.should_quit(&app.host.os) do break
+			if app.take_close_request(&state.host) do state.picked_action = .Exit
+			picked := state.picked_action
+			state.picked_action = .None
+			studio_run_action(state, picked)
+			studio_take_answer(state)
+			studio_handle_keys(state)
+			if platform.should_quit(&state.host.os) do break
 
-			app.host.frame_alloc_count = alloc_counter.alloc_frame_count
-			if fw.app_begin_frame(&app.host) {
-				studio_build_scene(app)
-				fw.app_end_frame(&app.host)
-				studio_apply_commands(app)
-				if app.picked_action != .None do fw.app_request_redraw(&app.host)
-				studio_update_title(app)
+			state.host.frame_alloc_count = alloc_counter.alloc_frame_count
+			if app.begin_frame(&state.host) {
+				studio_build_scene(state)
+				app.end_frame(&state.host)
+				studio_apply_commands(state)
+				if state.picked_action != .None do app.request_redraw(&state.host)
+				studio_update_title(state)
 
 				if !first_frame_done {
 					first_frame_done = true
@@ -646,11 +650,11 @@ main :: proc() {
 }
 
 // For the taskbar and Alt+Tab.
-studio_update_title :: proc(app: ^App_State) {
-	if app.title_workspace == app.dock.active_workspace do return
-	app.title_workspace = app.dock.active_workspace
-	name := app.dock.templates[app.dock.active_workspace].name
-	platform.window_set_title(&app.host.os, app.host.window, fmt.tprintf("%s — Engineering Tools", name))
+studio_update_title :: proc(state: ^App_State) {
+	if state.title_workspace == state.dock.active_workspace do return
+	state.title_workspace = state.dock.active_workspace
+	name := state.dock.templates[state.dock.active_workspace].name
+	platform.window_set_title(&state.host.os, state.host.window, fmt.tprintf("%s — Engineering Tools", name))
 }
 
 // =================================================================================================

@@ -1,14 +1,14 @@
-package framework
+package app
 
 import "core:fmt"
 import "core:math"
 import "core:time"
-import "base"
-import "platform"
-import "gfx"
-import "font"
-import "ui"
-import "kit"
+import "../base"
+import "../platform"
+import "../gfx"
+import "../font"
+import "../ui"
+import "../kit"
 
 // =================================================================================================
 // Debug HUD (F11)
@@ -126,8 +126,8 @@ debug_hud_record_frame :: proc(hud: ^Debug_Hud_State, cpu_ms: f32, gpu_ms: f32, 
 
 // Taken before the HUD adds its own boxes.
 @(private)
-debug_hud_snapshot :: proc(app: ^App) {
-	hud, ctx := &app.debug_hud, &app.ui
+debug_hud_snapshot :: proc(host: ^App) {
+	hud, ctx := &host.debug_hud, &host.ui
 	hud.app_box_count     = max(ctx.box_count - 2, 0)
 	hud.app_wrapped_lines = ctx.wrapped_line_count
 	hud.app_max_layer     = ctx.max_layer_used
@@ -136,12 +136,12 @@ debug_hud_snapshot :: proc(app: ^App) {
 
 // Shared by the floating HUD and the docked panel.
 @(private)
-debug_hud_body :: proc(k: kit.Kit, app: ^App) {
-	hud, ctx, theme := &app.debug_hud, &app.ui, k.theme
-	has_drops       := app.prims.dropped_count > 0 || ctx.dropped_box_count > 0
+debug_hud_body :: proc(k: kit.Kit, host: ^App) {
+	hud, ctx, theme := &host.debug_hud, &host.ui, k.theme
+	has_drops       := host.prims.dropped_count > 0 || ctx.dropped_box_count > 0
 
-	cpu_ms := f32(time.duration_milliseconds(app.cpu_last_duration))
-	gpu_ms := gfx.gpu_last_ms(&app.rhi)
+	cpu_ms := f32(time.duration_milliseconds(host.cpu_last_duration))
+	gpu_ms := gfx.gpu_last_ms(&host.rhi)
 	eff_ms := max(max(cpu_ms, gpu_ms), 0.01)
 	eff_hz := min(1000.0 / eff_ms, 9999.0)
 
@@ -168,12 +168,12 @@ debug_hud_body :: proc(k: kit.Kit, app: ^App) {
 		custom_draw_data = spark_ctx,
 	})
 
-	kit.mono_f(k, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(host.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
 	kit.mono_f(k, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ctx.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
-	kit.mono_f(k, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, font.GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
-	kit.mono_f(k, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", font.run_cache_count(&app.text), font.RUN_CACHE_CAPACITY * 2, gfx.texture_live_count(&app.rhi), gfx.TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Glyphs %d/%d  |  AtlasY %d/%d", host.text.glyph_cache_count, font.GLYPH_CACHE_CAPACITY, host.text.atlas_packer.next_y_px, host.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
+	kit.mono_f(k, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", font.run_cache_count(&host.text), font.RUN_CACHE_CAPACITY * 2, gfx.texture_live_count(&host.rhi), gfx.TEXTURE_CAPACITY - 1, host.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	if has_drops {
-		kit.mono_f(k, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ctx.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
+		kit.mono_f(k, "DROPPED: %d prims, %d boxes", host.prims.dropped_count, ctx.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 
 	kit.divider(k)
@@ -197,21 +197,21 @@ debug_hud_body :: proc(k: kit.Kit, app: ^App) {
 	}
 }
 
-// The floating HUD. Called by app_end_frame while it is open.
-kit_debug_hud :: proc(app: ^App) {
-	assert(app != nil)
-	hud := &app.debug_hud
+// The floating HUD. Called by end_frame while it is open.
+debug_hud :: proc(host: ^App) {
+	assert(host != nil)
+	hud := &host.debug_hud
 	if !hud.open do return
 
-	ctx   := &app.ui
-	theme := &app.devtools.theme
+	ctx   := &host.ui
+	theme := &host.devtools.theme
 	k     := kit.create(ctx, theme)
 	scale := max(ctx.dpi_scale, 0.25)
 
-	debug_hud_snapshot(app)
+	debug_hud_snapshot(host)
 
 	hud_w_px := DEBUG_HUD_WIDTH_LP * scale
-	has_drops := app.prims.dropped_count > 0 || ctx.dropped_box_count > 0
+	has_drops := host.prims.dropped_count > 0 || ctx.dropped_box_count > 0
 	hud_h_lp  := DEBUG_HUD_HEIGHT_LP
 	if ctx.debug_flags != {} do hud_h_lp += DEBUG_HUD_LINE_H_LP
 	if has_drops            do hud_h_lp += DEBUG_HUD_LINE_H_LP
@@ -220,7 +220,7 @@ kit_debug_hud :: proc(app: ^App) {
 
 	if !hud.pos_initialized {
 		// Below a custom title bar, or it covers the window's close button.
-		win := platform.window_get(&app.os, app.window)
+		win := platform.window_get(&host.os, host.window)
 		top_px := margin + f32(win.title_bar_height_px)
 		hud.pos_px          = { max(ctx.viewport_size_px.x - hud_w_px - margin, margin), top_px }
 		hud.pos_initialized = true
@@ -267,16 +267,16 @@ kit_debug_hud :: proc(app: ^App) {
 		}
 
 		if ui.row(ctx, { id_override = drag_id, width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
-			kit.heading(k, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_lp[.Control])
+			kit.heading(k, fmt.tprintf("Telemetry HUD (%v)", host.debug_hud_key), theme.text_lp[.Control])
 			kit.spacer(k)
 			if kit.icon_button(k, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm, tooltip = "Dock at the side" }).clicked {
-				app.devtools.floating = false
+				host.devtools.floating = false
 			}
 			if kit.icon_button(k, "dbg_close", .Close, { variant = .Ghost, size = .Sm }).clicked {
 				hud.open = false
 			}
 		}
 
-		debug_hud_body(k, app)
+		debug_hud_body(k, host)
 	}
 }

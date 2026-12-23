@@ -1,9 +1,9 @@
 package main
 
 import "core:fmt"
-import fw "../../framework"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Architecture Demo 1: 4-Layer Lifetime Split (Document -> Derived Cache -> View State -> UI)
@@ -37,7 +37,7 @@ View_State :: struct {
 	sort_desc:      bool,
 }
 
-// Layer 4 — Ephemeral UI State lives inside `fw.App` (`hot_id`, `active_id`, `focus_id`).
+// Layer 4 — Ephemeral UI State lives inside `app.App` (`hot_id`, `active_id`, `focus_id`).
 App_State :: struct {
 	doc:     Document,
 	derived: Derived_Cache,
@@ -66,9 +66,8 @@ sync_derived_cache :: proc(doc: ^Document, cache: ^Derived_Cache) {
 	cache.recompute_count += 1
 }
 
-arch_frame :: proc(host: ^fw.App, state: ^App_State) {
+arch_frame :: proc(host: ^app.App, state: ^App_State, k: kit.Kit) {
 	sync_derived_cache(&state.doc, &state.derived)
-	k := fw.app_kit(host)
 
 	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12, flags = { .Scroll_Y } }) {
 		if kit.row(k, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
@@ -145,15 +144,15 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(960), height = ui.size_lp(580), title = "Arch 1 — 4-Layer Lifetime Split", options = { .Quit_On_Escape } }) {
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(960), height = ui.size_lp(580), title = "Arch 1 — 4-Layer Lifetime Split", options = { .Quit_On_Escape } }) {
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := App_State{
 		doc  = { generation = 1, rates_hz = { 45, 110, 60, 165, 30, 95, 140, 75 }, limit_total_hz = 780 },
 		view = { bar_scale = 1.0, highlight_peak = true },
 	}
-	fw.app_run(&host, &state, arch_frame)
+	app.run(&host, &state, { frame = arch_frame })
 }

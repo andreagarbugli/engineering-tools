@@ -5,13 +5,13 @@ import "core:math"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
-// Architecture Demo 5: Lock-Free Generation-Stamped Snapshot Worker + SPSC_Ring + app_wake
+// Architecture Demo 5: Lock-Free Generation-Stamped Snapshot Worker + SPSC_Ring + app.wake()
 // Build & run: `.\build.bat arch_5`, then `build\debug\arch\arch_5_async_snapshot.exe`
 // =================================================================================================
 
@@ -35,7 +35,7 @@ Solve_Result :: struct {
 }
 
 App_State :: struct {
-	host:            ^fw.App,
+	host:            ^app.App,
 
 	// Main-owned document parameters
 	doc_gen:         u64,
@@ -55,7 +55,7 @@ App_State :: struct {
 	quit_flag:       bool,
 }
 
-// Background worker: pure compute on POD snapshot, wakes sleeping UI loop via `app_wake`!
+// Background worker: pure compute on POD snapshot, wakes sleeping UI loop via `app.wake()`!
 solver_worker_proc :: proc(thr: ^thread.Thread) {
 	state := cast(^App_State)thr.data
 	for {
@@ -98,11 +98,11 @@ solver_worker_proc :: proc(thr: ^thread.Thread) {
 			bucket_loads = buckets,
 		}
 		_ = base.spsc_push(&state.results_out, res)
-		fw.app_wake(state.host) // Wakes idle Win32 message loop immediately!
+		app.wake(state.host) // Wakes idle Win32 message loop immediately!
 	}
 }
 
-arch_frame :: proc(host: ^fw.App, state: ^App_State) {
+arch_frame :: proc(host: ^app.App, state: ^App_State, k: kit.Kit) {
 	// 1. Take every result, also an outdated one. During a drag all of them are: dropping those would freeze the view.
 	for {
 		res, ok := base.spsc_pop(&state.results_out)
@@ -111,12 +111,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		state.active          = res // Results come in the order of the jobs
 	}
 
-	k     := fw.app_kit(host)
 	busy  := state.active.source_gen != state.doc_gen
 
 	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
 		if kit.row(k, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
-			kit.heading(k, "5. Lock-Free Snapshot Worker + SPSC_Ring + app_wake", 15.0)
+			kit.heading(k, "5. Lock-Free Snapshot Worker + SPSC_Ring + app.wake", 15.0)
 			kit.spacer(k)
 			kit.badge(k, "SOLVING..." if busy else "SYNCED", .Warn if busy else .Success)
 			kit.badge(k, fmt.tprintf("doc=%d shown=%d", state.doc_gen, state.active.source_gen), .Neutral)
@@ -166,11 +165,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(960), height = ui.size_lp(500), title = "Arch 5 — Lock-Free Async Snapshot Worker", options = { .Quit_On_Escape } }) {
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(960), height = ui.size_lp(500), title = "Arch 5 — Lock-Free Async Snapshot Worker", options = { .Quit_On_Escape } }) {
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := App_State{
 		host        = &host,
@@ -190,5 +189,5 @@ main :: proc() {
 		thread.destroy(worker)
 	}
 
-	fw.app_run(&host, &state, arch_frame)
+	app.run(&host, &state, { frame = arch_frame })
 }

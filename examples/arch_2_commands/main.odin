@@ -2,10 +2,10 @@ package main
 
 import "core:fmt"
 import "core:time"
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 // =================================================================================================
 // Architecture Demo 2: Unidirectional Data Flow + POD Command Queue + Branching Undo_Tree
@@ -174,12 +174,12 @@ draw_ui :: proc(k: kit.Kit, doc: ^Link_Doc, undo: ^base.Undo_Tree(Link_Cmd), sta
 	return want_undo, want_redo
 }
 
-arch_frame :: proc(host: ^fw.App, state: ^App_State) {
+arch_frame :: proc(host: ^app.App, state: ^App_State, k: kit.Kit) {
 	state.queue.count = 0
 
 	key_undo := base.input_consume_key_press(&host.os.events, .Z, { .Ctrl })
 	key_redo := base.input_consume_key_press(&host.os.events, .Y, { .Ctrl })
-	btn_undo, btn_redo := draw_ui(fw.app_kit(host), &state.doc, &state.undo, state)
+	btn_undo, btn_redo := draw_ui(k, &state.doc, &state.undo, state)
 
 	// Drain phase: all mutations happen in one deterministic place after UI projection!
 	now_ms := time.duration_milliseconds(time.tick_diff(state.start, time.tick_now()))
@@ -204,11 +204,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 }
 
 main :: proc() {
-	host: fw.App
-	if !fw.app_init(&host, { width = ui.size_lp(960), height = ui.size_lp(460), title = "Arch 2 — Unidirectional Commands & Undo Tree", options = { .Quit_On_Escape } }) {
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(960), height = ui.size_lp(460), title = "Arch 2 — Unidirectional Commands & Undo Tree", options = { .Quit_On_Escape } }) {
 		return
 	}
-	defer fw.app_shutdown(&host)
+	defer app.shutdown(&host)
 
 	state := App_State{
 		doc   = { generation = 1, mtu_bytes = 1500, bandwidth_mb = 1000, jitter_us = 50, redundancy_on = true },
@@ -217,5 +217,5 @@ main :: proc() {
 	base.undo_tree_init(&state.undo, UNDO_CAP)
 	defer base.undo_tree_shutdown(&state.undo)
 
-	fw.app_run(&host, &state, arch_frame)
+	app.run(&host, &state, { frame = arch_frame })
 }

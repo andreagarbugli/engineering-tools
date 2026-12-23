@@ -1,11 +1,9 @@
 package main
 
-import "core:math"
-
-import fw "../../framework"
 import "../../framework/base"
 import "../../framework/ui"
 import "../../framework/kit"
+import "../../framework/app"
 
 GRID_STEP       :: f64(24)
 GRID_MAJOR      :: 4
@@ -24,7 +22,7 @@ Grid_Draw :: struct {
 }
 
 graph_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
-        
+
 }
 
 State :: struct {
@@ -34,20 +32,19 @@ State :: struct {
 state: State
 
 main :: proc() {
-	app: fw.App
-	if fw.app_init(
-		&app,
-		fw.App_Desc {
+	host: app.App
+	if app.init(
+		&host,
+		app.Desc {
 			width = ui.size_lp(640),
 			height = ui.size_lp(480),
 			title = "Graph",
 			options = {.Quit_On_Escape},
 		},
 	) {
-		defer fw.app_shutdown(&app)
+		defer app.shutdown(&host)
 
-		fw.app_run(&app, &state, proc(app: ^fw.App, state: ^State) {
-			k := fw.app_kit(app)
+		app.run(&host, &state, {frame = proc(host: ^app.App, state: ^State, k: kit.Kit) {
 			ctx := k.ui
 
 
@@ -77,6 +74,6 @@ main :: proc() {
 				)
 				kit.mono_f(k, "zoom:   %.1f %%", state.canvas_view.lp_per_unit.x * 100)
 			}
-		})
+		}})
 	}
 }
