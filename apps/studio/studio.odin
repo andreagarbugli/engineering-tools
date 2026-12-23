@@ -6,6 +6,7 @@ import "core:slice"
 
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/font"
 
 // =================================================================================================
 // Studio: assets, demo data, views
@@ -437,7 +438,7 @@ studio_build_scene :: proc(app: ^App_State) {
 		if fw.kit_icon_button(k, "hud_btn", .Gauge, {variant = .Ghost, size = .Sm, selected = app.host.debug_hud.open, tooltip = studio_action_tooltip(app, .Devtools)}, 14.0).clicked {
 			app.host.debug_hud.open = !app.host.debug_hud.open
 		}
-		theme_icon: fw.UI_Icon = .Sun if app.theme_kind == .Dark else .Moon
+		theme_icon: font.Icon = .Sun if app.theme_kind == .Dark else .Moon
 		if fw.kit_icon_button(k, "theme_btn", theme_icon, {variant = .Ghost, size = .Sm, tooltip = "Light theme" if app.theme_kind == .Dark else "Dark theme"}, 14.0).clicked {
 			app.picked_action = .Dark_Theme
 		}

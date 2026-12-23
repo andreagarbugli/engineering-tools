@@ -1,6 +1,7 @@
 package framework
 
 import "platform"
+import "font"
 
 // =================================================================================================
 // Custom Title Bar
@@ -70,7 +71,7 @@ kit_title_bar_window_controls :: proc(app: ^App) {
 			flags = { .Clickable, .Draw_Text } | max_parts,
 			size  = { size_lp(32), size_lp(theme.control_h_lp[.Md]) },
 			style = max_style,
-			text  = ui_icon_str(.Restore if is_max else .Maximise),
+			text  = font.icon_str(.Restore if is_max else .Maximise),
 		})
 		if max_sig.clicked {
 			platform.window_toggle_maximize(&app.os, app.window)

@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:unicode/utf8"
 import "base"
+import "font"
 
 // =================================================================================================
 // Box Names & Tree Dump (for tools, off until ui_names_enable)
@@ -131,7 +132,7 @@ ui_write_box_label :: proc(ui: ^UI_State, out: ^strings.Builder, box_idx: i32) {
     if index != INDEX_NONE do fmt.sbprintf(out, "[%d]" if abs(index) < 1 << 31 else "[%#x]", index)
     if draw.style.font_id == .Icons && len(draw.text) > 0 {
         glyph, _ := utf8.decode_rune(draw.text)
-        fmt.sbprintf(out, " icon=%v", UI_Icon(glyph))
+        fmt.sbprintf(out, " icon=%v", font.Icon(glyph))
     } else if len(draw.text) > 0 && draw.text != name {
         fmt.sbprintf(out, " text=%q", draw.text)
     }

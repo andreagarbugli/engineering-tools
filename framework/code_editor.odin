@@ -8,6 +8,7 @@ import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
 import "base"
+import "font"
 
 // =================================================================================================
 // Code Editor & Multi-Line Text Area (draws only the lines in view)
@@ -70,7 +71,7 @@ Kit_Code_Options :: struct {
 
 Kit_Code_Desc :: struct {
 	flags:         Kit_Code_Flags,
-	font_id:       Font_Id,                 // Default .Mono_400
+	font_id:       font.Id,                 // Default .Mono_400
 	tokenize_line: Kit_Code_Tokenizer_Proc, // nil = plain text
 	tokenize_data: rawptr,
 	line_comment:  string,                  // "--" or "//": enables Ctrl+/
@@ -371,7 +372,7 @@ code_caret_x_px :: proc(
 	buf:         ^base.Text_Buffer,
 	byte_offset: int,
 	font_px:     f32,
-	font_id:     Font_Id,
+	font_id:     font.Id,
 ) -> f32 {
 	line_start, _, line_text := code_line_read(buf, base.text_buffer_line_from_byte(buf, byte_offset))
 	return ui_text_x_for_byte(ui, font_px, line_text, clamp(byte_offset - line_start, 0, len(line_text)), font_id)
@@ -544,7 +545,7 @@ code_move_vertical :: proc(
 	delta_line: int,
 	extend_sel: bool,
 	font_px:    f32,
-	font_id:    Font_Id,
+	font_id:    font.Id,
 ) {
 	if !state.has_pref_x {
 		state.preferred_x_px = code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
@@ -1107,7 +1108,7 @@ Code_Draw_Ctx :: struct {
 	theme:          ^UI_Theme,
 	desc:           Kit_Code_Desc,
 	editor_id:      base.Id,
-	font_id:        Font_Id,
+	font_id:        font.Id,
 	font_px:        f32,
 	line_height_px: f32,
 	line_height_lp: f32,

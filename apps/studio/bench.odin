@@ -8,6 +8,7 @@ import "core:time"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
+import "../../framework/font"
 
 // =================================================================================================
 // Canvas Benchmark (`--bench canvas`): made-up data with the load of the heavy views.
@@ -180,7 +181,7 @@ studio_run_bench_canvas :: proc() {
 			start := time.tick_now()
 			ui    := &app.ui
 			base.input_begin_frame(&app.input, &app.os.events)
-			fw.text_begin_frame(&app.text)
+			font.begin_frame(&app.text)
 			base.prim_reset(&app.prims)
 			fw.ui_begin_frame(ui, app.window, &app.input, &app.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
 			_ = fw.canvas_input(ui, fw.ui_id_from_string(ui, "canvas"), &bench.view, canvas_desc)

@@ -4,6 +4,7 @@ import "core:math"
 import "core:unicode"
 import "core:unicode/utf8"
 import "base"
+import "font"
 
 // =================================================================================================
 // Popups: where they go and what closes them
@@ -122,7 +123,7 @@ Kit_Menu_Item :: struct {
     id:       u32,             // Returned when picked. Not needed with `children`
     label:    string,          // "" = line between groups
     shortcut: string,          // Only shown: the app handles the key
-    icon:     UI_Icon,
+    icon:     font.Icon,
     flags:    Kit_Menu_Item_Flags,
     children: []Kit_Menu_Item, // Submenu
 }
@@ -457,12 +458,12 @@ menu_draw_row :: proc(kit: UI_Kit, level: ^Menu_Level, item: ^Kit_Menu_Item, row
         style       = style,
     }) {
         if level.has_lead {
-            lead := UI_Icon.Check if .Checked in item.flags else item.icon
+            lead := font.Icon.Check if .Checked in item.flags else item.icon
             _ = ui_push_box(ui, {
                 id    = ui_id_from_string(ui, "__lead"),
                 flags = { .Draw_Text } if lead != {} else {},
                 size  = { size_lp(MENU_LEAD_LP), size_grow() },
-                text  = ui_icon_str(lead) if lead != {} else "",
+                text  = font.icon_str(lead) if lead != {} else "",
                 style = { font_id = .Icons, font_size_lp = 14, text_centered = true, text_color = text_color },
             })
         }

@@ -8,6 +8,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "base"
+import "font"
 
 // =================================================================================================
 // Widget Kit
@@ -16,7 +17,7 @@ import "base"
 UI_Kit :: struct {
     ui:           ^UI_State,
     theme:        ^UI_Theme,
-    font:         Font_Id,
+    font:         font.Id,
     font_size_lp: f32,
 }
 
@@ -357,7 +358,7 @@ kit_button_box :: proc(
     kit:       UI_Kit,
     id:        base.Id,
     text:      string,
-    font_id:   Font_Id,
+    font_id:   font.Id,
     font_lp:   f32,
     width:     UI_Size,
     pad_lp:    [2]f32,
@@ -488,7 +489,7 @@ kit_text_field_raw :: proc(
     id_str:      string,
     display_val: string,
     placeholder: string,
-    font_id:     Font_Id,
+    font_id:     font.Id,
     width:       UI_Size,
     invalid:     bool,
     max_len:     int,
@@ -1007,7 +1008,7 @@ kit_checkbox :: proc(
             check_style.border_color = theme.lit
         }
 
-        mark := ui_icon_str(.Minus if indeterminate else .Check) if is_lit else ""
+        mark := font.icon_str(.Minus if indeterminate else .Check) if is_lit else ""
         _ = ui_push_box(kit.ui, {
             id    = ui_id_from_string(kit.ui, "__chk"),
             flags = { .Draw_Background, .Draw_Border } | ({ .Draw_Text } if is_lit else {}) | ({ .Focus_Ring } if signal.focus_visible else {}),
@@ -1458,7 +1459,7 @@ kit_tooltip_show :: proc(kit: UI_Kit) {
 
 kit_icon :: proc(
     kit:          UI_Kit,
-    icon:         UI_Icon,
+    icon:         font.Icon,
     icon_size_lp: f32      = 15.0,
     tone:         Kit_Tone = .Secondary,
 ) {
@@ -1467,7 +1468,7 @@ kit_icon :: proc(
 
 kit_icon_color :: proc(
     kit:          UI_Kit,
-    icon:         UI_Icon,
+    icon:         font.Icon,
     icon_size_lp: f32,
     color:        base.Color,
 ) {
@@ -1476,7 +1477,7 @@ kit_icon_color :: proc(
         id    = ui_id_from_int(kit.ui, "__ico", int(icon)),
         flags = { .Draw_Text },
         size  = { size_lp(box_size), size_lp(box_size) },
-        text  = ui_icon_str(icon),
+        text  = font.icon_str(icon),
         style = UI_Box_Style{
             font_id       = .Icons,
             font_size_lp  = icon_size_lp,
@@ -1489,14 +1490,14 @@ kit_icon_color :: proc(
 kit_icon_button :: proc(
     kit:          UI_Kit,
     id_str:       string,
-    icon:         UI_Icon,
+    icon:         font.Icon,
     desc:         Kit_Button_Desc = { variant = .Ghost, size = .Sm },
     icon_size_lp: f32             = 14.0,
     loc           := #caller_location,
 ) -> UI_Signal {
     width := desc.width if desc.width.kind != .Fit else size_lp(kit.theme.control_h_lp[desc.size])
     return kit_button_box(
-        kit, ui_id_from_string(kit.ui, id_str, loc), ui_icon_str(icon), .Icons, icon_size_lp, width, { 0, 0 }, desc,
+        kit, ui_id_from_string(kit.ui, id_str, loc), font.icon_str(icon), .Icons, icon_size_lp, width, { 0, 0 }, desc,
     )
 }
 

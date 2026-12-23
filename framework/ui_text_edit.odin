@@ -4,6 +4,7 @@ import "core:mem"
 import "core:unicode"
 import "core:unicode/utf8"
 import "base"
+import "font"
 
 // =================================================================================================
 // Editing Keys & Single-Line Text Editing (parts also used by code_editor.odin)
@@ -383,15 +384,15 @@ ui_utf8_word_bounds_at :: proc(text: string, byte_pos: int) -> (start, end: int)
 }
 
 @(private)
-ui_text_byte_for_x :: proc(ui: ^UI_State, font_px: f32, text: string, target_x_px: f32, font_id: Font_Id) -> int {
+ui_text_byte_for_x :: proc(ui: ^UI_State, font_px: f32, text: string, target_x_px: f32, font_id: font.Id) -> int {
 	if ui == nil || ui.text == nil do return 0
-	return text_byte_for_x(ui.text, font_px, text, target_x_px, font_id)
+	return font.byte_for_x(ui.text, font_px, text, target_x_px, font_id)
 }
 
 @(private)
-ui_text_x_for_byte :: proc(ui: ^UI_State, font_px: f32, text: string, byte_pos: int, font_id: Font_Id) -> f32 {
+ui_text_x_for_byte :: proc(ui: ^UI_State, font_px: f32, text: string, byte_pos: int, font_id: font.Id) -> f32 {
 	if ui == nil || ui.text == nil do return 0
-	return text_x_for_byte(ui.text, font_px, text, byte_pos, font_id)
+	return font.x_for_byte(ui.text, font_px, text, byte_pos, font_id)
 }
 
 ui_text_edit_string :: proc(edit: ^UI_Text_Edit_State) -> string {
@@ -406,7 +407,7 @@ ui_text_edit_step :: proc(
 	initial_text: string,
 	pad_x_lp:     f32,
 	font_size_lp: f32,
-	font_id:      Font_Id,
+	font_id:      font.Id,
 	max_len:      int = UI_TEXT_EDIT_CAPACITY,
 	menu_action:  UI_Edit_Action = .None, // From kit_text_menu
 ) -> (res: UI_Text_Edit_Result) {

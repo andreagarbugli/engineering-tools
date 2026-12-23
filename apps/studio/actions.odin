@@ -6,6 +6,7 @@ import "core:slice"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
+import "../../framework/font"
 
 // =================================================================================================
 // Actions: what a key, a menu item or a button starts. One row each, so they cannot disagree.
@@ -74,7 +75,7 @@ Key_Chord :: struct {
 Studio_Action_Info :: struct {
 	menu:  Studio_Menu,
 	label: string,       // "" = the name of the workspace
-	icon:  fw.UI_Icon,
+	icon:  font.Icon,
 	keys:  [2]Key_Chord, // Menus show the first
 	flags: bit_set[Studio_Action_Flag;u8],
 }

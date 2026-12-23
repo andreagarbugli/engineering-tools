@@ -1,4 +1,4 @@
-package framework
+package font
 
 import "core:testing"
 import "core:unicode/utf8"
@@ -8,7 +8,7 @@ import stbtt "vendor:stb/truetype"
 // Icons: System UIcons (The Unlicense), drawn from the glyph atlas
 // =================================================================================================
 
-UI_Icon :: enum rune {
+Icon :: enum rune {
 	// Navigation & Arrows
 	Arrow_Left       = 0xe809,
 	Arrow_Right      = 0xe80b,
@@ -101,12 +101,12 @@ UI_Icon :: enum rune {
 
 // UTF-8, in temporary memory.
 @(require_results)
-ui_icon_str :: proc(icon: UI_Icon) -> string {
-	return ui_icon_rune_str(rune(icon))
+icon_str :: proc(icon: Icon) -> string {
+	return icon_rune_str(rune(icon))
 }
 
 @(require_results)
-ui_icon_rune_str :: proc(codepoint: rune) -> string {
+icon_rune_str :: proc(codepoint: rune) -> string {
 	encoded, byte_len := utf8.encode_rune(codepoint)
 	dst := make([]u8, byte_len, context.temp_allocator)
 	copy(dst, encoded[:byte_len])
@@ -116,10 +116,10 @@ ui_icon_rune_str :: proc(codepoint: rune) -> string {
 @(test)
 test_embedded_system_uicons_all_glyphs_present :: proc(testing_ctx: ^testing.T) {
 	info: stbtt.fontinfo
-	testing.expect(testing_ctx, stbtt.InitFont(&info, raw_data(FONT_ICONS_TTF), 0) != false)
+	testing.expect(testing_ctx, stbtt.InitFont(&info, raw_data(ICONS_TTF), 0) != false)
 
-	for icon in UI_Icon {
+	for icon in Icon {
 		glyph_idx := stbtt.FindGlyphIndex(&info, rune(icon))
-		testing.expectf(testing_ctx, glyph_idx != 0, "UI_Icon.%v (0x%04X) missing from system-uicons.ttf", icon, u32(icon))
+		testing.expectf(testing_ctx, glyph_idx != 0, "Icon.%v (0x%04X) missing from system-uicons.ttf", icon, u32(icon))
 	}
 }

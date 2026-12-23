@@ -2,6 +2,7 @@ package framework
 
 import "core:math"
 import "base"
+import "font"
 
 // =================================================================================================
 // Tree View (virtualized)
@@ -199,7 +200,7 @@ kit_tree :: proc(
 							id    = chevron_id,
 							flags = {.Clickable, .Draw_Text},
 							size  = {size_lp(TREE_CHEVRON_W_LP), size_lp(16)},
-							text  = ui_icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
+							text  = font.icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
 							style = UI_Box_Style{
 								font_id       = .Icons,
 								font_size_lp  = 13.0,

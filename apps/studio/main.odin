@@ -29,8 +29,11 @@
         rhi_d3d11.odin           D3D11 flip-model gamma-space backend, StructuredBuffer, R8 atlas.
         image.odin               PNG and QOI files to textures.
         prim.hlsl                Offline-compiled (fxc.exe in build.bat) uber-primitive SDF shader.
-      text.odin                  Lazy built-in IBM Plex TTFs (overridable), font-unit kb_text_shape
+      font/                      Package `font`: shapes, measures and draws text. Uses only `base`.
+        text.odin                Lazy built-in IBM Plex TTFs (overridable), font-unit kb_text_shape
                                  run cache, stb_truetype 1/4-px subpixel raster, auto atlas reset.
+        icons.odin               Names for the glyphs of the icon font.
+        fonts/                   Built-in default IBM Plex Sans & Mono TTFs, System UIcons.
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
       ui.odin                    Theme-agnostic immediate-mode core: flat box tree, RAD flags,
                                  2-pass non-recursive Flexbox, scroll/rect caches, anims, text edit.
@@ -44,7 +47,6 @@
                                  JSON loader, rect solver, resize/close/place, non-recursive tidy.
       dock_ui.odin               Dock chrome: tab groups, 0-lag splitters, animated drop preview,
                                  and '+' Add-View popover.
-      fonts/                     Built-in default IBM Plex Sans & Mono TTFs.
 
     apps/studio/                 Engineering studio stress-test app (`package main`)
       main.odin                  Bootstrap, Alloc_Counter (0/frame), event loop.
@@ -160,7 +162,7 @@
   - [x] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `gfx.Texture_Handle` + RGBA8 SRV +
         `Primitive_Kind.Image` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
         unlocks Pattern A offscreen viewports + frosted/liquid glass effects) + embedded public-domain
-        System UIcons TTF (`Font_Id.Icons`, `kit_icon`, `kit_icon_button`, The Unlicense).
+        System UIcons TTF (`font.Id.Icons`, `kit_icon`, `kit_icon_button`, The Unlicense).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
         * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
@@ -244,6 +246,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/gfx"
+import "../../framework/font"
 
 // =================================================================================================
 // App State
@@ -378,7 +381,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	// 2 frames: rects and layout settle.
 	for _ in 0 ..< 2 {
 		free_all(context.temp_allocator)
-		fw.text_begin_frame(&app.host.text)
+		font.begin_frame(&app.host.text)
 		base.prim_reset(&app.host.prims)
 		fw.ui_begin_frame(
 			&app.host.ui,

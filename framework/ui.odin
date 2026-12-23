@@ -7,6 +7,7 @@ import "core:mem"
 import "core:strings"
 import "core:time"
 import "base"
+import "font"
 
 // =================================================================================================
 // UI Core: box tree, layout, signals
@@ -189,7 +190,7 @@ UI_Box_Style :: struct {
     flags:            base.Primitive_Flags, // e.g. { .Hatch }
 
     text_color:       base.Color,
-    font_id:          Font_Id,
+    font_id:          font.Id,
     font_size_lp:     f32,
     text_overflow:    UI_Text_Overflow,
     text_centered:    bool,
@@ -307,7 +308,7 @@ UI_Tooltip_State :: struct {
     // Cut-off text under the mouse. Found while drawing, shown by the next frame.
     cut_id:      base.Id,
     cut_rect:    base.Rect,   // From the first letter to the end of the box
-    cut_font_id: Font_Id,
+    cut_font_id: font.Id,
     cut_font_lp: f32,
     cut_text:    base.Text_Buf(UI_TOOLTIP_TEXT_MAX),
 }
@@ -333,7 +334,7 @@ UI_State :: struct {
     edit_action_mapper:   UI_Edit_Action_Mapper_Proc, // nil -> ui_default_edit_action_mapper
     edit_action_data:     rawptr,
     prims:                ^base.Prim_Buffer,          // Not owned, like the next one
-    text:                 ^Text_State,
+    text:                 ^font.State,
     metrics:              UI_Metrics,                 // From the theme, each frame
     focus_ring_color:     base.Color,                 // From the theme, each frame
     window:               base.Window_Handle,
@@ -421,7 +422,7 @@ UI_State :: struct {
     scroll_cache:         []UI_Scroll_Entry,
 
     // This frame's wrapped lines
-    wrapped_lines:        []UI_Text_Line,
+    wrapped_lines:        []font.Line,
     wrapped_line_count:   int,
 }
 
@@ -445,7 +446,7 @@ ui_init :: proc(ui: ^UI_State, desc: UI_Desc = {}, allocator := context.allocato
     ui.box_draws     = make([]UI_Box_Draw, box_cap, allocator)
     ui.rect_cache    = make([]UI_Rect_Cache_Entry, cache_cap, allocator)
     ui.scroll_cache  = make([]UI_Scroll_Entry, scroll_cap, allocator)
-    ui.wrapped_lines = make([]UI_Text_Line, line_cap, allocator)
+    ui.wrapped_lines = make([]font.Line, line_cap, allocator)
 }
 
 ui_shutdown :: proc(ui: ^UI_State) {
@@ -474,10 +475,10 @@ ui_measure_text :: proc(
     ui:           ^UI_State,
     font_size_px: f32,
     text:         string,
-    font_id:      Font_Id = .Sans_400,
+    font_id:      font.Id = .Sans_400,
 ) -> [2]f32 {
     if ui == nil || ui.text == nil do return { 0, font_size_px }
-    return text_measure(ui.text, font_size_px, text, font_id)
+    return font.measure(ui.text, font_size_px, text, font_id)
 }
 
 ui_draw_text :: proc(
@@ -487,10 +488,10 @@ ui_draw_text :: proc(
     color:        base.Color,
     text:         string,
     clip_px:      [4]f32  = {},
-    font_id:      Font_Id = .Sans_400,
+    font_id:      font.Id = .Sans_400,
 ) -> (advance_x_px: f32) {
     if ui == nil || ui.text == nil || ui.prims == nil do return 0
-    return text_draw(ui.text, ui.prims, pos_px, font_size_px, color, text, clip_px, font_id)
+    return font.draw(ui.text, ui.prims, pos_px, font_size_px, color, text, clip_px, font_id)
 }
 
 ui_draw_text_ellipsis :: proc(
@@ -501,11 +502,11 @@ ui_draw_text_ellipsis :: proc(
     color:          base.Color,
     text:           string,
     clip_px:        [4]f32  = {},
-    font_id:        Font_Id = .Sans_400,
+    font_id:        font.Id = .Sans_400,
     middle:         bool    = false,
 ) {
     if ui == nil || ui.text == nil || ui.prims == nil do return
-    text_draw_ellipsis(ui.text, ui.prims, pos_px, avail_width_px, font_size_px, color, text, clip_px, font_id, middle)
+    font.draw_ellipsis(ui.text, ui.prims, pos_px, avail_width_px, font_size_px, color, text, clip_px, font_id, middle)
 }
 
 // =================================================================================================
@@ -1462,7 +1463,7 @@ ui_wrap_box_text :: proc(ui: ^UI_State, box: ^UI_Box, draw: ^UI_Box_Draw, avail_
         }
         hard_line := text[pos:hard_end]
         out_slice := ui.wrapped_lines[ui.wrapped_line_count:]
-        added, measured_h := text_wrap_hard_line(
+        added, measured_h := font.wrap_hard_line(
             ui.text, font_px, hard_line, avail_w_px, font_id, u32(pos), out_slice, char_only,
         )
         if measured_h > 0 do line_height_px = measured_h

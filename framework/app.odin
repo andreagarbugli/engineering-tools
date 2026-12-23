@@ -7,6 +7,7 @@ import "core:time"
 import "base"
 import "platform"
 import "gfx"
+import "font"
 
 APP_OCCLUDED_WAIT_MS        :: 100
 APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
@@ -62,7 +63,7 @@ App :: struct {
     os:                platform.State,
     rhi:               gfx.State,
     prims:             base.Prim_Buffer,
-    text:              Text_State,
+    text:              font.State,
     input:             base.Input_State,
     ui:                UI_State,
     theme:             UI_Theme,
@@ -139,7 +140,7 @@ app_on_os_live_resize :: proc(user_data: rawptr, window: base.Window_Handle) {
 app_recover_device :: proc(app: ^App) -> bool {
     for _ in 0 ..< APP_DEVICE_RECOVER_TRY_MAX {
         if gfx.recreate(&app.rhi) {
-            text_reset_glyph_atlas(&app.text)
+            font.reset_glyph_atlas(&app.text)
             win := platform.window_get(&app.os, app.window)
             win.needs_resize       = false
             app.device_generation += 1
@@ -208,7 +209,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
 
     platform.window_get(&app.os, app.window).needs_resize = false
 
-    text_init(&app.text, { user_data = &app.rhi, reserve = app_atlas_reserve, upload = app_atlas_upload }, {}, allocator)
+    font.init(&app.text, { user_data = &app.rhi, reserve = app_atlas_reserve, upload = app_atlas_upload }, {}, allocator)
     app.ui.prims   = &app.prims
     app.ui.text    = &app.text
     app.ui.metrics = app.theme.metrics
@@ -230,7 +231,7 @@ app_shutdown :: proc(app: ^App) {
     assert(app != nil)
     app.os.on_live_resize      = nil
     app.os.on_live_resize_data = nil
-    text_shutdown(&app.text)
+    font.shutdown(&app.text)
     gfx.shutdown(&app.rhi)
     base.prim_shutdown(&app.prims)
     platform.shutdown(&app.os)
@@ -368,7 +369,7 @@ app_begin_frame :: proc(app: ^App) -> bool {
     app.last_frame_tick  = now
     app.frame_start_tick = now
 
-    text_begin_frame(&app.text)
+    font.begin_frame(&app.text)
     base.prim_reset(&app.prims)
     app.ui.metrics          = app.theme.metrics
     app.ui.focus_ring_color = app.theme.focus

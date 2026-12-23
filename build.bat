@@ -74,6 +74,8 @@ if "%test%"=="1" (
     odin test framework\base -out:build\test_base.exe -vet || exit /b 1
     echo [test] framework\gfx
     odin test framework\gfx -out:build\test_gfx.exe -vet || exit /b 1
+    echo [test] framework\font
+    odin test framework\font -out:build\test_font.exe -vet || exit /b 1
     echo [test] framework
     odin test framework -out:build\test_framework.exe -vet || exit /b 1
     echo [test] apps\studio

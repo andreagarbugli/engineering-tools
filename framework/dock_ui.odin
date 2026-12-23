@@ -3,6 +3,7 @@ package framework
 import "core:fmt"
 import "core:math"
 import "base"
+import "font"
 
 // =================================================================================================
 // Dock Workspace UI: groups, tabs, splitters, drag & drop
@@ -66,7 +67,7 @@ Dock_UI_Desc :: struct {
 dock_strip_button :: proc(
     kit:      UI_Kit,
     id:       base.Id,
-    icon:     UI_Icon,
+    icon:     font.Icon,
     box_lp:   [2]f32,
     selected  := false,
     disabled  := false,
@@ -87,7 +88,7 @@ dock_strip_button :: proc(
         flags = flags | (parts - { .Draw_Border }),
         size  = { size_lp(box_lp.x), size_lp(box_lp.y) },
         style = style,
-        text  = ui_icon_str(icon),
+        text  = font.icon_str(icon),
     })
     return sig
 }
@@ -126,7 +127,7 @@ Dock_Tab_Action :: enum u32 {
 
 @(private = "file", require_results)
 dock_tab_menu :: proc(kit: UI_Kit, tab_row_id: base.Id, can_close, is_alone, is_maximized: bool, desc: Dock_UI_Desc) -> Dock_Tab_Action {
-    item :: proc(action: Dock_Tab_Action, label: string, icon: UI_Icon, enabled: bool) -> Kit_Menu_Item {
+    item :: proc(action: Dock_Tab_Action, label: string, icon: font.Icon, enabled: bool) -> Kit_Menu_Item {
         return { id = u32(action), label = label, icon = icon, flags = {} if enabled else { .Disabled } }
     }
     items := [?]Kit_Menu_Item{

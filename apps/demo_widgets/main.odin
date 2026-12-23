@@ -6,6 +6,7 @@ import "core:slice"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
+import "../../framework/font"
 
 // =================================================================================================
 // Demo: every widget
@@ -223,7 +224,7 @@ demo_run :: proc(host: ^fw.App, state: ^Widgets_Demo_State, command: Demo_Comman
 }
 
 demo_menus_card :: proc(kit: fw.UI_Kit, state: ^Widgets_Demo_State) -> (command: Demo_Command) {
-	item :: proc(command: Demo_Command, label: string, shortcut := "", icon: fw.UI_Icon = nil, checked := false, disabled := false) -> fw.Kit_Menu_Item {
+	item :: proc(command: Demo_Command, label: string, shortcut := "", icon: font.Icon = nil, checked := false, disabled := false) -> fw.Kit_Menu_Item {
 		flags: fw.Kit_Menu_Item_Flags
 		if checked  do flags += {.Checked}
 		if disabled do flags += {.Disabled}

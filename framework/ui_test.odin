@@ -357,30 +357,3 @@ test_canvas_is_exact_an_hour_in_at_one_ns_per_px :: proc(t: ^testing.T) {
     lo_px, hi_px, visible := canvas_span_px(m, .Row, 0, HOUR_NS * 2) // Cut near the edges
     testing.expect(t, visible && lo_px == -64 && hi_px == 664)
 }
-
-@(test)
-test_glyph_atlas_grows_and_keeps_its_glyphs :: proc(t: ^testing.T) {
-    text_state: Text_State
-    text_init(&text_state)
-    defer text_shutdown(&text_state)
-    prims: base.Prim_Buffer
-    base.prim_init(&prims, 256)
-    defer base.prim_shutdown(&prims)
-
-    atlas := &text_state.atlas_packer
-    first_px: [2]f32
-    for size_idx in 0 ..< 60 {
-        base.prim_reset(&prims)
-        _ = text_draw(&text_state, &prims, { 0, 10 }, 40 + f32(size_idx), 0, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", {}, .Sans_600)
-        if size_idx == 0 do first_px = prims.items[0].uv_rect.xy * f32(atlas.width_px)
-        if atlas.width_px > base.GLYPH_ATLAS_SIZE_START_PX do break
-    }
-    testing.expect_value(t, atlas.width_px, base.GLYPH_ATLAS_SIZE_START_PX * 2)
-
-    // The very first glyph is still at its pixels, so drawing it again rasterizes nothing.
-    glyph_count := text_state.glyph_cache_count
-    base.prim_reset(&prims)
-    _ = text_draw(&text_state, &prims, { 0, 10 }, 40, 0, "A", {}, .Sans_600)
-    testing.expect_value(t, text_state.glyph_cache_count, glyph_count)
-    testing.expect_value(t, prims.items[0].uv_rect.xy * f32(atlas.width_px), first_px)
-}
