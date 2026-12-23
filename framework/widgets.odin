@@ -394,7 +394,7 @@ kit_button_box :: proc(
     style.text_vcentered   = desc.align_left
     style.text_offset_y_lp = 1.0 if sig.active else 0
 
-    if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.rect, desc.tooltip)
+    if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.prev_rect, desc.tooltip)
 
     height_lp := theme.control_h_lp[desc.size]
     _ = ui_push_box(kit.ui, {
@@ -558,11 +558,11 @@ kit_text_field_raw :: proc(
         text   = placeholder if is_empty else shown_text,
     })
 
-    if is_editing && sig.rect.width_px > 0 {
-        inner_left  := sig.rect.x_px + pad_x * scale
-        inner_right := max(sig.rect.x_px + sig.rect.width_px - pad_x * scale, inner_left)
-        inner_top   := sig.rect.y_px + 4.0 * scale
-        inner_h     := max(sig.rect.height_px - 8.0 * scale, 2.0)
+    if is_editing && sig.prev_rect.width_px > 0 {
+        inner_left  := sig.prev_rect.x_px + pad_x * scale
+        inner_right := max(sig.prev_rect.x_px + sig.prev_rect.width_px - pad_x * scale, inner_left)
+        inner_top   := sig.prev_rect.y_px + 4.0 * scale
+        inner_h     := max(sig.prev_rect.height_px - 8.0 * scale, 2.0)
         font_phys   := font_lp * scale
 
         if ed.cursor != ed.mark {
@@ -1184,8 +1184,8 @@ kit_slider :: proc(
         flags := UI_Box_Flags{ .Clickable, .Draggable, .Focusable }
         id    := ui_id_from_string(ui, id_str, loc)
         sig   := ui_interact(ui, id, flags)
-        if sig.active && sig.rect.width_px > 1.0 {
-            norm_f := clamp(f64(ui.input.mouse_pos_px.x - sig.rect.x_px) / f64(sig.rect.width_px), 0.0, 1.0)
+        if sig.active && sig.prev_rect.width_px > 1.0 {
+            norm_f := clamp(f64(ui.input.mouse_pos_px.x - sig.prev_rect.x_px) / f64(sig.prev_rect.width_px), 0.0, 1.0)
             offset_f := norm_f * (max_f - min_f)
             if step > 0 do offset_f = math.round(offset_f / step) * step
             if kit_value_set(ui, value, min_f + offset_f, min_val, max_val) do changed = true
@@ -1216,10 +1216,10 @@ kit_slider :: proc(
                     })
                 }
             }
-            if sig.rect.width_px > 0 {
+            if sig.prev_rect.width_px > 0 {
                 thumb_sz := 14.0 * scale
-                thumb_x  := sig.rect.x_px + norm * sig.rect.width_px - thumb_sz * 0.5
-                thumb_y  := sig.rect.y_px + (sig.rect.height_px - thumb_sz) * 0.5
+                thumb_x  := sig.prev_rect.x_px + norm * sig.prev_rect.width_px - thumb_sz * 0.5
+                thumb_y  := sig.prev_rect.y_px + (sig.prev_rect.height_px - thumb_sz) * 0.5
                 _ = ui_push_box(ui, {
                     id            = ui_id_from_string(ui, "__sthumb"),
                     flags         = { .Floating, .Draw_Background, .Draw_Border } | ({ .Focus_Ring } if sig.focus_visible else {}),
@@ -1339,7 +1339,7 @@ kit_dropdown :: proc(
     if sig.focused && !opens && ui.menu.id != drop_id {
         opens = input_consume_key_press(ui.events, .Down) || input_consume_key_press(ui.events, .Up)
     }
-    if opens do kit_menu_open(ui, drop_id, sig.rect, by_mouse = false, cursor = cur_idx)
+    if opens do kit_menu_open(ui, drop_id, sig.prev_rect, by_mouse = false, cursor = cur_idx)
     is_open := ui.menu.id == drop_id
 
     // As wide as the widest option, so picking does not move it.
@@ -1388,7 +1388,7 @@ kit_dropdown :: proc(
     for option, idx in options {
         items[idx] = { id = u32(idx + 1), label = option, flags = { .Checked } if idx == cur_idx else {} }
     }
-    picked := int(kit_menu(kit, drop_id, items, sig.rect.width_px, KIT_DROPDOWN_MAX_H_LP * scale)) - 1
+    picked := int(kit_menu(kit, drop_id, items, sig.prev_rect.width_px, KIT_DROPDOWN_MAX_H_LP * scale)) - 1
     if picked < 0 do return false
 
     changed   = picked != selected^

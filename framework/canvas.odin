@@ -117,7 +117,7 @@ canvas_input :: proc(ui: ^UI_State, id: UI_Id, view: ^Canvas_View, desc: Canvas_
     assert(desc.zoom_min > 0 && desc.zoom_max > desc.zoom_min, "Canvas_Desc needs zoom_min and zoom_max")
     sig := ui_interact(ui, id, CANVAS_FLAGS)
     for &zoom in view.lp_per_unit do if zoom == 0 do zoom = 1
-    if sig.rect.width_px <= 0 || sig.rect.height_px <= 0 {
+    if sig.prev_rect.width_px <= 0 || sig.prev_rect.height_px <= 0 {
         if _, laid_out := ui_last_rect(ui, id); !laid_out do ui_request_redraw(ui) // The app can only fit once there is a size
         return sig
     }
@@ -127,7 +127,7 @@ canvas_input :: proc(ui: ^UI_State, id: UI_Id, view: ^Canvas_View, desc: Canvas_
 
     if sig.pressed {
         view.panning = sig.button == .Middle || (sig.button == .Left && (desc.left_pans || .Space in ui.input.key_down))
-        view.grab    = canvas_to_world(canvas_map(view^, sig.rect, scale), sig.drag_start_px)
+        view.grab    = canvas_to_world(canvas_map(view^, sig.prev_rect, scale), sig.drag_start_px)
     } else if !sig.active && !sig.released {
         view.panning = false
     }
@@ -135,14 +135,14 @@ canvas_input :: proc(ui: ^UI_State, id: UI_Id, view: ^Canvas_View, desc: Canvas_
     wheel := sig.wheel
     if wheel.y != 0 && (!desc.wheel_scrolls || ui_primary_modifier() in ui.input.modifiers) {
         axes   := desc.zoom_axes if desc.zoom_axes != {} else { .Row, .Col }
-        anchor := canvas_to_world(canvas_map(view^, sig.rect, scale), ui.input.mouse_pos_px)
+        anchor := canvas_to_world(canvas_map(view^, sig.prev_rect, scale), ui.input.mouse_pos_px)
         factor := math.pow(CANVAS_ZOOM_PER_NOTCH, f64(wheel.y))
         for axis in axes {
             zoom  := view.lp_per_unit[int(axis)]
             factor = clamp(factor, desc.zoom_min / zoom, desc.zoom_max / zoom)
         }
         for axis in axes do view.lp_per_unit[int(axis)] *= factor
-        canvas_hold(view, sig.rect, scale, anchor, ui.input.mouse_pos_px)
+        canvas_hold(view, sig.prev_rect, scale, anchor, ui.input.mouse_pos_px)
         wheel.y = 0
     }
     if wheel != {} {
@@ -153,7 +153,7 @@ canvas_input :: proc(ui: ^UI_State, id: UI_Id, view: ^Canvas_View, desc: Canvas_
 
     // Last, so the point stays under the pointer even if the wheel turned during the drag.
     if view.panning && (sig.dragging || sig.released) {
-        canvas_hold(view, sig.rect, scale, view.grab, sig.drag_start_px + sig.drag_total_px)
+        canvas_hold(view, sig.prev_rect, scale, view.grab, sig.drag_start_px + sig.drag_total_px)
         ui.desired_cursor = .Hand
     }
 

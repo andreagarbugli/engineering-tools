@@ -318,7 +318,7 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
         rig_end(rig)
     }
     holds :: proc(scene: Scene, world: [2]f64, pos_px: [2]f32) -> bool {
-        off := canvas_to_world(canvas_map(scene.view, scene.sig.rect, 1), pos_px) - world
+        off := canvas_to_world(canvas_map(scene.view, scene.sig.prev_rect, 1), pos_px) - world
         return abs(off.x) < 1e-6 && abs(off.y) < 1e-6
     }
     rig := rig_make()
@@ -327,7 +327,7 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
     from, to := [2]f32{ 300, 250 }, [2]f32{ 410, 180 }
     rig_move(rig, from)
     for _ in 0 ..< 2 do frame(rig, &scene)
-    held := canvas_to_world(canvas_map(scene.view, scene.sig.rect, 1), from)
+    held := canvas_to_world(canvas_map(scene.view, scene.sig.prev_rect, 1), from)
 
     // Pan, and zoom while panning
     rig_button(rig, from, true, .Middle)

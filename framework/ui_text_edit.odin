@@ -432,7 +432,7 @@ ui_text_edit_step :: proc(
 		}
 
 		init_len := min(len(initial_text), max_len)
-		by_mouse  = !ui.focus_by_keyboard && ui_rect_contains(sig.rect, ui.active_drag_start_px)
+		by_mouse  = !ui.focus_by_keyboard && ui_rect_contains(sig.prev_rect, ui.active_drag_start_px)
 		edit^ = UI_Text_Edit_State{
 			id        = id,
 			len       = init_len,
@@ -453,10 +453,10 @@ ui_text_edit_step :: proc(
 	leaving       := owned && (!sig.focused || stepping_away || ui.text_edit_blur)
 
 	res.editing = true
-	text_x0_px := sig.rect.x_px + pad_x_lp * scale
+	text_x0_px := sig.prev_rect.x_px + pad_x_lp * scale
 
 	// Click, double click = word, triple click = all, drag
-	if (sig.pressed || by_mouse) && sig.rect.width_px > 0 {
+	if (sig.pressed || by_mouse) && sig.prev_rect.width_px > 0 {
 		rel_x := ui.active_drag_start_px.x - text_x0_px + edit.scroll_x_px
 		pos   := ui_text_byte_for_x(ui, font_px, ui_text_edit_string(edit), rel_x, font_id)
 		if ui.input.click_count >= 3 {
@@ -471,7 +471,7 @@ ui_text_edit_step :: proc(
 			}
 		}
 		ui.needs_redraw = true
-	} else if sig.dragging && sig.rect.width_px > 0 && ui.input.click_count <= 1 {
+	} else if sig.dragging && sig.prev_rect.width_px > 0 && ui.input.click_count <= 1 {
 		rel_x := ui.input.mouse_pos_px.x - text_x0_px + edit.scroll_x_px
 		edit.cursor = ui_text_byte_for_x(ui, font_px, ui_text_edit_string(edit), rel_x, font_id)
 	}
@@ -629,7 +629,7 @@ ui_text_edit_step :: proc(
 	}
 
 	// Keep the caret in view.
-	inner_w_px := max(sig.rect.width_px - pad_x_lp * 2 * scale, 1.0)
+	inner_w_px := max(sig.prev_rect.width_px - pad_x_lp * 2 * scale, 1.0)
 	caret_x_px := ui_text_x_for_byte(ui, font_px, ui_text_edit_string(edit), edit.cursor, font_id)
 	if caret_x_px - edit.scroll_x_px > inner_w_px - 2 * scale {
 		edit.scroll_x_px = caret_x_px - (inner_w_px - 2 * scale)
@@ -639,8 +639,8 @@ ui_text_edit_step :: proc(
 	edit.scroll_x_px = max(edit.scroll_x_px, 0)
 
 	ui.text_input_active    = true
-	ui.text_input_pos_px    = { sig.rect.x_px + pad_x_lp * scale + caret_x_px - edit.scroll_x_px, sig.rect.y_px }
-	ui.text_input_height_px = sig.rect.height_px
+	ui.text_input_pos_px    = { sig.prev_rect.x_px + pad_x_lp * scale + caret_x_px - edit.scroll_x_px, sig.prev_rect.y_px }
+	ui.text_input_height_px = sig.prev_rect.height_px
 
 	res.text = ui_text_edit_string(edit)
 	return res

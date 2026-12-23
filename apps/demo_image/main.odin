@@ -178,14 +178,14 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 		}
 
 		view_sig := fw.canvas_input(ui, view_id, &state.view, VIEWER_CANVAS)
-		is_ready := has_tex && view_sig.rect.width_px > 0 && view_sig.rect.height_px > 0
+		is_ready := has_tex && view_sig.prev_rect.width_px > 0 && view_sig.prev_rect.height_px > 0
 		if is_ready {
 			if !state.view.moved {
 				fit_desc         := VIEWER_CANVAS
 				fit_desc.zoom_max = VIEWER_FIT_ZOOM_MAX
-				fw.canvas_fit(&state.view, view_sig.rect, ui.dpi_scale, fit_desc, {}, size_texels)
+				fw.canvas_fit(&state.view, view_sig.prev_rect, ui.dpi_scale, fit_desc, {}, size_texels)
 			}
-			m := fw.canvas_map(state.view, view_sig.rect, ui.dpi_scale)
+			m := fw.canvas_map(state.view, view_sig.prev_rect, ui.dpi_scale)
 			for axis in 0 ..< 2 {
 				keep := VIEWER_KEEP_LP / state.view.lp_per_unit[axis]
 				state.view.origin[axis] = clamp(state.view.origin[axis], keep - f64(m.size_px[axis]) / m.px_per_unit[axis], size_texels[axis] - keep)

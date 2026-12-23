@@ -640,16 +640,16 @@ kit_code_editor :: proc(
 	menu_moves_caret           := right_clicked && state.cursor_byte == state.mark_byte // Else it is for the selection
 
 	// Click, double click = word, triple click = line, drag
-	if (signal.pressed || signal.dragging || menu_moves_caret) && signal.rect.width_px > 0 {
+	if (signal.pressed || signal.dragging || menu_moves_caret) && signal.prev_rect.width_px > 0 {
 		// Past the edge: keep scrolling and selecting while the button is held.
-		edge_y_px  := clamp(ui.input.mouse_pos_px.y, signal.rect.y_px, signal.rect.y_px + signal.rect.height_px - 1)
+		edge_y_px  := clamp(ui.input.mouse_pos_px.y, signal.prev_rect.y_px, signal.prev_rect.y_px + signal.prev_rect.height_px - 1)
 		outside_px := ui.input.mouse_pos_px.y - edge_y_px
 		if signal.dragging && outside_px != 0 {
 			ui_scroll_set_y(ui, editor_id, scroll_y_px + outside_px * CODE_DRAG_SCROLL_PER_S * ui.dt_s)
 			ui.animating = true
 		}
-		rel_x_px    := ui.input.mouse_pos_px.x - (signal.rect.x_px + content_x0_d) + scroll_x_px
-		rel_y_px    := edge_y_px - signal.rect.y_px + scroll_y_px
+		rel_x_px    := ui.input.mouse_pos_px.x - (signal.prev_rect.x_px + content_x0_d) + scroll_x_px
+		rel_y_px    := edge_y_px - signal.prev_rect.y_px + scroll_y_px
 		target_line := clamp(int(math.floor(rel_y_px / max(line_height_px, 1.0))), 0, line_count - 1)
 
 		line_start, line_end, line_text := code_line_read(&state.buf, target_line)

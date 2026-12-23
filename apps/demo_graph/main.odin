@@ -46,7 +46,7 @@ main :: proc() {
 					style = {fill_color = kit.theme.well},
 				},
 			) {
-				m := fw.canvas_map(state.canvas_view, sig.rect, ui.dpi_scale)
+				m := fw.canvas_map(state.canvas_view, sig.prev_rect, ui.dpi_scale)
 				mouse := fw.canvas_to_world(m, ui.input.mouse_pos_px)
 				fw.kit_mono_f(kit, "mouse:  (%.1f, %.1f)", mouse.x, mouse.y)
 				fw.kit_mono_f(

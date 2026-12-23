@@ -372,7 +372,7 @@ kit_menu :: proc(kit: UI_Kit, menu_id: UI_Id, items: []Kit_Menu_Item, min_w_px: 
                 // Also a press on the menu bar, dragged down here and let go
                 let_go := sig.clicked
                 if sig.hovered && !let_go {
-                    r := sig.rect
+                    r := sig.prev_rect
                     _, _, let_go = input_consume_mouse_button_in_rect(ui.events, ui.window, .Left, false, { r.x_px, r.y_px }, { r.x_px + r.width_px, r.y_px + r.height_px })
                 }
                 if let_go && menu_can_pick(&item) {
@@ -507,9 +507,9 @@ kit_menu_bar :: proc(kit: UI_Kit, id_str: string, menus: []Kit_Menu, loc := #cal
         for menu, idx in menus {
             ids[idx] = ui_id_from_int(ui, "__title", idx)
             sig     := ui_interact(ui, ids[idx], { .Clickable })
-            rects[idx] = sig.rect
+            rects[idx] = sig.prev_rect
             if sig.pressed {
-                kit_menu_open(ui, ids[idx], sig.rect)
+                kit_menu_open(ui, ids[idx], sig.prev_rect)
                 ui.active_id = UI_ID_NIL // The menu gets the button-up, wherever it happens
             }
             if ui.menu.id == ids[idx] do open = idx

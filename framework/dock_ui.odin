@@ -75,7 +75,7 @@ dock_strip_button :: proc(
     flags := UI_Box_Flags{ .Draw_Text }
     if !disabled do flags += { .Clickable }
     sig := ui_interact(kit.ui, id, flags)
-    if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.rect, tooltip)
+    if sig.hovered do kit_tooltip_offer(kit.ui, id, sig.prev_rect, tooltip)
     style, parts := kit_control_style(kit.theme, .Ghost, kit_control_state(sig, selected, disabled))
     style.radii_lp      = radii_all(kit.theme.radius_item_lp)
     style.font_id       = .Icons
@@ -389,7 +389,7 @@ kit_dock_group :: proc(
                 case .Scroll_And_Menu:
                     ovf_id  := ui_id_from_int(ui, "dock_ovf", int(group_idx))
                     ovf_sig := dock_strip_button(kit, ovf_id, .Chevron_Down, { 20, 20 }, ui.menu.id == ovf_id, tooltip = "All tabs")
-                    if ovf_sig.clicked do kit_menu_open(ui, ovf_id, ovf_sig.rect, by_mouse = false, align = .End, cursor = group.active_tab)
+                    if ovf_sig.clicked do kit_menu_open(ui, ovf_id, ovf_sig.prev_rect, by_mouse = false, align = .End, cursor = group.active_tab)
                     if ui.menu.id == ovf_id {
                         items := make([]Kit_Menu_Item, group.tab_count, context.temp_allocator)
                         for &item, tab_idx in items {
@@ -429,7 +429,7 @@ kit_dock_group :: proc(
                 add_sig  := dock_strip_button(kit, ui_id_from_int(ui, "dock_add", int(group_idx)), .Plus, { 22, 20 }, add_open, icon_lp = 13.5, tooltip = "Add a view")
                 if add_sig.clicked {
                     dock.add_popup_group  = group_idx
-                    dock.add_popup_anchor = add_sig.rect
+                    dock.add_popup_anchor = add_sig.prev_rect
                     changed = true
                 }
             }

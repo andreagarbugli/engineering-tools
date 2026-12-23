@@ -118,7 +118,7 @@ UI_Box_Flag :: enum u32 {
 UI_Box_Flags :: bit_set[UI_Box_Flag; u32]
 
 UI_Signal :: struct {
-    rect:           UI_Rect, // Last frame's
+    prev_rect:      UI_Rect, // What the user saw: this frame's exists only after layout, see custom_draw
     hovered:        bool,    // Topmost control under the mouse
     hovered_within: bool,    // ... or one of its children is
     active:         bool,
@@ -1303,7 +1303,7 @@ ui_focusable :: proc(ui: ^UI_State, id: UI_Id) -> (focused: bool) {
 @(require_results)
 ui_interact :: proc(ui: ^UI_State, id: UI_Id, flags: UI_Box_Flags) -> UI_Signal {
     rect, hit_rect, has_rect := ui_cache_get_entry(ui, id)
-    sig := UI_Signal{ rect = rect }
+    sig := UI_Signal{ prev_rect = rect }
 
     focusable := .Focusable in flags
     if focusable do _ = ui_focusable(ui, id)
