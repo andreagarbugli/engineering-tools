@@ -8,6 +8,7 @@ import "base"
 import "platform"
 import "gfx"
 import "font"
+import "ui"
 
 APP_OCCLUDED_WAIT_MS        :: 100
 APP_IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
@@ -34,11 +35,11 @@ App_Options :: bit_set[App_Option; u8]
 
 App_Desc :: struct {
     title:         string,
-    width:         UI_Size,         // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
-    height:        UI_Size,
+    width:         ui.Size,         // Zeroed (.Fit) -> the platform decides; .Percent and .Grow are of the free screen area
+    height:        ui.Size,
     options:       App_Options,
     prim_capacity: u32,             // 0 -> base.PRIM_COUNT_INTERACTIVE_MAX
-    ui:            UI_Desc,         // 0 -> default
+    ui:            ui.Desc,         // 0 -> default
     theme_kind:    Theme_Kind,      // Ignored if `theme` is set
     theme:         UI_Theme,
     fonts:         [font.Id][]byte, // Empty -> the built-in font
@@ -66,7 +67,7 @@ App :: struct {
     prims:             base.Prim_Buffer,
     text:              font.State,
     input:             base.Input_State,
-    ui:                UI_State,
+    ui:                ui.State,
     theme:             UI_Theme,
     window:            base.Window_Handle,
     debug_hud:         Debug_Hud_State,
@@ -154,7 +155,7 @@ app_recover_device :: proc(app: ^App) -> bool {
 
 // Logical px for the OS layer. 0 = the platform decides.
 @(private = "file", require_results)
-app_window_lp :: proc(size: UI_Size, free_lp: f32) -> f32 {
+app_window_lp :: proc(size: ui.Size, free_lp: f32) -> f32 {
     switch size.kind {
     case .Fit:      return 0
     case .Fixed_Lp: return size.value
@@ -176,8 +177,8 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
         app.theme = theme_make_dark() if desc.theme_kind == .Dark else theme_make_light()
     }
 
-    ui_init(&app.ui, desc.ui, allocator)
-    defer if !ok do ui_shutdown(&app.ui)
+    ui.init(&app.ui, desc.ui, allocator)
+    defer if !ok do ui.shutdown(&app.ui)
 
     if !platform.init(&app.os) do return false
     defer if !ok do platform.shutdown(&app.os)
@@ -195,7 +196,7 @@ app_init :: proc(app: ^App, desc: App_Desc, allocator := context.allocator) -> (
     })
     if !win_ok do return false
     app.window = win
-    app.ui.platform_io = UI_Platform_IO{
+    app.ui.platform_io = ui.Platform_IO{
         user_data     = app,
         clipboard_get = app_clipboard_get,
         clipboard_set = app_clipboard_set,
@@ -236,29 +237,29 @@ app_shutdown :: proc(app: ^App) {
     gfx.shutdown(&app.rhi)
     base.prim_shutdown(&app.prims)
     platform.shutdown(&app.os)
-    ui_shutdown(&app.ui)
+    ui.shutdown(&app.ui)
 }
 
 // Debug builds say on screen that a frame did not fit. The warning replaces the last shapes.
 @(private = "file")
 app_draw_drop_warning :: proc(app: ^App) {
-    prims, ui := &app.prims, &app.ui
-    if prims.dropped_count == 0 && ui.dropped_box_count == 0 do return
+    prims, ctx := &app.prims, &app.ui
+    if prims.dropped_count == 0 && ctx.dropped_box_count == 0 do return
 
-    text := fmt.tprintf("Too much for one frame: %d boxes missing (UI_Desc.box_capacity is %d)", ui.dropped_box_count, len(ui.boxes))
+    text := fmt.tprintf("Too much for one frame: %d boxes missing (ui.Desc.box_capacity is %d)", ctx.dropped_box_count, len(ctx.boxes))
     if prims.dropped_count > 0 {
         text = fmt.tprintf("Too much for one frame: %d shapes missing (App_Desc.prim_capacity is %d)", prims.dropped_count, len(prims.items))
     }
     prims.count = min(prims.count, u32(max(len(prims.items) - APP_DROP_WARNING_PRIMS, 0)))
 
-    scale   := ui.dpi_scale
+    scale   := ctx.dpi_scale
     font_px := 13.0 * scale
     pad_px  := 8.0 * scale
-    text_px := ui_measure_text(ui, font_px, text, .Sans_500)
+    text_px := ui.measure_text(ctx, font_px, text, .Sans_500)
     at_px   := [2]f32{ pad_px, f32(platform.window_get(&app.os, app.window).title_bar_height_px) + pad_px }
     fill    := app.theme.over
     base.prim_push(prims, { pos_px = at_px, size_px = text_px + pad_px * 2, radii_px = base.radii_all(4 * scale), fill_color = fill, kind = .Rect })
-    _ = ui_draw_text(ui, at_px + pad_px, font_px, base.color_more_readable(fill, base.rgba8(0, 0, 0, 255), base.rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
+    _ = ui.draw_text(ctx, at_px + pad_px, font_px, base.color_more_readable(fill, base.rgba8(0, 0, 0, 255), base.rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
 }
 
 // The user wants to close the window: Alt+F4, the close button or the taskbar. The app answers with app_quit, or not.
@@ -379,12 +380,12 @@ app_begin_frame :: proc(app: ^App) -> bool {
     if .Devtools_Allowed not_in app.flags do app.debug_hud.open = false
     effective_scale := win.dpi_scale * app.ui_zoom
     devtools_px     := devtools_begin_frame(app, win.client_width_px, effective_scale)
-    ui_begin_frame(
+    ui.begin_frame(
         &app.ui, app.window, &app.input, &app.os.events,
         win.client_width_px - devtools_px, win.client_height_px, effective_scale, dt_s,
     )
 
-    app.ui.boxes[UI_BOX_ROOT].clip_px.z += f32(devtools_px)
+    app.ui.boxes[ui.BOX_ROOT].clip_px.z += f32(devtools_px)
 
     app.flags += { .In_Frame }
     return true
@@ -412,7 +413,7 @@ app_end_frame :: proc(app: ^App, sync_interval: u32 = 1) {
         app.os.should_quit = true
     }
 
-    if ui_end_frame(&app.ui) {
+    if ui.end_frame(&app.ui) {
         app.os.needs_redraw = true
     }
     when ODIN_DEBUG do app_draw_drop_warning(app)

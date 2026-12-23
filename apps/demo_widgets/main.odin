@@ -7,6 +7,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/font"
+import "../../framework/ui"
 
 // =================================================================================================
 // Demo: every widget
@@ -31,7 +32,7 @@ Demo_Command :: enum u32 {
 	Open_Dialog,
 	Dark_Theme,
 	Flat_Style,
-	Bars_Auto_Hide, // In the order of fw.UI_Scrollbar_Mode
+	Bars_Auto_Hide, // In the order of ui.Scrollbar_Mode
 	Bars_Overlay,
 	Bars_Gutter,
 	Add_Clicks,
@@ -44,7 +45,7 @@ Widgets_Demo_State :: struct {
 	flat_style:       bool,
 	scrollbar_idx:    int,
 	click_count:      int,
-	overflow_mode:    fw.UI_Text_Overflow,
+	overflow_mode:    ui.Text_Overflow,
 	show_modal:       bool,
 	switch_a:         bool,
 	switch_b:         bool,
@@ -161,7 +162,7 @@ demo_render_rtt_scope :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	if state.tex_rtt_scope == gfx.TEXTURE_NIL do return
 	if state.animate_rtt {
 		state.rtt_phase_rad += host.ui.dt_s * 3.0
-		fw.ui_request_redraw(&host.ui)
+		ui.request_redraw(&host.ui)
 	}
 
 	SEGMENTS :: 48
@@ -252,9 +253,9 @@ demo_menus_card :: proc(kit: fw.UI_Kit, state: ^Widgets_Demo_State) -> (command:
 	}, context.temp_allocator)
 	menus := [?]fw.Kit_Menu{{"Demo", demo}, {"View", view}}
 
-	if fw.kit_card(kit, {id = "menus_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+	if fw.kit_card(kit, {id = "menus_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
 		fw.kit_heading(kit, "Menus, Right Click & Icon Buttons", 13.0)
-		if fw.kit_row(kit, {id = "menus_row", width = fw.size_grow(), gap_lp = 4, cross_align = .Center}) {
+		if fw.kit_row(kit, {id = "menus_row", width = ui.size_grow(), gap_lp = 4, cross_align = .Center}) {
 			if picked := fw.kit_menu_bar(kit, "demo_menus", menus[:]); picked != 0 do command = Demo_Command(picked)
 			fw.kit_spacer(kit)
 			fw.kit_mono_f(kit, "Last: %v", state.last_command, tone = .Accent)
@@ -262,8 +263,8 @@ demo_menus_card :: proc(kit: fw.UI_Kit, state: ^Widgets_Demo_State) -> (command:
 			if fw.kit_icon_button(kit, "ib_theme", .Sun if state.dark_theme else .Moon, {variant = .Ghost, size = .Sm, tooltip = "Dark theme (Ctrl+T)"}).clicked do command = .Dark_Theme
 			if fw.kit_icon_button(kit, "ib_reset", .Reset, {variant = .Ghost, size = .Sm, disabled = state.click_count == 0, tooltip = "Reset clicks"}).clicked do command = .Reset_Clicks
 		}
-		target_id := fw.ui_id_from_string(kit.ui, "right_click")
-		if fw.kit_well(kit, {id_override = target_id, width = fw.size_grow(), pad_lp = {12, 14}, cross_align = .Center}) {
+		target_id := ui.id_from_string(kit.ui, "right_click")
+		if fw.kit_well(kit, {id_override = target_id, width = ui.size_grow(), pad_lp = {12, 14}, cross_align = .Center}) {
 			fw.kit_label(kit, "Right click here: the same items as in the Demo menu", .Secondary)
 		}
 		if picked := fw.kit_context_menu(kit, target_id, demo); picked != 0 do command = Demo_Command(picked)
@@ -282,7 +283,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		fw.theme_apply_flat(&theme)
 	}
 	host.theme = theme
-	host.ui.scrollbar_mode = fw.UI_Scrollbar_Mode(state.scrollbar_idx)
+	host.ui.scrollbar_mode = ui.Scrollbar_Mode(state.scrollbar_idx)
 
 	kit := fw.app_kit(host)
 	demo_render_rtt_scope(host, state)
@@ -291,8 +292,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 	if base.input_consume_key_press(&host.os.events, .D, {.Ctrl}) do command = .Open_Dialog
 	if base.input_consume_key_press(&host.os.events, .T, {.Ctrl}) do command = .Dark_Theme
 
-	if fw.kit_scroll_col(kit, {id = "gallery", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {20, 16}, gap_lp = 14}) {
-		if fw.kit_row(kit, {id = "hdr", width = fw.size_grow(), gap_lp = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
+	if fw.kit_scroll_col(kit, {id = "gallery", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {20, 16}, gap_lp = 14}) {
+		if fw.kit_row(kit, {id = "hdr", width = ui.size_grow(), gap_lp = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
 			fw.kit_heading(kit, "Core Widgets Gallery", 18.0)
 			fw.kit_spacer(kit)
 			sb_modes := [?]string{"Auto-Hide", "Overlay", "Gutter"}
@@ -304,13 +305,13 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 
-		if fw.kit_row(kit, {id = "row_top", width = fw.size_grow(), gap_lp = 14}) {
-			if fw.kit_card(kit, {id = "buttons_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+		if fw.kit_row(kit, {id = "row_top", width = ui.size_grow(), gap_lp = 14}) {
+			if fw.kit_card(kit, {id = "buttons_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
 				fw.kit_heading(kit, "Buttons (4 Variants x 3 Sizes)", 13.0)
 				sizes := [?]fw.Kit_Size{.Sm, .Md, .Lg}
 				size_names := [?]string{"Sm", "Md", "Lg"}
 				for size_idx in 0 ..< len(sizes) {
-					if fw.kit_row(kit, {id = fmt.tprintf("sz_%d", size_idx), width = fw.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+					if fw.kit_row(kit, {id = fmt.tprintf("sz_%d", size_idx), width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_mono(kit, size_names[size_idx], .Dim, 11.0)
 						if fw.kit_button_f(kit, "Primary###p_%d", size_idx, desc = {variant = .Primary, size = sizes[size_idx]}).clicked {
 							state.click_count += 1
@@ -326,17 +327,17 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 						}
 					}
 				}
-				if fw.kit_row(kit, {id = "switches_row", width = fw.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
+				if fw.kit_row(kit, {id = "switches_row", width = ui.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
 					fw.kit_switch(kit, "Feature A", &state.switch_a)
 					fw.kit_switch(kit, "Feature B", &state.switch_b)
 					fw.kit_mono_f(kit, "Clicks: %d", state.click_count, tone = .Accent)
 				}
 			}
 
-			if fw.kit_card(kit, {id = "typo_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 8}) {
+			if fw.kit_card(kit, {id = "typo_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 8}) {
 				fw.kit_heading(kit, "Typography & Text Overflow", 13.0)
-				if fw.kit_row(kit, {id = "ovf_bar", width = fw.size_grow(), gap_lp = 4, flags = {.Wrap_Children}}) {
-					modes := [?]fw.UI_Text_Overflow{.Wrap_Word, .Wrap_Char, .Ellipsis, .Ellipsis_Middle, .Clip}
+				if fw.kit_row(kit, {id = "ovf_bar", width = ui.size_grow(), gap_lp = 4, flags = {.Wrap_Children}}) {
+					modes := [?]ui.Text_Overflow{.Wrap_Word, .Wrap_Char, .Ellipsis, .Ellipsis_Middle, .Clip}
 					names := [?]string{"Wrap Word", "Wrap Char", "Ellipsis", "Mid Ellipsis", "Clip"}
 					for mode_idx in 0 ..< len(modes) {
 						if fw.kit_button(kit, names[mode_idx], {variant = .Ghost, size = .Sm, selected = state.overflow_mode == modes[mode_idx]}).clicked {
@@ -344,7 +345,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 						}
 					}
 				}
-				if fw.kit_well(kit, {id = "ovf_well", width = fw.size_grow(), pad_lp = {10, 8}, flags = {.Clip_Children}}) {
+				if fw.kit_well(kit, {id = "ovf_well", width = ui.size_grow(), pad_lp = {10, 8}, flags = {.Clip_Children}}) {
 					fw.kit_paragraph(
 						kit,
 						"C:/Projects/Automation/TSN/Schedules/Line_04_HighPriority_Deterministic_Cycle_2026.yang — resize the window to inspect live multi-pass text overflow.",
@@ -361,8 +362,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 		if picked := demo_menus_card(kit, state); picked != .None do command = picked
 
-		if fw.kit_card(kit, {id = "tier1_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
-			if fw.kit_row(kit, {id = "tier1_hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
+		if fw.kit_card(kit, {id = "tier1_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+			if fw.kit_row(kit, {id = "tier1_hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_heading(kit, "Tier-1 Atomic Controls", 13.0)
 				fw.kit_badge(kit, "NEUTRAL", .Neutral)
 				fw.kit_badge(kit, "ACCENT", .Accent)
@@ -376,8 +377,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 			fw.kit_divider(kit, "SELECTION & VALUES")
 
-			if fw.kit_row(kit, {id = "tier1_cols", width = fw.size_grow(), gap_lp = 16}) {
-				if fw.kit_col(kit, {id = "t1_left", width = fw.size_grow(), gap_lp = 8, flags = {.Clip_Children}}) {
+			if fw.kit_row(kit, {id = "tier1_cols", width = ui.size_grow(), gap_lp = 16}) {
+				if fw.kit_col(kit, {id = "t1_left", width = ui.size_grow(), gap_lp = 8, flags = {.Clip_Children}}) {
 					all_checked := state.check_alpha && state.check_beta
 					some_checked := state.check_alpha != state.check_beta
 					master := all_checked
@@ -385,25 +386,25 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 						state.check_alpha = master
 						state.check_beta  = master
 					}
-					if fw.kit_row(kit, {id = "sub_chks", width = fw.size_grow(), pad_lp = {16, 0}, gap_lp = 12, flags = {.Wrap_Children}}) {
+					if fw.kit_row(kit, {id = "sub_chks", width = ui.size_grow(), pad_lp = {16, 0}, gap_lp = 12, flags = {.Wrap_Children}}) {
 						fw.kit_checkbox(kit, "Channel Alpha", &state.check_alpha)
 						fw.kit_checkbox(kit, "Channel Beta", &state.check_beta)
 					}
 
 					seg_opts := [?]string{"Fast", "Balanced", "Precise"}
-					if fw.kit_row(kit, {id = "seg_row", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
+					if fw.kit_row(kit, {id = "seg_row", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_label(kit, "Solver Mode", .Secondary)
 						_ = fw.kit_segmented(kit, "solver_seg", seg_opts[:], &state.segment_idx)
 					}
 
 					dd_opts := [?]string{"Strict Priority", "TAS 802.1Qbv", "CBS 802.1Qav", "ATS 802.1Qcr"}
-					if fw.kit_row(kit, {id = "dd_row", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
+					if fw.kit_row(kit, {id = "dd_row", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = {.Wrap_Children}}) {
 						fw.kit_label(kit, "Traffic Shaper", .Secondary)
-						_ = fw.kit_dropdown(kit, "shaper_dd", dd_opts[:], &state.dropdown_idx, fw.size_lp(160))
+						_ = fw.kit_dropdown(kit, "shaper_dd", dd_opts[:], &state.dropdown_idx, ui.size_lp(160))
 					}
 				}
 
-				if fw.kit_col(kit, {id = "t1_right", width = fw.size_grow(), gap_lp = 8, flags = {.Clip_Children}}) {
+				if fw.kit_col(kit, {id = "t1_right", width = ui.size_grow(), gap_lp = 8, flags = {.Clip_Children}}) {
 					fw.kit_paragraph(kit, "Generic Float Slider (f32: 0.0 .. 1.0)", .Dim)
 					_ = fw.kit_slider(kit, "load_slider", &state.slider_val, f32(0.0), f32(1.0), "%.2f")
 
@@ -418,8 +419,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 			}
 		}
 
-		if fw.kit_row(kit, {id = "row_bot", width = fw.size_grow(), gap_lp = 14}) {
-			if fw.kit_card(kit, {id = "inputs_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 8}) {
+		if fw.kit_row(kit, {id = "row_bot", width = ui.size_grow(), gap_lp = 14}) {
+			if fw.kit_card(kit, {id = "inputs_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 8}) {
 				fw.kit_heading(kit, "Collapsible Sections & Inputs", 13.0)
 				if fw.kit_section(kit, "Basic Fields", &state.section_inputs) {
 					fw.kit_paragraph(kit, "Text Field (UTF-8, Ctrl+Arrows, double-click select, clipboard)", .Dim)
@@ -434,44 +435,44 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				}
 			}
 
-			if fw.kit_card(kit, {id = "insp_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 8}) {
+			if fw.kit_card(kit, {id = "insp_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 8}) {
 				fw.kit_heading(kit, "Reflection Property Inspector", 13.0)
 				fw.kit_paragraph(kit, "Enum fields use kit_dropdown automatically!", .Dim)
 				_ = fw.kit_inspect_struct(kit, &state.device, "dev_cfg")
 			}
 		}
 
-		if fw.kit_card(kit, {id = "images_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
-			if fw.kit_row(kit, {id = "img_hdr", width = fw.size_grow(), gap_lp = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
+		if fw.kit_card(kit, {id = "images_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+			if fw.kit_row(kit, {id = "img_hdr", width = ui.size_grow(), gap_lp = 10, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_heading(kit, "Images, Tinted Icons & Offscreen Render-to-Texture (P1.4)", 13.0)
 				fw.kit_spacer(kit)
 				fw.kit_switch(kit, "Animate RTT", &state.animate_rtt)
 			}
-			if fw.kit_row(kit, {id = "img_strip", width = fw.size_grow(), gap_lp = 16, cross_align = .Center, flags = {.Wrap_Children}}) {
+			if fw.kit_row(kit, {id = "img_strip", width = ui.size_grow(), gap_lp = 16, cross_align = .Center, flags = {.Wrap_Children}}) {
 				if fw.kit_col(kit, {id = "img_grad_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_gradient), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 10, border_px = 1})
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_gradient), {width = ui.size_lp(64), height = ui.size_lp(64), radii_lp = 10, border_px = 1})
 					fw.kit_mono(kit, "Linear + Radius", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_pix_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_pixel_art), {width = fw.size_lp(64), height = fw.size_lp(64), radii_lp = 6, border_px = 1})
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_pixel_art), {width = ui.size_lp(64), height = ui.size_lp(64), radii_lp = 6, border_px = 1})
 					fw.kit_mono(kit, "Nearest 8x8", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_icons_col", gap_lp = 4, cross_align = .Center}) {
 					if fw.kit_row(kit, {id = "tinted_icons", gap_lp = 8, cross_align = .Center}) {
-						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.lime_line})
-						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.ok})
-						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = fw.size_lp(28), height = fw.size_lp(28), tint = kit.theme.over})
+						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = ui.size_lp(28), height = ui.size_lp(28), tint = kit.theme.lime_line})
+						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = ui.size_lp(28), height = ui.size_lp(28), tint = kit.theme.ok})
+						fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_icon_gear), {width = ui.size_lp(28), height = ui.size_lp(28), tint = kit.theme.over})
 					}
 					fw.kit_mono(kit, "Theme-Tinted Icons", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_nil_col", gap_lp = 4, cross_align = .Center}) {
-					fw.kit_image(kit, gfx.texture_image(&host.rhi, gfx.TEXTURE_NIL), {width = fw.size_lp(48), height = fw.size_lp(48), radii_lp = 6, border_px = 1})
+					fw.kit_image(kit, gfx.texture_image(&host.rhi, gfx.TEXTURE_NIL), {width = ui.size_lp(48), height = ui.size_lp(48), radii_lp = 6, border_px = 1})
 					fw.kit_mono(kit, "Nil Sentinel", .Dim, 10.5)
 				}
 				if fw.kit_col(kit, {id = "img_rtt_col", gap_lp = 4, cross_align = .Center}) {
 					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_rtt_scope), {
-						width        = fw.size_lp(f32(RTT_SCOPE_W_PX)),
-						height       = fw.size_lp(f32(RTT_SCOPE_H_PX)),
+						width        = ui.size_lp(f32(RTT_SCOPE_W_PX)),
+						height       = ui.size_lp(f32(RTT_SCOPE_H_PX)),
 						radii_lp     = 8,
 						border_px    = 1,
 						border_color = kit.theme.lit,
@@ -480,8 +481,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				}
 				if fw.kit_col(kit, {id = "img_kodak_col", gap_lp = 4, cross_align = .Center}) {
 					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_kodak_png), {
-						width     = fw.size_lp(180),
-						height    = fw.size_lp(120),
+						width     = ui.size_lp(180),
+						height    = ui.size_lp(120),
 						radii_lp  = 8,
 						border_px = 1,
 					})
@@ -489,8 +490,8 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 				}
 				if fw.kit_col(kit, {id = "img_dice_col", gap_lp = 4, cross_align = .Center}) {
 					fw.kit_image(kit, gfx.texture_image(&host.rhi, state.tex_dice_qoi), {
-						width     = fw.size_lp(160),
-						height    = fw.size_lp(120),
+						width     = ui.size_lp(160),
+						height    = ui.size_lp(120),
 						radii_lp  = 8,
 						border_px = 1,
 					})
@@ -514,11 +515,11 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 		}
 		modal_style := fw.style_popover(kit.theme)
 		modal_style.border_color = kit.theme.lime_line
-		if fw.ui_overlay(kit.ui, modal_rect, {id = "demo_modal", pad_lp = {16, 14}, gap_lp = 10, style = modal_style}, modal = true) {
+		if ui.overlay(kit.ui, modal_rect, {id = "demo_modal", pad_lp = {16, 14}, gap_lp = 10, style = modal_style}, modal = true) {
 			fw.kit_heading(kit, "Modal Overlay Active", 14.0)
 			fw.kit_paragraph(kit, "Background buttons and scrolling are occluded automatically while this modal is open. Press Esc or click Close.", .Secondary)
 			fw.kit_spacer(kit)
-			if fw.kit_row(kit, {id = "modal_btns", width = fw.size_grow(), gap_lp = 8}) {
+			if fw.kit_row(kit, {id = "modal_btns", width = ui.size_grow(), gap_lp = 8}) {
 				fw.kit_spacer(kit)
 				if fw.kit_button(kit, "Close", {variant = .Primary}).clicked {
 					state.show_modal = false
@@ -531,7 +532,7 @@ demo_widgets_frame :: proc(host: ^fw.App, state: ^Widgets_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width = fw.size_lp(1060), height = fw.size_lp(680), title = "Demo — Widgets Gallery", options = {.Quit_On_Escape}, devtools = .Always}) {
+	if !fw.app_init(&host, {width = ui.size_lp(1060), height = ui.size_lp(680), title = "Demo — Widgets Gallery", options = {.Quit_On_Escape}, devtools = .Always}) {
 		fmt.eprintln("demo_widgets: app_init failed")
 		return
 	}

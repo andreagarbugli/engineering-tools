@@ -12,6 +12,7 @@ import "core:strings"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
+import "../../framework/ui"
 
 // =================================================================================================
 // Project file: JSON with a line per stream and per line of script, so git shows what changed
@@ -262,17 +263,17 @@ QUESTION_SIZE_LP :: [2]f32{400, 132}
 studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	has_problem := app.problem.len > 0
 	if !has_problem && app.leaving == .None do return
-	ui, t := k.ui, k.theme
-	rect  := studio_centered_rect(ui, QUESTION_SIZE_LP)
-	title := base.text_buf_str(&app.problem_title) if has_problem else fmt.tprintf("Save the changes to %s?", project_name(app))
-	text  := base.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
+	ctx, t := k.ui, k.theme
+	rect   := studio_centered_rect(ctx, QUESTION_SIZE_LP)
+	title  := base.text_buf_str(&app.problem_title) if has_problem else fmt.tprintf("Save the changes to %s?", project_name(app))
+	text   := base.text_buf_str(&app.problem) if has_problem else "They are lost if you don't."
 
 	closes := false
-	if fw.ui_overlay(ui, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
+	if ui.overlay(ctx, rect, {id = "question", pad_lp = {18, 16}, gap_lp = 8, style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
 		fw.kit_heading(k, title, t.text_lp[.Body])
 		fw.kit_paragraph(k, text, .Secondary)
 		fw.kit_spacer(k)
-		if fw.kit_row(k, {id = "buttons", width = fw.size_grow(), gap_lp = 8, cross_align = .Center}) {
+		if fw.kit_row(k, {id = "buttons", width = ui.size_grow(), gap_lp = 8, cross_align = .Center}) {
 			fw.kit_spacer(k)
 			if has_problem {
 				if fw.kit_button(k, "OK", {variant = .Primary}).clicked do closes = true
@@ -283,14 +284,14 @@ studio_question_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 			}
 		}
 	}
-	if base.input_consume_key_press(ui.events, .Enter) {
+	if base.input_consume_key_press(ctx.events, .Enter) {
 		if has_problem do closes = true
 		else           do app.answer = .Save
 	}
-	if base.input_consume_key_press(ui.events, .Escape) do closes = true
+	if base.input_consume_key_press(ctx.events, .Escape) do closes = true
 	if closes {
 		if has_problem do app.problem = {}
 		else           do app.leaving = .None
 	}
-	if closes || app.answer != .None do fw.ui_request_redraw(ui)
+	if closes || app.answer != .None do ui.request_redraw(ctx)
 }

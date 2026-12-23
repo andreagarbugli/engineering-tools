@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/ui"
 
 // =================================================================================================
 // Architecture Demo 3: Typed Generational Slot-Map + Hot/Cold SoA + Sparse Selection Bitmask
@@ -90,8 +91,8 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	avg_load, overloaded := table_hot_scan(&state.tbl)
 	probe_valid          := table_valid(&state.tbl, state.pinned_probe)
 
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 18, 16 }, gap_lp = 10 }) {
-		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
+	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 10 }) {
+		if fw.kit_row(kit, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "3. Generational Slot-Map + Hot/Cold SoA + Bitmask Overlay", 15.0)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, fmt.tprintf("Live %d/%d", state.tbl.live_count, NODE_CAP - 1), .Accent)
@@ -100,7 +101,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		fw.kit_paragraph(kit, "Select rows (u64 bitmask), delete them, then Spawn to see freed slots reused with an incremented generation — the Pinned Handle Probe catches stale references safely.", .Secondary)
 
 		// Action bar
-		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			if fw.kit_button(kit, "+ Spawn Node", { variant = .Primary, size = .Sm }).clicked {
 				_ = table_spawn(&state.tbl, 100.0 + f32((state.tbl.next_serial * 37) % 400), 35.0 + f32((state.tbl.next_serial * 19) % 55), "Motion")
 			}
@@ -124,11 +125,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		}
 
 		// Dense scrollable row list reading cold strings only for visible alive slots
-		if fw.kit_card(kit, { id = "list", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
+		if fw.kit_card(kit, { id = "list", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 6, flags = { .Scroll_Y } }) {
 			for slot in u16(1) ..< u16(NODE_CAP) {
 				if !state.tbl.alive[slot] do continue
 				sel := (state.tbl.selected_mask & (u64(1) << slot)) != 0
-				if fw.kit_row(kit, { id = fmt.tprintf("row_%d", slot), width = fw.size_grow(), gap_lp = 10, cross_align = .Center }) {
+				if fw.kit_row(kit, { id = fmt.tprintf("row_%d", slot), width = ui.size_grow(), gap_lp = 10, cross_align = .Center }) {
 					if fw.kit_checkbox(kit, fmt.tprintf("##sel_%d", slot), &sel).clicked {
 						if sel do state.tbl.selected_mask |= (u64(1) << slot)
 						else   do state.tbl.selected_mask &= ~(u64(1) << slot)
@@ -149,7 +150,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width = fw.size_lp(960), height = fw.size_lp(540), title = "Arch 3 — Generational SoA & Sparse Bitmask", options = { .Quit_On_Escape } }) {
+	if !fw.app_init(&host, { width = ui.size_lp(960), height = ui.size_lp(540), title = "Arch 3 — Generational SoA & Sparse Bitmask", options = { .Quit_On_Escape } }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

@@ -6,6 +6,7 @@ import "core:math"
 import "core:mem"
 import "core:strings"
 import "base"
+import "ui"
 
 // =================================================================================================
 // Dock Tree: splits and tab groups, without any UI
@@ -1181,7 +1182,7 @@ dock_place :: proc(
     src_tab:      int,
     dst_group:    i32,
     zone:         Dock_Drop_Zone,
-    insert_index: int = INDEX_NONE,
+    insert_index: int = ui.INDEX_NONE,
 ) -> bool {
     assert(tree != nil)
     if zone == .None do return false
@@ -1279,7 +1280,7 @@ dock_place :: proc(
             })
 
             parent := &tree.nodes[dst_parent]
-            pos    := INDEX_NONE
+            pos    := ui.INDEX_NONE
             for ci in 0 ..< parent.child_count {
                 if parent.children[ci] == dst_group {
                     pos = ci

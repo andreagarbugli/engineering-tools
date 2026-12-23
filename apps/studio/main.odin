@@ -35,12 +35,14 @@
         text_kb_stb.odin         The only file that calls kb_text_shape and stb_truetype.
         icons.odin               Names for the glyphs of the icon font.
         fonts/                   Built in, both public domain: APL386 (text), System UIcons.
+      ui/                        Package `ui`: boxes, layout and input, no looks. Uses `base` and `font`.
+        ui.odin                  Immediate-mode core: flat box tree, RAD flags, 2-pass non-recursive
+                                 Flexbox, scroll/rect caches, anims.
+        text_edit.odin           Editing keys and single-line text editing.
+        canvas.odin              Pan and zoom over a world of any size (f64), for every canvas view.
+        names.odin               Opt-in label + source line per box, tree walk, and text dump (tools).
       theme.odin                 Dark / Light token palette + flat/tactile surface knobs.
-      ui.odin                    Theme-agnostic immediate-mode core: flat box tree, RAD flags,
-                                 2-pass non-recursive Flexbox, scroll/rect caches, anims, text edit.
-      canvas.odin                Pan and zoom over a world of any size (f64), for every canvas view.
       devtools.odin              Panel docked at the right edge: timing, box tree, picker, box details.
-      ui_names.odin              Opt-in label + source line per box, tree walk, and text dump (tools).
       widgets.odin               Swappable 1-arg UI_Kit core controls: buttons, switches, inputs,
                                  draggable scrollbar overlay.
       inspector.odin             Hybrid reflection + dynamic-rule property inspector & enum picker.
@@ -99,7 +101,7 @@
   - [x] M1: D3D11 gamma-space pipeline, offline fxc shaders, 128 B uber-primitive + [branch] hints.
   - [x] M2: Lazy built-in TTFs, font-unit kb_text_shape cache, stb_truetype 1/4-px subpixel
             rasterization, shelf packer, direct per-glyph GPU upload, auto atlas reset.
-  - [x] UI Core: Flat box tree, POD UI_Box_Desc (`if ui_row(ui, {...})`), RAD UI_Box_Flags,
+  - [x] UI Core: Flat box tree, POD ui.Box_Desc (`if ui.row(ctx, {...})`), RAD ui.Box_Flags,
                  non-recursive 2-pass Flexbox, scrollable containers + draggable scrollbar thumb,
                  idle-safe exponential animations, single-line UTF-8 text/numeric fields,
                  hybrid reflection + dynamic-rule Property Inspector.
@@ -109,15 +111,15 @@
   - [x] Clean separation: `framework/` reusable package + `apps/studio/` + `apps/minimal/`.
 
   [P0 — TOP-DOWN STUDY & STRUCTURAL TIGHTENING (COMPLETE!)]
-  - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `UI_State` (~13 KB App),
+  - [x] Layer 1 (App & Kit Ergonomics): `fw.App` pull+run host, startup-sized `ui.State` (~13 KB App),
         automatic UI redraw tracking, `ID_NIL`, `Text_Buf($N)`, combinatory `Kit_Button_Desc`,
         `kit_*_f` formatting helpers (with explicit allocator), `kit_row/col/card/well`, `size_*`.
   - [x] Layer 2 (Docking & Overlays): Axis-agnostic 2D `.Scroll_X`/`.Scroll_Y`, `WM_MOUSEHWHEEL`
         touchpad scroll, automatic draggable 2D scrollbars, pinned tab-strip actions, edge overflow
         ticks, `▾` overflow popover, `<`/`>` buttons, auto-reveal, `Dock_UI_Desc` & 4 splitter styles.
-  - [x] Layer 3 (UI Core & Text): 1-frame `ui_overlay` modal/overlay hit occlusion, clipped `hit_rect`,
+  - [x] Layer 3 (UI Core & Text): 1-frame `ui.overlay()` modal/overlay hit occlusion, clipped `hit_rect`,
         click-anywhere pane focus, Clay-style 5-pass split X/Y layout + shrink, zero-alloc
-        `UI_Text_Overflow` (Clip/Wrap_Word/Wrap_Char/Ellipsis/Ellipsis_Middle), word nav/select/delete
+        `ui.Text_Overflow` (Clip/Wrap_Word/Wrap_Char/Ellipsis/Ellipsis_Middle), word nav/select/delete
         + multi-click selection, `text.odin` cache-load & mid-frame reset hardening.
   - [x] Layer 4 (RHI, Shaders & Bench): `gfx.State` (`rhi.odin` + `using impl: gfx._State` in
         `rhi_d3d11.odin`, zero RHI globals), explicit `prims: []Primitive_Instance` submission,
@@ -125,16 +127,16 @@
         (`--shot <out.png> [dark|light]`), and `--bench [count | canvas]` GPU/CPU percentile harness.
 
   [DEFERRED / ON-DEMAND PLATFORM & LAYOUT POLISH]
-  - [x] Decoupled `UI_Platform_IO` (zero `^platform.State` in `UI_State`), chronological FIFO
-        `UI_Edit_Action` keymap seam (macOS `Cmd` + custom mapper hook), Tier-2 `UI_Box.custom_draw`
-        (0-frame resize lag, exact Z-order), `UI_Debug_Flags` (overflow magenta + dup-ID amber),
+  - [x] Decoupled `ui.Platform_IO` (zero `^platform.State` in `ui.State`), chronological FIFO
+        `ui.Edit_Action` keymap seam (macOS `Cmd` + custom mapper hook), Tier-2 `ui.Box.custom_draw`
+        (0-frame resize lag, exact Z-order), `ui.Debug_Flags` (overflow magenta + dup-ID amber),
         headless UI tests, pure-Odin `core:image/png` + `core:unicode` + `core:hash`, RAD `build.bat`.
-  - [x] Scrollbar presentation modes (`UI_Scrollbar_Mode`: `Overlay_Auto_Hide` smooth fade, `Overlay`,
+  - [x] Scrollbar presentation modes (`ui.Scrollbar_Mode`: `Overlay_Auto_Hide` smooth fade, `Overlay`,
         `Gutter` reserved 10 px track) + bottom scroll pad in `kit_table`.
-  - [x] Flex Wrap (`UI_Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
+  - [x] Flex Wrap (`ui.Box_Flag.Wrap_Children`) for responsive button/chip/knob strips + split-column
         clipping & label-wrapping polish across `demo_widgets` & `demo_themes`.
-  - [x] `0`-sentinel nil-slot migration for `UI_Box` (`UI_BOX_NIL = 0` magenta sentinel, root at
-        `UI_BOX_ROOT = 1`) and `Dock_Node` (`DOCK_NODE_NIL = 0`, zero-init = valid nil).
+  - [x] `0`-sentinel nil-slot migration for `ui.Box` (`ui.BOX_NIL = 0` magenta sentinel, root at
+        `ui.BOX_ROOT = 1`) and `Dock_Node` (`DOCK_NODE_NIL = 0`, zero-init = valid nil).
   - [x] Multi-viewport headless scene invariant tests (`480x320`, `1280x720`, `2560x1440` asserting
         `debug_overflow_count == 0` and `debug_duplicate_id_count == 0`).
   - [ ] Widen `Key_Set` beyond `u128` (`[Key_Code]bool` or `[4]u64`) when `Key_Code` > 128 keys.
@@ -155,7 +157,7 @@
         `kit_slider($T)` & `kit_drag($T)`, `kit_section`, `kit_divider`, `kit_badge`,
         `kit_progress_bar`, `kit_tooltip` (topmost layer).
   - [x] P1.3 Multi-line Text Area & Code Editor: generic `Undo_Tree($T)`, decoupled Gap `Text_Buffer`
-        6-op seam, virtualized O(visible) `kit_code_editor` (via Tier-2 `UI_Box.custom_draw`, gutter,
+        6-op seam, virtualized O(visible) `kit_code_editor` (via Tier-2 `ui.Box.custom_draw`, gutter,
         selection, Ctrl+Wheel zoom, Tab indent/unindent, pluggable per-line syntax spans, plain
         text-area mode), wired into `studio` (`script` + `log`) & `demo_data`.
         (Future: Piece Table / `fredbuf` Piece Tree / Rope backends + `core:simd` newline scan +
@@ -248,6 +250,7 @@ import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/gfx"
 import "../../framework/font"
+import "../../framework/ui"
 
 // =================================================================================================
 // App State
@@ -362,8 +365,8 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	if !fw.app_init(
 		&app.host,
 		{
-			width         = fw.size_lp(f32(SHOT_W)),
-			height        = fw.size_lp(f32(SHOT_H)),
+			width         = ui.size_lp(f32(SHOT_W)),
+			height        = ui.size_lp(f32(SHOT_H)),
 			title         = "Shot",
 			theme_kind    = theme_kind,
 			prim_capacity = STUDIO_PRIM_COUNT_MAX,
@@ -377,14 +380,14 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	studio_dock_init(&app.dock)
 	defer fw.dock_shutdown(&app.dock)
 
-	fw.ui_names_enable(&app.host.ui, true)
+	ui.names_enable(&app.host.ui, true)
 
 	// 2 frames: rects and layout settle.
 	for _ in 0 ..< 2 {
 		free_all(context.temp_allocator)
 		font.begin_frame(&app.host.text)
 		base.prim_reset(&app.host.prims)
-		fw.ui_begin_frame(
+		ui.begin_frame(
 			&app.host.ui,
 			app.host.window,
 			&app.host.input,
@@ -395,7 +398,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 			1.0 / 60.0,
 		)
 		studio_build_scene(app)
-		_ = fw.ui_end_frame(&app.host.ui)
+		_ = ui.end_frame(&app.host.ui)
 	}
 
 	gfx.set_clear_color(&app.host.rhi, base.color_to_f32(app.host.theme.ground))
@@ -403,7 +406,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: fw.Theme_Kind) {
 	ok := gfx.capture_png(&app.host.rhi, base.prim_slice(&app.host.prims), SHOT_W, SHOT_H, out_path)
 
 	tree := strings.builder_make(context.temp_allocator)
-	fw.ui_write_tree(&app.host.ui, &tree)
+	ui.write_tree(&app.host.ui, &tree)
 	tree_path := fmt.tprintf("%s.txt", out_path)
 	if err := os.write_entire_file(tree_path, tree.buf[:]); err != nil {
 		fmt.eprintfln("shot: cannot write %s: %v", tree_path, err)
@@ -434,7 +437,7 @@ studio_run_bench :: proc(instance_count: int) {
 	defer free(app)
 	if !fw.app_init(
 		app,
-		{width = fw.size_lp(640), height = fw.size_lp(360), title = "Bench", prim_capacity = cap_u32},
+		{width = ui.size_lp(640), height = ui.size_lp(360), title = "Bench", prim_capacity = cap_u32},
 	) {
 		fmt.eprintln("bench: app_init failed")
 		return
@@ -569,8 +572,8 @@ main :: proc() {
 	if fw.app_init(
 		&app.host,
 		{
-			width            = fw.size_lp(1280),
-			height           = fw.size_lp(720),
+			width            = ui.size_lp(1280),
+			height           = ui.size_lp(720),
 			title            = "Engineering Tools",
 			theme_kind       = app.theme_kind,
 			devtools         = .Always,

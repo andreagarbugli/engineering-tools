@@ -9,6 +9,7 @@ import "core:time"
 import "core:unicode/utf8"
 import "base"
 import "font"
+import "ui"
 
 // =================================================================================================
 // Code Editor & Multi-Line Text Area (draws only the lines in view)
@@ -75,8 +76,8 @@ Kit_Code_Desc :: struct {
 	tokenize_line: Kit_Code_Tokenizer_Proc, // nil = plain text
 	tokenize_data: rawptr,
 	line_comment:  string,                  // "--" or "//": enables Ctrl+/
-	width:         UI_Size,                 // 0 -> size_grow()
-	height:        UI_Size,                 // 0 -> size_grow()
+	width:         ui.Size,                 // 0 -> ui.size_grow()
+	height:        ui.Size,                 // 0 -> ui.size_grow()
 }
 
 Code_Undo_Edit :: struct {
@@ -368,14 +369,14 @@ code_line_read :: proc(buf: ^base.Text_Buffer, line_idx: int) -> (line_start: in
 
 @(private = "file")
 code_caret_x_px :: proc(
-	ui:          ^UI_State,
+	ctx:         ^ui.State,
 	buf:         ^base.Text_Buffer,
 	byte_offset: int,
 	font_px:     f32,
 	font_id:     font.Id,
 ) -> f32 {
 	line_start, _, line_text := code_line_read(buf, base.text_buffer_line_from_byte(buf, byte_offset))
-	return ui_text_x_for_byte(ui, font_px, line_text, clamp(byte_offset - line_start, 0, len(line_text)), font_id)
+	return ui.text_x_for_byte(ctx, font_px, line_text, clamp(byte_offset - line_start, 0, len(line_text)), font_id)
 }
 
 Code_Line_Op :: enum u8 { Indent, Unindent, Toggle_Comment }
@@ -479,10 +480,10 @@ code_edit_lines :: proc(
 	return true
 }
 
-// At or after `from`, or INDEX_NONE. A lower-case query matches any case.
+// At or after `from`, or ui.INDEX_NONE. A lower-case query matches any case.
 @(private = "file")
 code_find_index :: proc(text, query: string, from: int) -> int {
-	if len(query) == 0 do return INDEX_NONE
+	if len(query) == 0 do return ui.INDEX_NONE
 	any_case := true
 	for byte_idx in 0 ..< len(query) {
 		if query[byte_idx] >= 'A' && query[byte_idx] <= 'Z' do any_case = false
@@ -497,7 +498,7 @@ code_find_index :: proc(text, query: string, from: int) -> int {
 		}
 		if matched == len(query) do return start
 	}
-	return INDEX_NONE
+	return ui.INDEX_NONE
 }
 
 // Wraps at the ends of the document.
@@ -506,13 +507,13 @@ code_find_step :: proc(state: ^Kit_Code_Editor_State, direction: int) -> bool {
 	query := base.text_buf_str(&state.find_text)
 	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
 	lo    := min(state.cursor_byte, state.mark_byte)
-	hit   := INDEX_NONE
+	hit   := ui.INDEX_NONE
 	if direction >= 0 {
 		// 0 keeps a match at the selection (while typing), +1 moves past it.
 		hit = code_find_index(text, query, lo + direction)
 		if hit < 0 do hit = code_find_index(text, query, 0)
 	} else {
-		last := INDEX_NONE
+		last := ui.INDEX_NONE
 		for at := code_find_index(text, query, 0); at >= 0; at = code_find_index(text, query, at + 1) {
 			if at < lo do hit = at
 			last = at
@@ -540,7 +541,7 @@ code_find_recount :: proc(state: ^Kit_Code_Editor_State) {
 
 @(private = "file")
 code_move_vertical :: proc(
-	ui:         ^UI_State,
+	ctx:        ^ui.State,
 	state:      ^Kit_Code_Editor_State,
 	delta_line: int,
 	extend_sel: bool,
@@ -548,7 +549,7 @@ code_move_vertical :: proc(
 	font_id:    font.Id,
 ) {
 	if !state.has_pref_x {
-		state.preferred_x_px = code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
+		state.preferred_x_px = code_caret_x_px(ctx, &state.buf, state.cursor_byte, font_px, font_id)
 		state.has_pref_x     = true
 	}
 	line_count  := base.text_buffer_line_count(&state.buf)
@@ -556,7 +557,7 @@ code_move_vertical :: proc(
 	target_line := clamp(cur_line + delta_line, 0, max(line_count - 1, 0))
 
 	line_start, _, line_text := code_line_read(&state.buf, target_line)
-	col_bytes := ui_text_byte_for_x(ui, font_px, line_text, state.preferred_x_px, font_id)
+	col_bytes := ui.text_byte_for_x(ctx, font_px, line_text, state.preferred_x_px, font_id)
 	state.cursor_byte = line_start + col_bytes
 	if !extend_sel do state.mark_byte = state.cursor_byte
 	state.scroll_to_caret = true
@@ -570,9 +571,9 @@ kit_code_editor :: proc(
 	loc     := #caller_location,
 ) -> (changed: bool) {
 	assert(state != nil)
-	ui    := kit.ui
+	ctx   := kit.ui
 	theme := kit.theme
-	scale := max(ui.dpi_scale, 0.25)
+	scale := max(ctx.dpi_scale, 0.25)
 
 	font_id       := desc.font_id if desc.font_id != .Sans_400 || desc.tokenize_line == nil else .Mono_400
 	if desc.font_id == .Sans_400 && desc.tokenize_line != nil {
@@ -604,10 +605,10 @@ kit_code_editor :: proc(
 	text_pad_x   := math.round(8.0 * scale)
 	content_x0_d := gutter_w_px + text_pad_x
 
-	box_width  := desc.width  if desc.width.kind  != .Fit || desc.width.value  != 0 else size_grow()
-	box_height := desc.height if desc.height.kind != .Fit || desc.height.value != 0 else size_grow()
+	box_width  := desc.width  if desc.width.kind  != .Fit || desc.width.value  != 0 else ui.size_grow()
+	box_height := desc.height if desc.height.kind != .Fit || desc.height.value != 0 else ui.size_grow()
 
-	editor_style: UI_Box_Style
+	editor_style: ui.Box_Style
 	if .Frameless not_in desc.flags {
 		editor_style = {
 			fill_color   = theme.well,
@@ -617,24 +618,24 @@ kit_code_editor :: proc(
 		}
 	}
 
-	editor_id := ui_id_from_string(ui, id_str, loc)
+	editor_id := ui.id_from_string(ctx, id_str, loc)
 	state.scroll_id = editor_id
-	signal := ui_interact(ui, editor_id, { .Clickable, .Draggable, .Focusable, .Editable })
+	signal := ui.interact(ctx, editor_id, { .Clickable, .Draggable, .Focusable, .Editable })
 
 	if signal.focused {
 		editor_style.border_color = theme.lime_line // Shows only with a border
-		ui_capture_tab_next_frame(ui)
+		ui.capture_tab_next_frame(ctx)
 	} else if signal.hovered {
 		editor_style.border_color = theme.lit
 	}
 
-	if signal.hovered && ui.input.wheel_delta.y != 0 && (ui_primary_modifier() in ui.input.modifiers) {
-		options.font_size_lp = clamp(options.font_size_lp + ui.input.wheel_delta.y, CODE_MIN_FONT_SIZE_LP, CODE_MAX_FONT_SIZE_LP)
-		ui.input.wheel_delta.y = 0 // No scrolling at the same time
-		ui_request_redraw(ui)
+	if signal.hovered && ctx.input.wheel_delta.y != 0 && (ui.primary_modifier() in ctx.input.modifiers) {
+		options.font_size_lp = clamp(options.font_size_lp + ctx.input.wheel_delta.y, CODE_MIN_FONT_SIZE_LP, CODE_MAX_FONT_SIZE_LP)
+		ctx.input.wheel_delta.y = 0 // No scrolling at the same time
+		ui.request_redraw(ctx)
 	}
 
-	scroll_offset_px, _, view_px, has_scroll := ui_scroll_info(ui, editor_id)
+	scroll_offset_px, _, view_px, has_scroll := ui.scroll_info(ctx, editor_id)
 	scroll_x_px := scroll_offset_px.x if has_scroll else 0.0
 	scroll_y_px := scroll_offset_px.y if has_scroll else 0.0
 
@@ -644,18 +645,18 @@ kit_code_editor :: proc(
 	// Click, double click = word, triple click = line, drag
 	if (signal.pressed || signal.dragging || menu_moves_caret) && signal.prev_rect.width_px > 0 {
 		// Past the edge: keep scrolling and selecting while the button is held.
-		edge_y_px  := clamp(ui.input.mouse_pos_px.y, signal.prev_rect.y_px, signal.prev_rect.y_px + signal.prev_rect.height_px - 1)
-		outside_px := ui.input.mouse_pos_px.y - edge_y_px
+		edge_y_px  := clamp(ctx.input.mouse_pos_px.y, signal.prev_rect.y_px, signal.prev_rect.y_px + signal.prev_rect.height_px - 1)
+		outside_px := ctx.input.mouse_pos_px.y - edge_y_px
 		if signal.dragging && outside_px != 0 {
-			ui_scroll_set_y(ui, editor_id, scroll_y_px + outside_px * CODE_DRAG_SCROLL_PER_S * ui.dt_s)
-			ui.animating = true
+			ui.scroll_set_y(ctx, editor_id, scroll_y_px + outside_px * CODE_DRAG_SCROLL_PER_S * ctx.dt_s)
+			ctx.animating = true
 		}
-		rel_x_px    := ui.input.mouse_pos_px.x - (signal.prev_rect.x_px + content_x0_d) + scroll_x_px
+		rel_x_px    := ctx.input.mouse_pos_px.x - (signal.prev_rect.x_px + content_x0_d) + scroll_x_px
 		rel_y_px    := edge_y_px - signal.prev_rect.y_px + scroll_y_px
 		target_line := clamp(int(math.floor(rel_y_px / max(line_height_px, 1.0))), 0, line_count - 1)
 
 		line_start, line_end, line_text := code_line_read(&state.buf, target_line)
-		col_bytes := ui_text_byte_for_x(ui, font_px, line_text, rel_x_px, font_id)
+		col_bytes := ui.text_byte_for_x(ctx, font_px, line_text, rel_x_px, font_id)
 		hit_byte  := line_start + col_bytes
 
 		if menu_moves_caret {
@@ -663,42 +664,42 @@ kit_code_editor :: proc(
 			state.mark_byte   = hit_byte
 			state.has_pref_x  = false
 		} else if signal.pressed {
-			if ui.input.click_count >= 3 {
+			if ctx.input.click_count >= 3 {
 				state.mark_byte   = line_start
 				state.cursor_byte = line_end
-			} else if ui.input.click_count == 2 {
-				word_start, word_end := ui_utf8_word_bounds_at(line_text, col_bytes)
+			} else if ctx.input.click_count == 2 {
+				word_start, word_end := ui.utf8_word_bounds_at(line_text, col_bytes)
 				state.mark_byte   = line_start + word_start
 				state.cursor_byte = line_start + word_end
 			} else {
 				state.cursor_byte = hit_byte
-				if .Shift not_in ui.input.modifiers {
+				if .Shift not_in ctx.input.modifiers {
 					state.mark_byte = hit_byte
 				}
 			}
 			state.has_pref_x = false
-			ui_request_redraw(ui)
-		} else if signal.dragging && ui.input.click_count <= 1 {
+			ui.request_redraw(ctx)
+		} else if signal.dragging && ctx.input.click_count <= 1 {
 			state.cursor_byte = hit_byte
 			state.has_pref_x  = false
-			ui_request_redraw(ui)
+			ui.request_redraw(ctx)
 		}
 	}
 
 	// In the order they were pressed.
-	if (signal.focused && ui.menu.id != editor_id) || menu_action != .None {
+	if (signal.focused && ctx.menu.id != editor_id) || menu_action != .None {
 		from_menu  := menu_action
 		page_lines := max(int(view_px.y / max(line_height_px, 1.0)) - 1, 1) if (has_scroll && view_px.y > 0) else 15
 
 		for _ in 0 ..< base.EVENT_CAPACITY {
-			input := UI_Edit_Input{ action = from_menu }
+			input := ui.Edit_Input{ action = from_menu }
 			if from_menu == .None {
 				has_input: bool
-				input, has_input = ui_consume_edit_input(ui, true, ui.events.head, ui.events.tail)
+				input, has_input = ui.consume_edit_input(ctx, true, ctx.events.head, ctx.events.tail)
 				if !has_input do break
 			}
 			from_menu = .None
-			ui_request_redraw(ui)
+			ui.request_redraw(ctx)
 
 			action     := input.action
 			extend_sel := input.extend_selection
@@ -723,7 +724,7 @@ kit_code_editor :: proc(
 					cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 					line_start, _, line_text := code_line_read(&state.buf, cur_line)
 					if state.cursor_byte > line_start {
-						state.cursor_byte = line_start + ui_utf8_prev_boundary(line_text, state.cursor_byte - line_start)
+						state.cursor_byte = line_start + ui.utf8_prev_boundary(line_text, state.cursor_byte - line_start)
 					} else if cur_line > 0 {
 						_, prev_end := base.text_buffer_line_range(&state.buf, cur_line - 1)
 						state.cursor_byte = prev_end
@@ -740,7 +741,7 @@ kit_code_editor :: proc(
 					cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 					line_start, line_end, line_text := code_line_read(&state.buf, cur_line)
 					if state.cursor_byte < line_end {
-						state.cursor_byte = line_start + ui_utf8_next_boundary(line_text, state.cursor_byte - line_start)
+						state.cursor_byte = line_start + ui.utf8_next_boundary(line_text, state.cursor_byte - line_start)
 					} else if cur_line + 1 < line_count {
 						next_start, _ := base.text_buffer_line_range(&state.buf, cur_line + 1)
 						state.cursor_byte = next_start
@@ -754,7 +755,7 @@ kit_code_editor :: proc(
 				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 				line_start, _, line_text := code_line_read(&state.buf, cur_line)
 				if state.cursor_byte > line_start {
-					state.cursor_byte = line_start + ui_utf8_prev_word(line_text, state.cursor_byte - line_start)
+					state.cursor_byte = line_start + ui.utf8_prev_word(line_text, state.cursor_byte - line_start)
 				} else if cur_line > 0 {
 					_, prev_end := base.text_buffer_line_range(&state.buf, cur_line - 1)
 					state.cursor_byte = prev_end
@@ -767,7 +768,7 @@ kit_code_editor :: proc(
 				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 				line_start, line_end, line_text := code_line_read(&state.buf, cur_line)
 				if state.cursor_byte < line_end {
-					state.cursor_byte = line_start + ui_utf8_next_word(line_text, state.cursor_byte - line_start)
+					state.cursor_byte = line_start + ui.utf8_next_word(line_text, state.cursor_byte - line_start)
 				} else if cur_line + 1 < line_count {
 					next_start, _ := base.text_buffer_line_range(&state.buf, cur_line + 1)
 					state.cursor_byte = next_start
@@ -776,10 +777,10 @@ kit_code_editor :: proc(
 				state.has_pref_x      = false
 				state.scroll_to_caret = true
 
-			case .Move_Up:    code_move_vertical(ui, state, -1, extend_sel, font_px, font_id)
-			case .Move_Down:  code_move_vertical(ui, state, +1, extend_sel, font_px, font_id)
-			case .Page_Up:    code_move_vertical(ui, state, -page_lines, extend_sel, font_px, font_id)
-			case .Page_Down:  code_move_vertical(ui, state, +page_lines, extend_sel, font_px, font_id)
+			case .Move_Up:    code_move_vertical(ctx, state, -1, extend_sel, font_px, font_id)
+			case .Move_Down:  code_move_vertical(ctx, state, +1, extend_sel, font_px, font_id)
+			case .Page_Up:    code_move_vertical(ctx, state, -page_lines, extend_sel, font_px, font_id)
+			case .Page_Down:  code_move_vertical(ctx, state, +page_lines, extend_sel, font_px, font_id)
 
 			case .Line_Home:
 				cur_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
@@ -824,7 +825,7 @@ kit_code_editor :: proc(
 						sel_hi, _ = base.text_buffer_line_range(&state.buf, cur_line + 1)
 					}
 				}
-				if sel_lo < sel_hi && ui_clipboard_set(ui, base.text_buffer_view_range(&state.buf, sel_lo, sel_hi)) {
+				if sel_lo < sel_hi && ui.clipboard_set(ctx, base.text_buffer_view_range(&state.buf, sel_lo, sel_hi)) {
 					if action == .Cut && !read_only {
 						code_apply_edit(state, sel_lo, sel_hi, "")
 						changed = true
@@ -833,7 +834,7 @@ kit_code_editor :: proc(
 
 			case .Paste:
 				if !read_only {
-					if clip, clip_ok := ui_clipboard_get(ui, context.temp_allocator); clip_ok && len(clip) > 0 {
+					if clip, clip_ok := ui.clipboard_get(ctx, context.temp_allocator); clip_ok && len(clip) > 0 {
 						sel_lo := min(state.cursor_byte, state.mark_byte)
 						sel_hi := max(state.cursor_byte, state.mark_byte)
 						code_apply_edit(state, sel_lo, sel_hi, clip)
@@ -862,7 +863,7 @@ kit_code_editor :: proc(
 						del_start := state.cursor_byte - 1
 						if state.cursor_byte > line_start {
 							rel := state.cursor_byte - line_start
-							del_start = line_start + (ui_utf8_prev_word(line_text, rel) if action == .Delete_Word_Prev else ui_utf8_prev_boundary(line_text, rel))
+							del_start = line_start + (ui.utf8_prev_word(line_text, rel) if action == .Delete_Word_Prev else ui.utf8_prev_boundary(line_text, rel))
 						} else if cur_line > 0 {
 							_, prev_end := base.text_buffer_line_range(&state.buf, cur_line - 1)
 							del_start = prev_end
@@ -883,7 +884,7 @@ kit_code_editor :: proc(
 						del_end := state.cursor_byte + 1
 						if state.cursor_byte < line_end {
 							rel := state.cursor_byte - line_start
-							del_end = line_start + (ui_utf8_next_word(line_text, rel) if action == .Delete_Word_Next else ui_utf8_next_boundary(line_text, rel))
+							del_end = line_start + (ui.utf8_next_word(line_text, rel) if action == .Delete_Word_Next else ui.utf8_next_boundary(line_text, rel))
 						} else if cur_line + 1 < line_count {
 							next_start, _ := base.text_buffer_line_range(&state.buf, cur_line + 1)
 							del_end = next_start
@@ -949,8 +950,8 @@ kit_code_editor :: proc(
 				} else if state.cursor_byte != state.mark_byte {
 					state.mark_byte = state.cursor_byte
 				} else {
-					ui.focus_id        = base.ID_NIL
-					ui.focus_anchor_id = editor_id
+					ctx.focus_id        = base.ID_NIL
+					ctx.focus_anchor_id = editor_id
 				}
 			}
 		}
@@ -959,35 +960,35 @@ kit_code_editor :: proc(
 	line_count         = max(base.text_buffer_line_count(&state.buf), 1)
 	total_content_h_lp := f32(line_count) * line_height_lp + 24.0
 	if state.scroll_to_caret && has_scroll && view_px.y > 0 {
-		caret_x := code_caret_x_px(ui, &state.buf, state.cursor_byte, font_px, font_id)
+		caret_x := code_caret_x_px(ctx, &state.buf, state.cursor_byte, font_px, font_id)
 		state.max_line_width_lp = max(state.max_line_width_lp, caret_x / scale)
-		ui_scroll_set_content(ui, editor_id, { code_content_width_lp(state, gutter_w_lp), total_content_h_lp } * scale)
+		ui.scroll_set_content(ctx, editor_id, { code_content_width_lp(state, gutter_w_lp), total_content_h_lp } * scale)
 
 		caret_line := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 		caret_y0   := f32(caret_line) * line_height_px
 		caret_y1   := caret_y0 + line_height_px
 		if caret_y0 < scroll_y_px {
 			scroll_y_px = caret_y0
-			ui_scroll_set_y(ui, editor_id, scroll_y_px)
+			ui.scroll_set_y(ctx, editor_id, scroll_y_px)
 		} else if caret_y1 > scroll_y_px + view_px.y {
 			scroll_y_px = caret_y1 - view_px.y
-			ui_scroll_set_y(ui, editor_id, scroll_y_px)
+			ui.scroll_set_y(ctx, editor_id, scroll_y_px)
 		}
 
 		text_view_w := max(view_px.x - content_x0_d - 16.0 * scale, 1.0)
 		if caret_x < scroll_x_px {
 			scroll_x_px = max(caret_x - 24.0 * scale, 0)
-			ui_scroll_set_x(ui, editor_id, scroll_x_px)
+			ui.scroll_set_x(ctx, editor_id, scroll_x_px)
 		} else if caret_x > scroll_x_px + text_view_w {
 			scroll_x_px = caret_x - text_view_w
-			ui_scroll_set_x(ui, editor_id, scroll_x_px)
+			ui.scroll_set_x(ctx, editor_id, scroll_x_px)
 		}
 		state.scroll_to_caret = false
 	}
 
 	// Drawn by custom_draw, so it has this frame's rect and the right place in the Z-order.
-	if ui_push_container(
-		ui,
+	if ui.push_container(
+		ctx,
 		.Col,
 		{
 			id     = id_str,
@@ -998,8 +999,8 @@ kit_code_editor :: proc(
 		},
 		loc,
 	) {
-		editor_box_idx := ui.parent_stack[ui.parent_depth - 1]
-		editor_draw    := &ui.box_draws[editor_box_idx]
+		editor_box_idx := ctx.parent_stack[ctx.parent_depth - 1]
+		editor_draw    := &ctx.box_draws[editor_box_idx]
 		draw_ctx := new(Code_Draw_Ctx, context.temp_allocator)
 		draw_ctx^ = Code_Draw_Ctx{
 			state          = state,
@@ -1021,14 +1022,14 @@ kit_code_editor :: proc(
 		editor_draw.custom_draw_data = draw_ctx
 
 		// An empty box with the size of the whole document.
-		_ = ui_push_box(ui, {
-			id   = ui_id_from_string(ui, "__code_sizer"),
-			size = { size_lp(code_content_width_lp(state, gutter_w_lp)), size_lp(total_content_h_lp) },
+		_ = ui.push_box(ctx, {
+			id   = ui.id_from_string(ctx, "__code_sizer"),
+			size = { ui.size_lp(code_content_width_lp(state, gutter_w_lp)), ui.size_lp(total_content_h_lp) },
 		})
 
 		kit_scrollbar_overlay(kit, editor_id, { .Scroll_X, .Scroll_Y })
 		if state.find_open do code_find_bar(kit, state, editor_id)
-		ui_pop_parent(ui)
+		ui.pop_parent(ctx)
 	}
 
 	return changed
@@ -1042,11 +1043,11 @@ code_content_width_lp :: proc(state: ^Kit_Code_Editor_State, gutter_w_lp: f32) -
 // Find field in the top right corner (Ctrl+F).
 @(private = "file")
 code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: base.Id) {
-	ui := kit.ui
-	editor_rect, has_rect := ui_last_rect(ui, editor_id)
+	ctx := kit.ui
+	editor_rect, has_rect := ui.last_rect(ctx, editor_id)
 	if !has_rect do return
 
-	scale  := ui.dpi_scale
+	scale  := ctx.dpi_scale
 	margin := 8.0 * scale
 	bar_w  := min(CODE_FIND_BAR_W_LP * scale, max(editor_rect.width_px - margin * 3, 0))
 	bar    := base.Rect{
@@ -1059,7 +1060,7 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: bas
 	step  := 0
 	close := false
 
-	if ui_push_container(ui, .Row, {
+	if ui.push_container(ctx, .Row, {
 		id          = "find_bar",
 		pad_lp      = { 6, 5 },
 		gap_lp      = 4,
@@ -1067,19 +1068,19 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: bas
 		flags       = { .Clickable, .Clip_Children }, // Clickable: the text below must not get its clicks
 		style       = style,
 	}, floating_rect = bar) {
-		field_id := ui_id_from_string(ui, "find_text")
+		field_id := ui.id_from_string(ctx, "find_text")
 		if state.find_focus {
-			if _, laid_out := ui_last_rect(ui, field_id); laid_out {
-				ui.focus_id          = field_id
-				ui.focus_by_keyboard = true
-				state.find_focus     = false
+			if _, laid_out := ui.last_rect(ctx, field_id); laid_out {
+				ctx.focus_id          = field_id
+				ctx.focus_by_keyboard = true
+				state.find_focus      = false
 			}
-			ui_request_redraw(ui)
+			ui.request_redraw(ctx)
 		}
-		if ui.focus_id == field_id && ui_keyboard_allowed(ui) {
-			if base.input_consume_key_press(ui.events, .Enter, {}, true)          do step = +1
-			if base.input_consume_key_press(ui.events, .Enter, { .Shift }, true) do step = -1
-			if base.input_consume_key_press(ui.events, .Escape)                   do close = true
+		if ctx.focus_id == field_id && ui.keyboard_allowed(ctx) {
+			if base.input_consume_key_press(ctx.events, .Enter, {}, true)          do step = +1
+			if base.input_consume_key_press(ctx.events, .Enter, { .Shift }, true) do step = -1
+			if base.input_consume_key_press(ctx.events, .Escape)                   do close = true
 		}
 		if kit_text_field(kit, "find_text", &state.find_text, "Find") {
 			code_find_recount(state)
@@ -1090,15 +1091,15 @@ code_find_bar :: proc(kit: UI_Kit, state: ^Kit_Code_Editor_State, editor_id: bas
 		if kit_icon_button(kit, "find_prev", .Chevron_Up, { variant = .Ghost, size = .Sm, tooltip = "Previous match (Ctrl+Shift+G)" }).clicked   do step = -1
 		if kit_icon_button(kit, "find_next", .Chevron_Down, { variant = .Ghost, size = .Sm, tooltip = "Next match (Ctrl+G)" }).clicked do step = +1
 		if kit_icon_button(kit, "find_close", .Close, { variant = .Ghost, size = .Sm }).clicked       do close = true
-		ui_pop_parent(ui)
+		ui.pop_parent(ctx)
 	}
 
-	if step != 0 && code_find_step(state, step) do ui_request_redraw(ui)
+	if step != 0 && code_find_step(state, step) do ui.request_redraw(ctx)
 	if close {
-		state.find_open = false
-		ui.text_edit.id = base.ID_NIL
-		ui.focus_id     = editor_id
-		ui_request_redraw(ui)
+		state.find_open  = false
+		ctx.text_edit.id = base.ID_NIL
+		ctx.focus_id     = editor_id
+		ui.request_redraw(ctx)
 	}
 }
 
@@ -1121,22 +1122,22 @@ Code_Draw_Ctx :: struct {
 }
 
 @(private = "file")
-code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
-	ctx := cast(^Code_Draw_Ctx)user_data
-	if ctx == nil || ctx.state == nil || ctx.theme == nil do return
+code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
+	draw_ctx := cast(^Code_Draw_Ctx)user_data
+	if draw_ctx == nil || draw_ctx.state == nil || draw_ctx.theme == nil do return
 
-	state       := ctx.state
-	theme       := ctx.theme
-	desc        := ctx.desc
-	scale       := max(ui.dpi_scale, 0.25)
+	state       := draw_ctx.state
+	theme       := draw_ctx.theme
+	desc        := draw_ctx.desc
+	scale       := max(ctx.dpi_scale, 0.25)
 	show_gutter := state.options.line_numbers
 
 	ed_rect := box.rect
-	ed_clip := ui_box_content_clip(ui, box)
+	ed_clip := ui.box_content_clip(ctx, box)
 	if ed_clip.z <= ed_clip.x || ed_clip.w <= ed_clip.y do return
 
 	text_clip := [4]f32{
-		max(ed_clip.x, ed_rect.x_px + ctx.gutter_w_px),
+		max(ed_clip.x, ed_rect.x_px + draw_ctx.gutter_w_px),
 		ed_clip.y,
 		ed_clip.z,
 		ed_clip.w,
@@ -1144,8 +1145,8 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 
 	// Only a hairline tells numbers and text apart.
 	if show_gutter {
-		ui_push_primitive(ui, base.Primitive_Instance{
-			pos_px     = { ed_rect.x_px + ctx.gutter_w_px, ed_rect.y_px },
+		ui.push_primitive(ctx, base.Primitive_Instance{
+			pos_px     = { ed_rect.x_px + draw_ctx.gutter_w_px, ed_rect.y_px },
 			size_px    = { 1, ed_rect.height_px },
 			clip_px    = ed_clip,
 			fill_color = theme.hair,
@@ -1153,29 +1154,29 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		})
 	}
 
-	visible_range := kit_list_range(ui, ctx.editor_id, ctx.line_count, ctx.line_height_lp, overscan_rows = 2)
+	visible_range := kit_list_range(ctx, draw_ctx.editor_id, draw_ctx.line_count, draw_ctx.line_height_lp, overscan_rows = 2)
 	caret_line    := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 	sel_lo        := min(state.cursor_byte, state.mark_byte)
 	sel_hi        := max(state.cursor_byte, state.mark_byte)
 	has_selection := sel_hi > sel_lo
 
-	if ctx.focused {
-		ui.text_input_active    = true
-		ui.text_input_pos_px    = { text_clip.x, text_clip.y }
-		ui.text_input_height_px = ctx.line_height_px
+	if draw_ctx.focused {
+		ctx.text_input_active    = true
+		ctx.text_input_pos_px    = { text_clip.x, text_clip.y }
+		ctx.text_input_height_px = draw_ctx.line_height_px
 	}
 
 	spans:         [CODE_LINE_SPANS_MAX]Kit_Code_Span
 	find_query    := base.text_buf_str(&state.find_text) if state.find_open else ""
 
 	for line_idx in visible_range.first_row ..< visible_range.last_row {
-		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * ctx.line_height_px - ctx.scroll_y_px)
+		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * draw_ctx.line_height_px - draw_ctx.scroll_y_px)
 		line_start, line_end, line_text := code_line_read(&state.buf, line_idx)
 
 		if state.options.current_line && line_idx == caret_line {
-			ui_push_primitive(ui, base.Primitive_Instance{
+			ui.push_primitive(ctx, base.Primitive_Instance{
 				pos_px     = { ed_rect.x_px, row_y_px },
-				size_px    = { ed_rect.width_px, ctx.line_height_px },
+				size_px    = { ed_rect.width_px, draw_ctx.line_height_px },
 				clip_px    = ed_clip,
 				fill_color = theme.hover,
 				kind       = .Rect,
@@ -1184,26 +1185,26 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 
 		if show_gutter {
 			num_str := fmt.tprintf("%d", line_idx + 1)
-			num_sz  := ui_measure_text(ui, ctx.font_px * 0.9, num_str, .Mono_400)
-			num_x   := ed_rect.x_px + ctx.gutter_w_px - num_sz.x - 8.0 * scale
-			num_y   := row_y_px + (ctx.line_height_px - num_sz.y) * 0.5
+			num_sz  := ui.measure_text(ctx, draw_ctx.font_px * 0.9, num_str, .Mono_400)
+			num_x   := ed_rect.x_px + draw_ctx.gutter_w_px - num_sz.x - 8.0 * scale
+			num_y   := row_y_px + (draw_ctx.line_height_px - num_sz.y) * 0.5
 			num_col := theme.ink if line_idx == caret_line else theme.line_number
-			_ = ui_draw_text(ui, { num_x, num_y }, ctx.font_px * 0.9, num_col, num_str, ed_clip, .Mono_400)
+			_ = ui.draw_text(ctx, { num_x, num_y }, draw_ctx.font_px * 0.9, num_col, num_str, ed_clip, .Mono_400)
 		}
 
-		text_x0_px := ed_rect.x_px + ctx.content_x0_d - ctx.scroll_x_px
-		text_y_px  := row_y_px + (ctx.line_height_px - ctx.font_px) * 0.42
+		text_x0_px := ed_rect.x_px + draw_ctx.content_x0_d - draw_ctx.scroll_x_px
+		text_y_px  := row_y_px + (draw_ctx.line_height_px - draw_ctx.font_px) * 0.42
 
 		if has_selection && sel_lo <= line_end && sel_hi >= line_start {
 			s0_rel := clamp(sel_lo - line_start, 0, len(line_text))
 			s1_rel := clamp(sel_hi - line_start, 0, len(line_text))
-			x0 := ui_text_x_for_byte(ui, ctx.font_px, line_text, s0_rel, ctx.font_id)
-			x1 := ui_text_x_for_byte(ui, ctx.font_px, line_text, s1_rel, ctx.font_id)
-			if sel_hi > line_end do x1 += ctx.font_px * 0.55 // The selected newline
+			x0 := ui.text_x_for_byte(ctx, draw_ctx.font_px, line_text, s0_rel, draw_ctx.font_id)
+			x1 := ui.text_x_for_byte(ctx, draw_ctx.font_px, line_text, s1_rel, draw_ctx.font_id)
+			if sel_hi > line_end do x1 += draw_ctx.font_px * 0.55 // The selected newline
 			if x1 > x0 {
-				ui_push_primitive(ui, base.Primitive_Instance{
+				ui.push_primitive(ctx, base.Primitive_Instance{
 					pos_px     = { text_x0_px + x0, row_y_px },
-					size_px    = { x1 - x0, ctx.line_height_px },
+					size_px    = { x1 - x0, draw_ctx.line_height_px },
 					clip_px    = text_clip,
 					fill_color = base.color_with_alpha(theme.lime, 75),
 					kind       = .Rect,
@@ -1214,11 +1215,11 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 		hit := code_find_index(line_text, find_query, 0)
 		for _ in 0 ..< CODE_FIND_LINE_HITS_MAX {
 			if hit < 0 do break
-			x0 := ui_text_x_for_byte(ui, ctx.font_px, line_text, hit, ctx.font_id)
-			x1 := ui_text_x_for_byte(ui, ctx.font_px, line_text, hit + len(find_query), ctx.font_id)
-			ui_push_primitive(ui, base.Primitive_Instance{
+			x0 := ui.text_x_for_byte(ctx, draw_ctx.font_px, line_text, hit, draw_ctx.font_id)
+			x1 := ui.text_x_for_byte(ctx, draw_ctx.font_px, line_text, hit + len(find_query), draw_ctx.font_id)
+			ui.push_primitive(ctx, base.Primitive_Instance{
 				pos_px       = { text_x0_px + x0, row_y_px },
-				size_px      = { x1 - x0, ctx.line_height_px },
+				size_px      = { x1 - x0, draw_ctx.line_height_px },
 				radii_px     = base.radii_all(2.0 * scale),
 				borders_px   = base.borders_all(1),
 				clip_px      = text_clip,
@@ -1241,21 +1242,21 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 					sp_end   := clamp(int(sp.end_byte), sp_start, len(line_text))
 					if sp_start > cursor_b {
 						gap_str := line_text[cursor_b:sp_start]
-						pen_x_px += ui_draw_text(ui, { pen_x_px, text_y_px }, ctx.font_px, theme.ink, gap_str, text_clip, ctx.font_id)
+						pen_x_px += ui.draw_text(ctx, { pen_x_px, text_y_px }, draw_ctx.font_px, theme.ink, gap_str, text_clip, draw_ctx.font_id)
 					}
 					if sp_end > sp_start {
 						tok_str := line_text[sp_start:sp_end]
-						pen_x_px += ui_draw_text(ui, { pen_x_px, text_y_px }, ctx.font_px, code_token_color(theme, sp.kind), tok_str, text_clip, ctx.font_id)
+						pen_x_px += ui.draw_text(ctx, { pen_x_px, text_y_px }, draw_ctx.font_px, code_token_color(theme, sp.kind), tok_str, text_clip, draw_ctx.font_id)
 					}
 					cursor_b = sp_end
 				}
 				if cursor_b < len(line_text) {
 					tail_str := line_text[cursor_b:]
-					pen_x_px += ui_draw_text(ui, { pen_x_px, text_y_px }, ctx.font_px, theme.ink, tail_str, text_clip, ctx.font_id)
+					pen_x_px += ui.draw_text(ctx, { pen_x_px, text_y_px }, draw_ctx.font_px, theme.ink, tail_str, text_clip, draw_ctx.font_id)
 				}
 				line_w_px = pen_x_px - text_x0_px
 			} else {
-				line_w_px = ui_draw_text(ui, { text_x0_px, text_y_px }, ctx.font_px, theme.ink, line_text, text_clip, ctx.font_id)
+				line_w_px = ui.draw_text(ctx, { text_x0_px, text_y_px }, draw_ctx.font_px, theme.ink, line_text, text_clip, draw_ctx.font_id)
 			}
 			line_w_lp := line_w_px / scale
 			if line_w_lp > state.max_line_width_lp {
@@ -1263,13 +1264,13 @@ code_editor_draw_callback :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr
 			}
 		}
 
-		if ctx.focused && line_idx == caret_line {
+		if draw_ctx.focused && line_idx == caret_line {
 			col_rel := clamp(state.cursor_byte - line_start, 0, len(line_text))
-			caret_x := ui_text_x_for_byte(ui, ctx.font_px, line_text, col_rel, ctx.font_id)
-			ui.text_input_pos_px = { math.round(text_x0_px + caret_x), row_y_px }
-			ui_push_primitive(ui, base.Primitive_Instance{
+			caret_x := ui.text_x_for_byte(ctx, draw_ctx.font_px, line_text, col_rel, draw_ctx.font_id)
+			ctx.text_input_pos_px = { math.round(text_x0_px + caret_x), row_y_px }
+			ui.push_primitive(ctx, base.Primitive_Instance{
 				pos_px     = { math.round(text_x0_px + caret_x), row_y_px + 2.0 * scale },
-				size_px    = { max(2.0 * scale, 1.5), max(ctx.line_height_px - 4.0 * scale, 4.0) },
+				size_px    = { max(2.0 * scale, 1.5), max(draw_ctx.line_height_px - 4.0 * scale, 4.0) },
 				clip_px    = text_clip,
 				fill_color = theme.lime_line,
 				kind       = .Rect,

@@ -9,6 +9,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
 import "../../framework/font"
+import "../../framework/ui"
 
 // =================================================================================================
 // Canvas Benchmark (`--bench canvas`): made-up data with the load of the heavy views.
@@ -40,12 +41,12 @@ Bench_Scene :: enum {
 
 Bench_Canvas :: struct {
 	scene: Bench_Scene,
-	view:  fw.Canvas_View,
+	view:  ui.Canvas_View,
 	theme: fw.UI_Theme,
 }
 
 @(rodata)
-BENCH_CANVAS_DESCS := [Bench_Scene]fw.Canvas_Desc {
+BENCH_CANVAS_DESCS := [Bench_Scene]ui.Canvas_Desc {
 	.Timeline_Merged  = {zoom_axes = {.Row}, zoom_min = 1e-9, zoom_max = 1, wheel_scrolls = true},
 	.Timeline_Columns = {zoom_axes = {.Row}, zoom_min = 1e-9, zoom_max = 1, wheel_scrolls = true},
 	.Node_Graph       = {zoom_min = 0.1, zoom_max = 4},
@@ -58,17 +59,17 @@ bench_percentile :: proc(sorted: []f64, p: f64) -> f64 {
 }
 
 @(private = "file")
-bench_draw_timeline :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, bench: ^Bench_Canvas) {
-	m        := fw.canvas_map(bench.view, box.rect, ui.dpi_scale)
-	clip_px  := fw.canvas_clip_px(box)
+bench_draw_timeline :: proc(ctx: ^ui.State, box: ^ui.Box, bench: ^Bench_Canvas) {
+	m        := ui.canvas_map(bench.view, box.rect, ctx.dpi_scale)
+	clip_px  := ui.canvas_clip_px(box)
 	bar_w_px := f32(1) if bench.scene == .Timeline_Columns else 8
 	colors   := [4]base.Color{bench.theme.lime, bench.theme.face2, bench.theme.amber, bench.theme.lit}
 	for lane in 0 ..< BENCH_LANE_COUNT {
-		top_px, bottom_px, in_view := fw.canvas_span_px(m, .Col, f64(lane) * BENCH_LANE_H_LP + 2, f64(lane + 1) * BENCH_LANE_H_LP - 2)
+		top_px, bottom_px, in_view := ui.canvas_span_px(m, .Col, f64(lane) * BENCH_LANE_H_LP + 2, f64(lane + 1) * BENCH_LANE_H_LP - 2)
 		if !in_view do continue
 		for x_px := box.rect.x_px; x_px < box.rect.x_px + box.rect.width_px; x_px += bar_w_px {
-			from := fw.canvas_to_world(m, {x_px, top_px}).x // Stands in for a lookup by time
-			fw.ui_push_primitive(ui, {
+			from := ui.canvas_to_world(m, {x_px, top_px}).x // Stands in for a lookup by time
+			ui.push_primitive(ctx, {
 				pos_px     = {x_px, top_px},
 				size_px    = {bar_w_px, bottom_px - top_px},
 				clip_px    = clip_px,
@@ -85,17 +86,17 @@ bench_node_pos :: proc(node_idx: int) -> [2]f64 {
 }
 
 @(private = "file")
-bench_draw_nodes :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, bench: ^Bench_Canvas) {
-	m       := fw.canvas_map(bench.view, box.rect, ui.dpi_scale)
-	clip_px := fw.canvas_clip_px(box)
+bench_draw_nodes :: proc(ctx: ^ui.State, box: ^ui.Box, bench: ^Bench_Canvas) {
+	m       := ui.canvas_map(bench.view, box.rect, ctx.dpi_scale)
+	clip_px := ui.canvas_clip_px(box)
 	theme   := &bench.theme
 	zoom    := f32(m.px_per_unit.x)
 
 	for wire_idx in 0 ..< BENCH_WIRE_COUNT {
 		from_node := (wire_idx * 37) % BENCH_NODE_COUNT
 		to_node   := (from_node + 1 + (wire_idx % 3) * BENCH_NODE_COLUMNS + wire_idx % 7) % BENCH_NODE_COUNT
-		a := fw.canvas_to_px(m, bench_node_pos(from_node) + {BENCH_NODE_SIZE.x, 40})
-		d := fw.canvas_to_px(m, bench_node_pos(to_node) + {0, 60})
+		a := ui.canvas_to_px(m, bench_node_pos(from_node) + {BENCH_NODE_SIZE.x, 40})
+		d := ui.canvas_to_px(m, bench_node_pos(to_node) + {0, 60})
 		reach_px := max(abs(d.x - a.x) * 0.5, 40 * zoom)
 		if max(a.x, d.x) + reach_px < clip_px.x || min(a.x, d.x) - reach_px > clip_px.z do continue
 		if max(a.y, d.y) < clip_px.y || min(a.y, d.y) > clip_px.w do continue
@@ -106,7 +107,7 @@ bench_draw_nodes :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, bench: ^Bench_Canvas
 			u := 1 - t
 			next := a * (u * u * u) + b * (3 * u * u * t) + c * (3 * u * t * t) + d * (t * t * t)
 			// pos_px and size_px are the ends, radii_px.x half the width
-			fw.ui_push_primitive(ui, {pos_px = prev, size_px = next, radii_px = {max(zoom, 0.6), 0, 0, 0}, clip_px = clip_px, fill_color = theme.lime_line, kind = .Capsule})
+			ui.push_primitive(ctx, {pos_px = prev, size_px = next, radii_px = {max(zoom, 0.6), 0, 0, 0}, clip_px = clip_px, fill_color = theme.lime_line, kind = .Capsule})
 			prev = next
 		}
 	}
@@ -114,21 +115,21 @@ bench_draw_nodes :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, bench: ^Bench_Canvas
 	// In steps: a new size every frame would fill the glyph atlas.
 	font_px := 12 * math.pow(f32(2), math.round(math.log2(zoom) * 4) / 4)
 	for node_idx in 0 ..< BENCH_NODE_COUNT {
-		pos_px  := fw.canvas_to_px(m, bench_node_pos(node_idx))
+		pos_px  := ui.canvas_to_px(m, bench_node_pos(node_idx))
 		size_px := [2]f32{f32(BENCH_NODE_SIZE.x), f32(BENCH_NODE_SIZE.y)} * zoom
 		if pos_px.x + size_px.x < clip_px.x || pos_px.x > clip_px.z || pos_px.y + size_px.y < clip_px.y || pos_px.y > clip_px.w do continue
-		fw.ui_push_primitive(ui, {
+		ui.push_primitive(ctx, {
 			pos_px = pos_px, size_px = size_px, radii_px = base.radii_all(6 * zoom), borders_px = base.borders_all(1), clip_px = clip_px,
 			fill_color = theme.isle, border_color = theme.edge, shadow_color = theme.pop_shadow, shadow_blur_px = 10 * zoom, kind = .Rect,
 		})
-		fw.ui_push_primitive(ui, {pos_px = pos_px, size_px = {size_px.x, 24 * zoom}, radii_px = {6 * zoom, 6 * zoom, 0, 0}, clip_px = clip_px, fill_color = theme.face2, kind = .Rect})
+		ui.push_primitive(ctx, {pos_px = pos_px, size_px = {size_px.x, 24 * zoom}, radii_px = {6 * zoom, 6 * zoom, 0, 0}, clip_px = clip_px, fill_color = theme.face2, kind = .Rect})
 		for pin_idx in 0 ..< 6 {
 			pin_px := pos_px + {-4 * zoom if pin_idx < 3 else size_px.x - 4 * zoom, (36 + f32(pin_idx % 3) * 22) * zoom}
-			fw.ui_push_primitive(ui, {pos_px = pin_px, size_px = 8 * zoom, radii_px = base.radii_all(4 * zoom), clip_px = clip_px, fill_color = theme.lime, kind = .Rect})
+			ui.push_primitive(ctx, {pos_px = pin_px, size_px = 8 * zoom, radii_px = base.radii_all(4 * zoom), clip_px = clip_px, fill_color = theme.lime, kind = .Rect})
 		}
 		if font_px >= 5 {
-			_ = fw.ui_draw_text(ui, pos_px + {8, 5} * zoom, font_px, theme.ink, fmt.tprintf("Gate control %d", node_idx), clip_px)
-			for pin_idx in 0 ..< 3 do _ = fw.ui_draw_text(ui, pos_px + {12, 32 + f32(pin_idx) * 22} * zoom, font_px, theme.dim, "queue mask", clip_px)
+			_ = ui.draw_text(ctx, pos_px + {8, 5} * zoom, font_px, theme.ink, fmt.tprintf("Gate control %d", node_idx), clip_px)
+			for pin_idx in 0 ..< 3 do _ = ui.draw_text(ctx, pos_px + {12, 32 + f32(pin_idx) * 22} * zoom, font_px, theme.dim, "queue mask", clip_px)
 		}
 	}
 }
@@ -150,7 +151,7 @@ bench_push_input :: proc(app: ^fw.App, frame: int) {
 studio_run_bench_canvas :: proc() {
 	app := new(fw.App)
 	defer free(app)
-	if !fw.app_init(app, {width = fw.size_lp(640), height = fw.size_lp(360), title = "Bench", prim_capacity = BENCH_CANVAS_PRIMS_MAX}) {
+	if !fw.app_init(app, {width = ui.size_lp(640), height = ui.size_lp(360), title = "Bench", prim_capacity = BENCH_CANVAS_PRIMS_MAX}) {
 		fmt.eprintln("bench: app_init failed")
 		return
 	}
@@ -179,25 +180,25 @@ studio_run_bench_canvas :: proc() {
 			alloc_counter.in_frame          = frame >= BENCH_CANVAS_WARMUP // The first frames fill the caches
 
 			start := time.tick_now()
-			ui    := &app.ui
+			ctx   := &app.ui
 			base.input_begin_frame(&app.input, &app.os.events)
 			font.begin_frame(&app.text)
 			base.prim_reset(&app.prims)
-			fw.ui_begin_frame(ui, app.window, &app.input, &app.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
-			_ = fw.canvas_input(ui, fw.ui_id_from_string(ui, "canvas"), &bench.view, canvas_desc)
-			if fw.ui_box(ui, .Row, {
+			ui.begin_frame(ctx, app.window, &app.input, &app.os.events, BENCH_CANVAS_W, BENCH_CANVAS_H, 1.0, 1.0 / 60.0)
+			_ = ui.canvas_input(ctx, ui.id_from_string(ctx, "canvas"), &bench.view, canvas_desc)
+			if ui.box(ctx, .Row, {
 				id               = "canvas",
-				flags            = fw.CANVAS_FLAGS,
-				width            = fw.size_grow(),
-				height           = fw.size_grow(),
+				flags            = ui.CANVAS_FLAGS,
+				width            = ui.size_grow(),
+				height           = ui.size_grow(),
 				custom_draw_data = bench,
-				custom_draw      = proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr) {
+				custom_draw      = proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
 					bench := cast(^Bench_Canvas)user_data
-					if bench.scene == .Node_Graph do bench_draw_nodes(ui, box, bench)
-					else                          do bench_draw_timeline(ui, box, bench)
+					if bench.scene == .Node_Graph do bench_draw_nodes(ctx, box, bench)
+					else                          do bench_draw_timeline(ctx, box, bench)
 				},
 			}) {}
-			_ = fw.ui_end_frame(ui)
+			_ = ui.end_frame(ctx)
 			gfx.submit_offscreen(&app.rhi, base.prim_slice(&app.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
 			elapsed := time.tick_since(start)
 			base.input_end_frame(&app.os.events)

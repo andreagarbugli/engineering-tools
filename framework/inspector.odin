@@ -7,6 +7,7 @@ import "core:math"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
+import "ui"
 
 // =================================================================================================
 // Property Inspector (reflection + rules)
@@ -118,7 +119,7 @@ kit_enum_picker_any :: proc(
     field_ptr: rawptr,
     ti_enum:   ^runtime.Type_Info_Enum,
     read_only: bool    = false,
-    width:     UI_Size = { .Grow, 1.0 },
+    width:     ui.Size = { .Grow, 1.0 },
     loc        := #caller_location,
 ) -> (changed: bool) {
     if len(ti_enum.names) == 0 do return false
@@ -151,16 +152,16 @@ kit_enum_picker_any :: proc(
 @(private = "file")
 kit_readonly_value :: proc(kit: UI_Kit, id_str: string, text: string, unit: string = "") {
     theme := kit.theme
-    if ui_row(kit.ui, { id = fmt.tprintf("%s_ro", id_str), width = size_grow(), gap_lp = 6, cross_align = .Center }) {
+    if ui.row(kit.ui, { id = fmt.tprintf("%s_ro", id_str), width = ui.size_grow(), gap_lp = 6, cross_align = .Center }) {
         style := style_well(theme)
         style.font_id        = .Mono_400
         style.font_size_lp   = theme.text_lp[.Control]
         style.text_vcentered = true
         style.text_color     = theme.dim
-        _ = ui_push_box(kit.ui, {
-            id     = ui_id_from_string(kit.ui, fmt.tprintf("%s_ro_box", id_str)),
+        _ = ui.push_box(kit.ui, {
+            id     = ui.id_from_string(kit.ui, fmt.tprintf("%s_ro_box", id_str)),
             flags  = { .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children },
-            size   = { size_grow(), size_lp(24) },
+            size   = { ui.size_grow(), ui.size_lp(24) },
             pad_lp = { 7, 0 },
             style  = style,
             text   = text,
@@ -173,7 +174,7 @@ kit_readonly_value :: proc(kit: UI_Kit, id_str: string, text: string, unit: stri
 
 @(private = "file")
 kit_inspect_cell_end :: proc(kit: UI_Kit, _: string, _: string, _: bool, _: Kit_Inspect_Layout, entered: bool) {
-    if entered do ui_pop_parent(kit.ui)
+    if entered do ui.pop_parent(kit.ui)
 }
 
 // The control goes inside.
@@ -181,20 +182,20 @@ kit_inspect_cell_end :: proc(kit: UI_Kit, _: string, _: string, _: bool, _: Kit_
 kit_inspect_cell :: proc(kit: UI_Kit, field_id: string, label: string, read_only: bool, layout: Kit_Inspect_Layout) -> bool {
     theme := kit.theme
     tone  := Kit_Tone.Dim if read_only else .Secondary
-    desc  := UI_Box_Desc{ id = fmt.tprintf("%s_c", field_id), width = size_grow() }
+    desc  := ui.Box_Desc{ id = fmt.tprintf("%s_c", field_id), width = ui.size_grow() }
     switch layout {
     case .Stacked:
         desc.gap_lp = 3
-        if !ui_push_container(kit.ui, .Col, desc) do return false
+        if !ui.push_container(kit.ui, .Col, desc) do return false
         kit_label(kit, label, tone)
     case .Rows:
-        desc.height      = size_lp(theme.control_h_lp[.Md] + 6)
+        desc.height      = ui.size_lp(theme.control_h_lp[.Md] + 6)
         desc.pad_lp      = { 10, 0 }
         desc.gap_lp      = 8
         desc.cross_align = .Center
         desc.style       = { border_color = theme.hair, borders_px = { 0, 0, 1, 0 } }
-        if !ui_push_container(kit.ui, .Row, desc) do return false
-        if ui_row(kit.ui, { id = "name", width = size_percent(0.5), flags = { .Clip_Children } }) do kit_label(kit, label, tone)
+        if !ui.push_container(kit.ui, .Row, desc) do return false
+        if ui.row(kit.ui, { id = "name", width = ui.size_percent(0.5), flags = { .Clip_Children } }) do kit_label(kit, label, tone)
     }
     return true
 }
@@ -301,7 +302,7 @@ kit_inspect_struct :: proc(
                     if rule.read_only {
                         kit_readonly_value(kit, field_id, "true" if bool_ptr^ else "false")
                     } else {
-                        ui_spacer(kit.ui)
+                        ui.spacer(kit.ui)
                         if kit_switch(kit, fmt.tprintf("###%s", field_id), bool_ptr).clicked do changed = true
                     }
                 }

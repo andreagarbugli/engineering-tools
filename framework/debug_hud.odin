@@ -7,6 +7,7 @@ import "base"
 import "platform"
 import "gfx"
 import "font"
+import "ui"
 
 // =================================================================================================
 // Debug HUD (F11)
@@ -44,12 +45,12 @@ Debug_Sparkline_Ctx :: struct {
 }
 
 @(private = "file")
-debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
-	ctx := cast(^Debug_Sparkline_Ctx)user_data
-	if ctx == nil || ctx.hud == nil || ctx.theme == nil do return
+debug_hud_sparkline_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
+	draw_ctx := cast(^Debug_Sparkline_Ctx)user_data
+	if draw_ctx == nil || draw_ctx.hud == nil || draw_ctx.theme == nil do return
 
-	hud   := ctx.hud
-	theme := ctx.theme
+	hud   := draw_ctx.hud
+	theme := draw_ctx.theme
 	rect  := box.rect
 	clip  := box.clip_px
 	if rect.width_px <= 4 || rect.height_px <= 4 do return
@@ -57,7 +58,7 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 	// 16.67 ms budget line
 	MAX_SCALE_MS :: f32(24.0)
 	line_16_y := rect.y_px + rect.height_px * (1.0 - 16.67 / MAX_SCALE_MS)
-	ui_push_primitive(ui, base.Primitive_Instance{
+	ui.push_primitive(ctx, base.Primitive_Instance{
 		pos_px     = { rect.x_px, math.round(line_16_y) },
 		size_px    = { rect.width_px, 1.0 },
 		clip_px    = clip,
@@ -72,7 +73,7 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 	start_idx := (hud.history_cursor - sample_count + DEBUG_HUD_HISTORY_COUNT) % DEBUG_HUD_HISTORY_COUNT
 
 	plot_series :: proc(
-		ui:           ^UI_State,
+		ctx:          ^ui.State,
 		samples:      ^[DEBUG_HUD_HISTORY_COUNT]f32,
 		start_idx:    int,
 		sample_count: int,
@@ -90,7 +91,7 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 				rect.y_px + rect.height_px - 2.0 - val_norm * max(rect.height_px - 4.0, 1.0),
 			}
 			if idx > 0 {
-				ui_push_primitive(ui, base.Primitive_Instance{
+				ui.push_primitive(ctx, base.Primitive_Instance{
 					pos_px     = prev_pos,
 					size_px    = cur_pos,
 					radii_px   = { 1.15, 0, 0, 0 },
@@ -103,8 +104,8 @@ debug_hud_sparkline_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr)
 		}
 	}
 
-	plot_series(ui, &hud.gpu_ms_history, start_idx, sample_count, rect, clip, step_x, theme.ok)
-	plot_series(ui, &hud.cpu_ms_history, start_idx, sample_count, rect, clip, step_x, theme.lime_line)
+	plot_series(ctx, &hud.gpu_ms_history, start_idx, sample_count, rect, clip, step_x, theme.ok)
+	plot_series(ctx, &hud.cpu_ms_history, start_idx, sample_count, rect, clip, step_x, theme.lime_line)
 }
 
 @(private)
@@ -125,25 +126,25 @@ debug_hud_record_frame :: proc(hud: ^Debug_Hud_State, cpu_ms: f32, gpu_ms: f32, 
 // Taken before the HUD adds its own boxes.
 @(private)
 debug_hud_snapshot :: proc(app: ^App) {
-	hud, ui := &app.debug_hud, &app.ui
-	hud.app_box_count     = max(ui.box_count - 2, 0)
-	hud.app_wrapped_lines = ui.wrapped_line_count
-	hud.app_max_layer     = ui.max_layer_used
-	if hud.force_redraw do ui_request_redraw(ui)
+	hud, ctx := &app.debug_hud, &app.ui
+	hud.app_box_count     = max(ctx.box_count - 2, 0)
+	hud.app_wrapped_lines = ctx.wrapped_line_count
+	hud.app_max_layer     = ctx.max_layer_used
+	if hud.force_redraw do ui.request_redraw(ctx)
 }
 
 // Shared by the floating HUD and the docked panel.
 @(private)
 debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
-	hud, ui, theme := &app.debug_hud, &app.ui, kit.theme
-	has_drops      := app.prims.dropped_count > 0 || ui.dropped_box_count > 0
+	hud, ctx, theme := &app.debug_hud, &app.ui, kit.theme
+	has_drops       := app.prims.dropped_count > 0 || ctx.dropped_box_count > 0
 
 	cpu_ms := f32(time.duration_milliseconds(app.cpu_last_duration))
 	gpu_ms := gfx.gpu_last_ms(&app.rhi)
 	eff_ms := max(max(cpu_ms, gpu_ms), 0.01)
 	eff_hz := min(1000.0 / eff_ms, 9999.0)
 
-	if kit_row(kit, { id = "__dbg_timing", width = size_grow(), gap_lp = 8, cross_align = .Center }) {
+	if kit_row(kit, { id = "__dbg_timing", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
 		kit_mono_f(kit, "CPU %.2fms", cpu_ms, tone = .Accent, size_lp = theme.text_lp[.Small])
 		kit_mono_f(kit, "GPU %.2fms", gpu_ms, tone = .Primary, size_lp = theme.text_lp[.Small])
 		kit_spacer(kit)
@@ -152,11 +153,11 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 
 	spark_ctx := new(Debug_Sparkline_Ctx, context.temp_allocator)
 	spark_ctx^ = Debug_Sparkline_Ctx{ hud = hud, theme = theme }
-	_ = ui_push_box(ui, {
-		id               = ui_id_from_string(ui, "__dbg_sparkline"),
+	_ = ui.push_box(ctx, {
+		id               = ui.id_from_string(ctx, "__dbg_sparkline"),
 		flags            = { .Draw_Background, .Draw_Border, .Clip_Children },
-		size             = { size_grow(), size_lp(DEBUG_HUD_GRAPH_H_LP) },
-		style            = UI_Box_Style{
+		size             = { ui.size_grow(), ui.size_lp(DEBUG_HUD_GRAPH_H_LP) },
+		style            = ui.Box_Style{
 			fill_color   = base.color_with_alpha(theme.well, 210),
 			border_color = theme.hair,
 			borders_px   = base.borders_all(1),
@@ -167,31 +168,31 @@ debug_hud_body :: proc(kit: UI_Kit, app: ^App) {
 	})
 
 	kit_mono_f(kit, "Draws %d  |  Inst %d / %d", hud.last_draw_calls, hud.last_instances, len(app.prims.items), tone = .Secondary, size_lp = theme.text_lp[.Caption])
-	kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ui.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
+	kit_mono_f(kit, "Boxes %d / %d  |  Wrap %d  |  L%d", hud.app_box_count, len(ctx.boxes), hud.app_wrapped_lines, hud.app_max_layer, tone = .Secondary, size_lp = theme.text_lp[.Caption])
 	kit_mono_f(kit, "Glyphs %d/%d  |  AtlasY %d/%d", app.text.glyph_cache_count, font.GLYPH_CACHE_CAPACITY, app.text.atlas_packer.next_y_px, app.text.atlas_packer.height_px, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	kit_mono_f(kit, "Runs %d/%d  |  Tex %d/%d  |  Alloc %d", font.run_cache_count(&app.text), font.RUN_CACHE_CAPACITY * 2, gfx.texture_live_count(&app.rhi), gfx.TEXTURE_CAPACITY - 1, app.frame_alloc_count, tone = .Dim, size_lp = theme.text_lp[.Caption])
 	if has_drops {
-		kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ui.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
+		kit_mono_f(kit, "DROPPED: %d prims, %d boxes", app.prims.dropped_count, ctx.dropped_box_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 
 	kit_divider(kit)
 
-	if kit_row(kit, { id = "__dbg_toggles", width = size_grow(), gap_lp = 4, flags = { .Wrap_Children } }) {
-		ovf_on := .Highlight_Overflow in ui.debug_flags
+	if kit_row(kit, { id = "__dbg_toggles", width = ui.size_grow(), gap_lp = 4, flags = { .Wrap_Children } }) {
+		ovf_on := .Highlight_Overflow in ctx.debug_flags
 		if kit_button(kit, "Overflow###dbg_ovf", { variant = .Ghost, size = .Sm, selected = ovf_on }).clicked {
-			ui.debug_flags ~= { .Highlight_Overflow }
+			ctx.debug_flags ~= { .Highlight_Overflow }
 		}
-		dup_on := .Highlight_Duplicate_Ids in ui.debug_flags
+		dup_on := .Highlight_Duplicate_Ids in ctx.debug_flags
 		if kit_button(kit, "Dup IDs###dbg_dup", { variant = .Ghost, size = .Sm, selected = dup_on }).clicked {
-			ui.debug_flags ~= { .Highlight_Duplicate_Ids }
+			ctx.debug_flags ~= { .Highlight_Duplicate_Ids }
 		}
 		if kit_button(kit, "60fps###dbg_60", { variant = .Ghost, size = .Sm, selected = hud.force_redraw }).clicked {
 			hud.force_redraw = !hud.force_redraw
 		}
 	}
 
-	if ui.debug_flags != {} {
-		kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ui.debug_overflow_count, ui.debug_duplicate_id_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
+	if ctx.debug_flags != {} {
+		kit_mono_f(kit, "Diag: overflow=%d  dup_id=%d", ctx.debug_overflow_count, ctx.debug_duplicate_id_count, tone = .Accent, size_lp = theme.text_lp[.Caption])
 	}
 }
 
@@ -201,17 +202,17 @@ kit_debug_hud :: proc(app: ^App) {
 	hud := &app.debug_hud
 	if !hud.open do return
 
-	ui    := &app.ui
+	ctx   := &app.ui
 	theme := &app.devtools.theme
-	kit   := kit_make(ui, theme)
-	scale := max(ui.dpi_scale, 0.25)
+	kit   := kit_make(ctx, theme)
+	scale := max(ctx.dpi_scale, 0.25)
 
 	debug_hud_snapshot(app)
 
 	hud_w_px := DEBUG_HUD_WIDTH_LP * scale
-	has_drops := app.prims.dropped_count > 0 || ui.dropped_box_count > 0
+	has_drops := app.prims.dropped_count > 0 || ctx.dropped_box_count > 0
 	hud_h_lp  := DEBUG_HUD_HEIGHT_LP
-	if ui.debug_flags != {} do hud_h_lp += DEBUG_HUD_LINE_H_LP
+	if ctx.debug_flags != {} do hud_h_lp += DEBUG_HUD_LINE_H_LP
 	if has_drops            do hud_h_lp += DEBUG_HUD_LINE_H_LP
 	hud_h_px := hud_h_lp * scale
 	margin   := 12.0 * scale
@@ -220,11 +221,11 @@ kit_debug_hud :: proc(app: ^App) {
 		// Below a custom title bar, or it covers the window's close button.
 		win := platform.window_get(&app.os, app.window)
 		top_px := margin + f32(win.title_bar_height_px)
-		hud.pos_px          = { max(ui.viewport_size_px.x - hud_w_px - margin, margin), top_px }
+		hud.pos_px          = { max(ctx.viewport_size_px.x - hud_w_px - margin, margin), top_px }
 		hud.pos_initialized = true
 	}
-	hud.pos_px.x = clamp(hud.pos_px.x, 4.0 * scale, max(ui.viewport_size_px.x - hud_w_px - 4.0 * scale, 4.0 * scale))
-	hud.pos_px.y = clamp(hud.pos_px.y, 4.0 * scale, max(ui.viewport_size_px.y - hud_h_px - 4.0 * scale, 4.0 * scale))
+	hud.pos_px.x = clamp(hud.pos_px.x, 4.0 * scale, max(ctx.viewport_size_px.x - hud_w_px - 4.0 * scale, 4.0 * scale))
+	hud.pos_px.y = clamp(hud.pos_px.y, 4.0 * scale, max(ctx.viewport_size_px.y - hud_h_px - 4.0 * scale, 4.0 * scale))
 
 	hud_rect := base.Rect{
 		x_px      = math.round(hud.pos_px.x),
@@ -233,7 +234,7 @@ kit_debug_hud :: proc(app: ^App) {
 		height_px = math.round(hud_h_px),
 	}
 
-	panel_style := UI_Box_Style{
+	panel_style := ui.Box_Style{
 		fill_color       = base.color_with_alpha(theme.menu, 242),
 		border_color     = base.color_with_alpha(theme.lit, 180),
 		borders_px       = base.borders_all(1),
@@ -244,27 +245,27 @@ kit_debug_hud :: proc(app: ^App) {
 	}
 
 	// On the top layer, so what lies below gets neither clicks nor wheel.
-	prev_overlay_depth := ui.overlay_depth
-	ui.overlay_depth    = UI_LAYER_COUNT - 2
-	defer ui.overlay_depth = prev_overlay_depth
+	prev_overlay_depth := ctx.overlay_depth
+	ctx.overlay_depth    = ui.LAYER_COUNT - 2
+	defer ctx.overlay_depth = prev_overlay_depth
 
-	if ui_overlay(ui, hud_rect, {
+	if ui.overlay(ctx, hud_rect, {
 		id     = "__debug_hud_panel",
 		pad_lp = { 10, 8 },
 		gap_lp = 6,
 		flags  = { .Clip_Children },
 		style  = panel_style,
 	}) {
-		drag_id  := ui_id_from_string(ui, "__dbg_drag_hdr")
-		drag_sig := ui_interact(ui, drag_id, { .Clickable, .Draggable })
+		drag_id  := ui.id_from_string(ctx, "__dbg_drag_hdr")
+		drag_sig := ui.interact(ctx, drag_id, { .Clickable, .Draggable })
 		if drag_sig.dragging {
 			hud.pos_px += drag_sig.drag_delta_px
-			ui.desired_cursor = .Hand
+			ctx.desired_cursor = .Hand
 		} else if drag_sig.hovered {
-			ui.desired_cursor = .Hand
+			ctx.desired_cursor = .Hand
 		}
 
-		if ui_row(ui, { id_override = drag_id, width = size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
+		if ui.row(ctx, { id_override = drag_id, width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = { .Clickable, .Draggable } }) {
 			kit_heading(kit, fmt.tprintf("Telemetry HUD (%v)", app.debug_hud_key), theme.text_lp[.Control])
 			kit_spacer(kit)
 			if kit_icon_button(kit, "dbg_dock", .Panel_Right, { variant = .Ghost, size = .Sm, tooltip = "Dock at the side" }).clicked {

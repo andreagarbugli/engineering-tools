@@ -3,6 +3,7 @@ package framework
 import "core:fmt"
 import "core:testing"
 import "base"
+import "ui"
 
 // =================================================================================================
 // UI tests without a window or a GPU: rules that are easy to break and hard to see on screen
@@ -10,7 +11,7 @@ import "base"
 
 @(private = "file")
 Test_Rig :: struct {
-    ui:     UI_State,
+    ui:     ui.State,
     input:  base.Input_State,
     events: base.Event_Queue,
     theme:  UI_Theme,
@@ -21,9 +22,9 @@ Test_Rig :: struct {
 @(private = "file") TEST_H_PX   :: i32(600)
 
 @(private = "file")
-rig_make :: proc(desc: UI_Desc = {}) -> ^Test_Rig {
+rig_make :: proc(desc: ui.Desc = {}) -> ^Test_Rig {
     rig := new(Test_Rig)
-    ui_init(&rig.ui, desc)
+    ui.init(&rig.ui, desc)
     rig.theme      = theme_make_dark()
     rig.ui.metrics = rig.theme.metrics
     return rig
@@ -31,20 +32,20 @@ rig_make :: proc(desc: UI_Desc = {}) -> ^Test_Rig {
 
 @(private = "file")
 rig_destroy :: proc(rig: ^Test_Rig) {
-    ui_shutdown(&rig.ui)
+    ui.shutdown(&rig.ui)
     free(rig)
 }
 
 @(private = "file")
 rig_begin :: proc(rig: ^Test_Rig) -> UI_Kit {
     base.input_begin_frame(&rig.input, &rig.events)
-    ui_begin_frame(&rig.ui, TEST_WINDOW, &rig.input, &rig.events, TEST_W_PX, TEST_H_PX, 1.0)
+    ui.begin_frame(&rig.ui, TEST_WINDOW, &rig.input, &rig.events, TEST_W_PX, TEST_H_PX, 1.0)
     return kit_make(&rig.ui, &rig.theme)
 }
 
 @(private = "file")
 rig_end :: proc(rig: ^Test_Rig) {
-    _ = ui_end_frame(&rig.ui)
+    _ = ui.end_frame(&rig.ui)
     base.input_end_frame(&rig.events)
 }
 
@@ -90,7 +91,7 @@ test_ui_too_many_boxes_are_skipped_and_counted :: proc(t: ^testing.T) {
     defer rig_destroy(rig)
     kit := rig_begin(rig)
     for i in 0 ..< 100 {
-        if kit_row(kit, { id = fmt.tprintf("row_%d", i), width = size_lp(10), height = size_lp(10) }) do _ = kit_button(kit, "Press")
+        if kit_row(kit, { id = fmt.tprintf("row_%d", i), width = ui.size_lp(10), height = ui.size_lp(10) }) do _ = kit_button(kit, "Press")
     }
     rig_end(rig)
     testing.expect(t, rig.ui.dropped_box_count > 0)
@@ -109,23 +110,23 @@ test_ui_layout_wraps_and_reports_mistakes :: proc(t: ^testing.T) {
 
     kit := rig_begin(rig)
     ids: [4]base.Id
-    if kit_row(kit, { id = "wrap", width = size_lp(200), gap_lp = 8, flags = { .Wrap_Children } }) {
+    if kit_row(kit, { id = "wrap", width = ui.size_lp(200), gap_lp = 8, flags = { .Wrap_Children } }) {
         for &id, i in ids {
-            id = ui_id_from_int(kit.ui, "item", i)
-            _ = ui_push_box(kit.ui, { id = id, size = { size_lp(80), size_lp(24) } })
+            id = ui.id_from_int(kit.ui, "item", i)
+            _ = ui.push_box(kit.ui, { id = id, size = { ui.size_lp(80), ui.size_lp(24) } })
         }
     }
     rig_end(rig)
-    first, _ := ui_last_rect(&rig.ui, ids[0])
-    third, _ := ui_last_rect(&rig.ui, ids[2])
+    first, _ := ui.last_rect(&rig.ui, ids[0])
+    third, _ := ui.last_rect(&rig.ui, ids[2])
     testing.expect(t, third.y_px > first.y_px && third.x_px == first.x_px)
     testing.expect_value(t, rig.ui.debug_overflow_count, 0)
     testing.expect_value(t, rig.ui.debug_duplicate_id_count, 0)
 
     kit = rig_begin(rig)
-    if kit_row(kit, { id = "spill", width = size_lp(100), height = size_lp(40) }) {
+    if kit_row(kit, { id = "spill", width = ui.size_lp(100), height = ui.size_lp(40) }) {
         for width_lp in ([?]f32{ 160, 20 }) {
-            _ = ui_push_box(kit.ui, { id = ui_id_from_string(kit.ui, "same"), size = { size_lp(width_lp), size_lp(20) } })
+            _ = ui.push_box(kit.ui, { id = ui.id_from_string(kit.ui, "same"), size = { ui.size_lp(width_lp), ui.size_lp(20) } })
         }
     }
     rig_end(rig)
@@ -140,9 +141,9 @@ test_ui_pointer_goes_to_the_topmost_box :: proc(t: ^testing.T) {
     Clicks :: struct { below, above: int }
     frame :: proc(rig: ^Test_Rig, clicks: ^Clicks) {
         kit := rig_begin(rig)
-        if kit_button(kit, "Below", { width = size_lp(200) }).clicked do clicks.below += 1
-        if ui_overlay(kit.ui, { 0, 0, 100, 24 }, { id = "panel" }) {
-            if kit_button(kit, "Above", { width = size_lp(60) }).clicked do clicks.above += 1
+        if kit_button(kit, "Below", { width = ui.size_lp(200) }).clicked do clicks.below += 1
+        if ui.overlay(kit.ui, { 0, 0, 100, 24 }, { id = "panel" }) {
+            if kit_button(kit, "Above", { width = ui.size_lp(60) }).clicked do clicks.above += 1
         }
         rig_end(rig)
     }
@@ -165,7 +166,7 @@ test_field_never_loses_an_edit :: proc(t: ^testing.T) {
     Scene :: struct { number: f32, period: u32, ids: [2]base.Id }
     frame :: proc(rig: ^Test_Rig, scene: ^Scene) {
         kit := rig_begin(rig)
-        if kit_col(kit, { id = "fields", width = size_lp(300) }) {
+        if kit_col(kit, { id = "fields", width = ui.size_lp(300) }) {
             _ = kit_float_field(kit, "number", &scene.number, 0, 1000)
             _ = kit_int_field(kit, "period", &scene.period, 10, 1_000_000)
         }
@@ -188,12 +189,12 @@ test_field_never_loses_an_edit :: proc(t: ^testing.T) {
     defer rig_destroy(rig)
     scene := Scene{ number = 1.5, period = 100 }
     for _ in 0 ..< 2 do frame(rig, &scene)
-    rect, _   := ui_last_rect(&rig.ui, scene.ids[0])
+    rect, _   := ui.last_rect(&rig.ui, scene.ids[0])
     number_px := [2]f32{ rect.x_px + rect.width_px * 0.5, rect.y_px + rect.height_px * 0.5 }
 
     // Everything arrives in one slow frame: keys and letters keep their order, and Tab moves on in between.
     click(rig, &scene, number_px)
-    rig_key(rig, .A, { ui_primary_modifier() })
+    rig_key(rig, .A, { ui.primary_modifier() })
     rig_type(rig, "425")
     rig_key(rig, .Left)
     rig_type(rig, ".")
@@ -208,13 +209,13 @@ test_field_never_loses_an_edit :: proc(t: ^testing.T) {
 
     // A click elsewhere keeps the edit, Escape does not.
     click(rig, &scene, number_px)
-    rig_key(rig, .A, { ui_primary_modifier() })
+    rig_key(rig, .A, { ui.primary_modifier() })
     rig_type(rig, "7")
     frame(rig, &scene)
     click(rig, &scene, { 700, 500 })
     testing.expect_value(t, scene.number, 7)
     click(rig, &scene, number_px)
-    rig_key(rig, .A, { ui_primary_modifier() })
+    rig_key(rig, .A, { ui.primary_modifier() })
     rig_type(rig, "9")
     rig_key(rig, .Escape)
     for _ in 0 ..< 2 do frame(rig, &scene)
@@ -228,7 +229,7 @@ TEST_SUBMENU := [?]Kit_Menu_Item{ { id = 11, label = "Alpha" }, { id = 12, label
 @(private = "file")
 rig_menu_frame :: proc(rig: ^Test_Rig) -> (picked: u32) {
     kit    := rig_begin(rig)
-    box_id := ui_id_from_string(kit.ui, "target")
+    box_id := ui.id_from_string(kit.ui, "target")
     items  := [?]Kit_Menu_Item{
         { id = 1, label = "Open" },
         {},
@@ -237,7 +238,7 @@ rig_menu_frame :: proc(rig: ^Test_Rig) -> (picked: u32) {
         { id = 3, label = "Move" },
         { id = 4, label = "Quit" },
     }
-    _ = ui_push_box(kit.ui, { id = box_id, size = { size_lp(300), size_lp(400) } })
+    _ = ui.push_box(kit.ui, { id = box_id, size = { ui.size_lp(300), ui.size_lp(400) } })
     picked = kit_context_menu(kit, box_id, items[:])
     rig_end(rig)
     return picked
@@ -291,7 +292,7 @@ test_inspector_edits_every_number_type :: proc(t: ^testing.T) {
     }
     frame :: proc(rig: ^Test_Rig, numbers: ^Numbers) {
         kit := rig_begin(rig)
-        if kit_col(kit, { id = "col", width = size_lp(300) }) do _ = kit_inspect_struct(kit, numbers)
+        if kit_col(kit, { id = "col", width = ui.size_lp(300) }) do _ = kit_inspect_struct(kit, numbers)
         rig_end(rig)
     }
     rig := rig_make()
@@ -310,16 +311,16 @@ test_inspector_edits_every_number_type :: proc(t: ^testing.T) {
 
 @(test)
 test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
-    Scene :: struct { view: Canvas_View, sig: UI_Signal }
+    Scene :: struct { view: ui.Canvas_View, sig: ui.Signal }
     frame :: proc(rig: ^Test_Rig, scene: ^Scene) {
-        ui := rig_begin(rig).ui
-        id := ui_id_from_string(ui, "canvas")
-        scene.sig = canvas_input(ui, id, &scene.view, { zoom_min = 0.1, zoom_max = 8 })
-        _ = ui_push_box(ui, { id = id, flags = CANVAS_FLAGS, size = { size_lp(600), size_lp(400) } })
+        ctx := rig_begin(rig).ui
+        id := ui.id_from_string(ctx, "canvas")
+        scene.sig = ui.canvas_input(ctx, id, &scene.view, { zoom_min = 0.1, zoom_max = 8 })
+        _ = ui.push_box(ctx, { id = id, flags = ui.CANVAS_FLAGS, size = { ui.size_lp(600), ui.size_lp(400) } })
         rig_end(rig)
     }
     holds :: proc(scene: Scene, world: [2]f64, pos_px: [2]f32) -> bool {
-        off := canvas_to_world(canvas_map(scene.view, scene.sig.prev_rect, 1), pos_px) - world
+        off := ui.canvas_to_world(ui.canvas_map(scene.view, scene.sig.prev_rect, 1), pos_px) - world
         return abs(off.x) < 1e-6 && abs(off.y) < 1e-6
     }
     rig := rig_make()
@@ -328,7 +329,7 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
     from, to := [2]f32{ 300, 250 }, [2]f32{ 410, 180 }
     rig_move(rig, from)
     for _ in 0 ..< 2 do frame(rig, &scene)
-    held := canvas_to_world(canvas_map(scene.view, scene.sig.prev_rect, 1), from)
+    held := ui.canvas_to_world(ui.canvas_map(scene.view, scene.sig.prev_rect, 1), from)
 
     // Pan, and zoom while panning
     rig_button(rig, from, true, .Middle)
@@ -347,13 +348,4 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
         testing.expect(t, holds(scene, held, to))
     }
     testing.expect(t, abs(scene.view.lp_per_unit.x - 0.1) < 1e-9)
-}
-
-@(test)
-test_canvas_is_exact_an_hour_in_at_one_ns_per_px :: proc(t: ^testing.T) {
-    HOUR_NS :: f64(3600e9)
-    m := canvas_map({ origin = { HOUR_NS, 0 }, lp_per_unit = 1 }, { 0, 0, 600, 400 }, 1)
-    for ns in 0 ..< 600 do testing.expect(t, abs(canvas_to_px(m, { HOUR_NS + f64(ns), 0 }).x - f32(ns)) < 0.01)
-    lo_px, hi_px, visible := canvas_span_px(m, .Row, 0, HOUR_NS * 2) // Cut near the edges
-    testing.expect(t, visible && lo_px == -64 && hi_px == 664)
 }

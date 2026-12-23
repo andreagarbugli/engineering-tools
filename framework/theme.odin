@@ -2,6 +2,7 @@ package framework
 
 import "core:testing"
 import "base"
+import "ui"
 
 // =================================================================================================
 // Theme (tokens from odin-app-kit/spec/theme.json)
@@ -139,7 +140,7 @@ UI_Theme :: struct {
     key_inset_lp:         f32,
     well_inset_lp:        f32,
     text_gamma:           f32,
-    metrics:              UI_Metrics,
+    metrics:              ui.Metrics,
 }
 
 // See theme_from_palette.

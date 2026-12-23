@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/ui"
 
 // =================================================================================================
 // Demo: 7 themes, made by the app
@@ -119,13 +120,13 @@ build_preset_theme :: proc(state: ^Theme_Demo_State) -> fw.UI_Theme {
 
 draw_swatch :: proc(kit: fw.UI_Kit, label: string, color: base.Color) {
 	if fw.kit_row(kit, {id = label, gap_lp = 6, cross_align = .Center}) {
-		_ = fw.ui_push_box(
+		_ = ui.push_box(
 			kit.ui,
 			{
-				id    = fw.ui_id_from_string(kit.ui, "__sw"),
+				id    = ui.id_from_string(kit.ui, "__sw"),
 				flags = {.Draw_Background, .Draw_Border},
-				size  = {fw.size_lp(18), fw.size_lp(18)},
-				style = fw.UI_Box_Style{
+				size  = {ui.size_lp(18), ui.size_lp(18)},
+				style = ui.Box_Style{
 					fill_color   = color,
 					border_color = kit.theme.edge2,
 					borders_px   = base.borders_all(1),
@@ -149,7 +150,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 	host.theme = build_preset_theme(state)
 	kit := fw.app_kit(host)
 
-	if fw.kit_scroll_col(kit, {id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = {20, 18}, gap_lp = 14}) {
+	if fw.kit_scroll_col(kit, {id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {20, 18}, gap_lp = 14}) {
 		fw.kit_heading(kit, "User-Space Theme Studio", 18.0)
 		fw.kit_paragraph(
 			kit,
@@ -157,9 +158,9 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 			.Secondary,
 		)
 
-		if fw.kit_card(kit, {id = "presets", width = fw.size_grow(), pad_lp = {12, 10}, gap_lp = 10}) {
+		if fw.kit_card(kit, {id = "presets", width = ui.size_grow(), pad_lp = {12, 10}, gap_lp = 10}) {
 			fw.kit_heading(kit, "Theme Presets", 13.0)
-			if fw.kit_row(kit, {id = "preset_row", width = fw.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+			if fw.kit_row(kit, {id = "preset_row", width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 				for preset in Theme_Preset {
 					is_selected := state.preset == preset
 					if fw.kit_button(kit, THEME_PRESET_NAMES[preset], {size = .Sm, selected = is_selected}).clicked {
@@ -167,23 +168,23 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 					}
 				}
 			}
-			if fw.kit_row(kit, {id = "knobs_row", width = fw.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
+			if fw.kit_row(kit, {id = "knobs_row", width = ui.size_grow(), gap_lp = 14, cross_align = .Center, flags = {.Wrap_Children}}) {
 				fw.kit_switch(kit, "Flat Surface Mode", &state.flat_mode)
 				if fw.kit_row(kit, {id = "rad_grp", gap_lp = 8, cross_align = .Center}) {
 					fw.kit_label(kit, "Radius", .Dim)
-					_ = fw.kit_slider(kit, "rad_slider", &state.radius_lp, f32(0.0), f32(12.0), "%.0fpx", fw.size_lp(150))
+					_ = fw.kit_slider(kit, "rad_slider", &state.radius_lp, f32(0.0), f32(12.0), "%.0fpx", ui.size_lp(150))
 				}
 				if fw.kit_row(kit, {id = "shd_grp", gap_lp = 8, cross_align = .Center}) {
 					fw.kit_label(kit, "Shadow", .Dim)
-					_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_lp, f32(0.0), f32(16.0), "%.0fpx", fw.size_lp(150))
+					_ = fw.kit_slider(kit, "shd_slider", &state.shadow_blur_lp, f32(0.0), f32(16.0), "%.0fpx", ui.size_lp(150))
 				}
 			}
 		}
 
-		if fw.kit_row(kit, {id = "preview_split", width = fw.size_grow(), gap_lp = 14}) {
-			if fw.kit_card(kit, {id = "controls_card", width = fw.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
+		if fw.kit_row(kit, {id = "preview_split", width = ui.size_grow(), gap_lp = 14}) {
+			if fw.kit_card(kit, {id = "controls_card", width = ui.size_grow(), pad_lp = {14, 12}, gap_lp = 10}) {
 				fw.kit_heading(kit, "Live Controls Preview", 13.0)
-				if fw.kit_row(kit, {id = "btn_row", width = fw.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
+				if fw.kit_row(kit, {id = "btn_row", width = ui.size_grow(), gap_lp = 6, cross_align = .Center, flags = {.Wrap_Children}}) {
 					if fw.kit_button_f(kit, "Primary (%d)", state.click_count, desc = {variant = .Primary}).clicked {
 						state.click_count += 1
 					}
@@ -196,13 +197,13 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 				fw.kit_label(kit, "Endpoint Name", .Secondary)
 				_ = fw.kit_text_field(kit, "ep_name", &state.sample_name)
 
-				if fw.kit_row(kit, {id = "port_row", width = fw.size_grow(), gap_lp = 10, cross_align = .Center}) {
+				if fw.kit_row(kit, {id = "port_row", width = ui.size_grow(), gap_lp = 10, cross_align = .Center}) {
 					fw.kit_label(kit, "TCP Port", .Secondary)
-					_ = fw.kit_int_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", fw.size_grow())
+					_ = fw.kit_int_field(kit, "ep_port", &state.sample_port, 1, 65535, "port", ui.size_grow())
 					fw.kit_switch(kit, "Active", &state.sample_enabled)
 				}
 
-				if fw.kit_well(kit, {id = "well_sample", width = fw.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
+				if fw.kit_well(kit, {id = "well_sample", width = ui.size_grow(), pad_lp = {10, 8}, gap_lp = 4}) {
 					fw.kit_mono_f(kit, "Active Theme: %s", THEME_PRESET_NAMES[state.preset], tone = .Accent)
 					fw.kit_mono_f(
 						kit,
@@ -213,7 +214,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 				}
 			}
 
-			if fw.kit_card(kit, {id = "swatch_card", width = fw.size_lp(240), pad_lp = {14, 12}, gap_lp = 8}) {
+			if fw.kit_card(kit, {id = "swatch_card", width = ui.size_lp(240), pad_lp = {14, 12}, gap_lp = 8}) {
 				fw.kit_heading(kit, "Token Swatches", 13.0)
 				draw_swatch(kit, "ground", kit.theme.ground)
 				draw_swatch(kit, "isle", kit.theme.isle)
@@ -231,7 +232,7 @@ demo_themes_frame :: proc(host: ^fw.App, state: ^Theme_Demo_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, {width = fw.size_lp(980), height = fw.size_lp(600), title = "Demo — Theme Studio", options = {.Quit_On_Escape}, devtools = .Always}) {
+	if !fw.app_init(&host, {width = ui.size_lp(980), height = ui.size_lp(600), title = "Demo — Theme Studio", options = {.Quit_On_Escape}, devtools = .Always}) {
 		fmt.eprintln("demo_themes: app_init failed")
 		return
 	}

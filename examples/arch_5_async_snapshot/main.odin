@@ -7,6 +7,7 @@ import "core:thread"
 import "core:time"
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/ui"
 
 // =================================================================================================
 // Architecture Demo 5: Lock-Free Generation-Stamped Snapshot Worker + SPSC_Ring + app_wake
@@ -112,8 +113,8 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 	kit   := fw.app_kit(host)
 	busy  := state.active.source_gen != state.doc_gen
 
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
-		if fw.kit_row(kit, { id = "hdr", width = fw.size_grow(), gap_lp = 8, cross_align = .Center }) {
+	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 18, 16 }, gap_lp = 12 }) {
+		if fw.kit_row(kit, { id = "hdr", width = ui.size_grow(), gap_lp = 8, cross_align = .Center }) {
 			fw.kit_heading(kit, "5. Lock-Free Snapshot Worker + SPSC_Ring + app_wake", 15.0)
 			fw.kit_spacer(kit)
 			fw.kit_badge(kit, "SOLVING..." if busy else "SYNCED", .Warn if busy else .Success)
@@ -121,8 +122,8 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 		}
 		fw.kit_paragraph(kit, "Drag sliders aggressively — even with a heavy 6M-iteration worker pass, the UI stays 100% responsive with zero mutexes. Worker coalesces bursts, tags results with `source_gen` (an older one shows as outdated until the next arrives), and wakes the idle UI via PostMessageW.", .Secondary)
 
-		if fw.kit_row(kit, { id = "cols", width = fw.size_grow(), gap_lp = 12 }) {
-			if fw.kit_card(kit, { id = "inputs", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
+		if fw.kit_row(kit, { id = "cols", width = ui.size_grow(), gap_lp = 12 }) {
+			if fw.kit_card(kit, { id = "inputs", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 10 }) {
 				fw.kit_heading(kit, "Document Inputs (Push Snapshot on Edit)", 13.0)
 				if fw.kit_slider(kit, "iters", &state.iterations, u32(500_000), u32(8_000_000), "%d iters") {
 					state.doc_gen += 1
@@ -136,11 +137,11 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 				fw.kit_mono_f(kit, "Worker last solve: %.1f ms  |  Completed: %d", state.active.elapsed_ms, state.jobs_completed, tone = .Dim, size_lp = 11.5)
 			}
 
-			if fw.kit_card(kit, { id = "out", width = fw.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
+			if fw.kit_card(kit, { id = "out", width = ui.size_grow(), pad_lp = { 14, 12 }, gap_lp = 6 }) {
 				fw.kit_heading(kit, "Active Swapped Result (Zero Locks)", 13.0)
 				fw.kit_mono_f(kit, "Avg %.0f%%  |  Peak %.0f%%  |  From gen #%d%s", state.active.avg_bucket * 100, state.active.peak_bucket * 100, state.active.source_gen, " (outdated)" if busy else "", tone = .Dim if busy else .Accent, size_lp = 11.5)
 				for val, idx in state.active.bucket_loads {
-					if fw.kit_row(kit, { id = fmt.tprintf("bk_%d", idx), width = fw.size_grow() }) {
+					if fw.kit_row(kit, { id = fmt.tprintf("bk_%d", idx), width = ui.size_grow() }) {
 						fw.kit_progress_bar(kit, val, fmt.tprintf("Lane %d: %.0f%%", idx, val * 100))
 					}
 				}
@@ -165,7 +166,7 @@ arch_frame :: proc(host: ^fw.App, state: ^App_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width = fw.size_lp(960), height = fw.size_lp(500), title = "Arch 5 — Lock-Free Async Snapshot Worker", options = { .Quit_On_Escape } }) {
+	if !fw.app_init(&host, { width = ui.size_lp(960), height = ui.size_lp(500), title = "Arch 5 — Lock-Free Async Snapshot Worker", options = { .Quit_On_Escape } }) {
 		return
 	}
 	defer fw.app_shutdown(&host)

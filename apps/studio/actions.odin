@@ -7,6 +7,7 @@ import fw "../../framework"
 import "../../framework/base"
 import "../../framework/platform"
 import "../../framework/font"
+import "../../framework/ui"
 
 // =================================================================================================
 // Actions: what a key, a menu item or a button starts. One row each, so they cannot disagree.
@@ -150,10 +151,10 @@ studio_action_tooltip :: proc(app: ^App_State, action: Studio_Action) -> string 
 }
 
 studio_is_editing_text :: proc(app: ^App_State) -> bool {
-	ui := &app.host.ui
-	if ui.text_edit.id != base.ID_NIL do return true
-	if ui.focus_id == base.ID_NIL do return false
-	return ui.focus_id == app.script_editor.scroll_id || ui.focus_id == app.notes_editor.scroll_id
+	ctx := &app.host.ui
+	if ctx.text_edit.id != base.ID_NIL do return true
+	if ctx.focus_id == base.ID_NIL do return false
+	return ctx.focus_id == app.script_editor.scroll_id || ctx.focus_id == app.notes_editor.scroll_id
 }
 
 // Greyed out or checked, right now.
@@ -280,9 +281,9 @@ studio_menu_bar :: proc(app: ^App_State, k: fw.UI_Kit) {
 	}
 }
 
-studio_centered_rect :: proc(ui: ^fw.UI_State, size_lp: [2]f32) -> base.Rect {
-	size_px := size_lp * ui.dpi_scale
-	pos_px  := (ui.viewport_size_px - size_px) * 0.5
+studio_centered_rect :: proc(ctx: ^ui.State, size_lp: [2]f32) -> base.Rect {
+	size_px := size_lp * ctx.dpi_scale
+	pos_px  := (ctx.viewport_size_px - size_px) * 0.5
 	return {pos_px.x, pos_px.y, size_px.x, size_px.y}
 }
 
@@ -292,25 +293,25 @@ KEYS_PANEL_HEAD_H_LP :: f32(38)
 
 studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 	if !app.keys_open do return
-	ui, t  := k.ui, k.theme
+	ctx, t := k.ui, k.theme
 	margin := t.gap_lp * 2
 
 	row_count := 0
 	for &info in STUDIO_ACTIONS do row_count += int(info.keys[0].key != .None)
-	room_lp := ui.viewport_size_px.y / ui.dpi_scale - margin * 2
-	rect    := studio_centered_rect(ui, {KEYS_PANEL_W_LP, min(KEYS_PANEL_HEAD_H_LP + f32(row_count) * KEYS_PANEL_ROW_H_LP + margin, room_lp)})
+	room_lp := ctx.viewport_size_px.y / ctx.dpi_scale - margin * 2
+	rect    := studio_centered_rect(ctx, {KEYS_PANEL_W_LP, min(KEYS_PANEL_HEAD_H_LP + f32(row_count) * KEYS_PANEL_ROW_H_LP + margin, room_lp)})
 
 	closes := false
-	if fw.ui_overlay(ui, rect, {id = "keys_panel", style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
-		if fw.kit_row(k, {id = "head", width = fw.size_grow(), height = fw.size_lp(KEYS_PANEL_HEAD_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
+	if ui.overlay(ctx, rect, {id = "keys_panel", style = fw.style_popover(t), flags = {.Clip_Children}}, modal = true) {
+		if fw.kit_row(k, {id = "head", width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_HEAD_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
 			fw.kit_heading(k, "Keyboard shortcuts", t.text_lp[.Control])
 			fw.kit_spacer(k)
 			closes = fw.kit_icon_button(k, "close", .Close, {variant = .Ghost, size = .Sm}).clicked
 		}
-		if fw.kit_scroll_col(k, {id = "keys", width = fw.size_grow(), height = fw.size_grow()}) {
+		if fw.kit_scroll_col(k, {id = "keys", width = ui.size_grow(), height = ui.size_grow()}) {
 			for &info, action in STUDIO_ACTIONS {
 				if info.keys[0].key == .None do continue
-				if fw.kit_row(k, {id = fmt.tprint(action), width = fw.size_grow(), height = fw.size_lp(KEYS_PANEL_ROW_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
+				if fw.kit_row(k, {id = fmt.tprint(action), width = ui.size_grow(), height = ui.size_lp(KEYS_PANEL_ROW_H_LP), pad_lp = {14, 0}, cross_align = .Center}) {
 					fw.kit_label(k, studio_action_label(app, action), .Secondary)
 					fw.kit_spacer(k)
 					fw.kit_mono(k, studio_key_text(info.keys[0]), .Primary, t.text_lp[.Small])
@@ -318,8 +319,8 @@ studio_keys_panel :: proc(app: ^App_State, k: fw.UI_Kit) {
 			}
 		}
 	}
-	if fw.ui_popup_closes(ui, rect) || closes {
+	if fw.ui_popup_closes(ctx, rect) || closes {
 		app.keys_open = false
-		fw.ui_request_redraw(ui)
+		ui.request_redraw(ctx)
 	}
 }

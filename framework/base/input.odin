@@ -93,7 +93,7 @@ Event :: struct {
     pos_px:        [2]f32, // Client area
     screen_pos_px: [2]f32, // Virtual desktop
     wheel_delta:   [2]f32, // Notches: + right, + up
-    ui_target:     Id,     // Box under a press, filled by ui_begin_frame
+    ui_target:     Id,     // Box under a press, filled by ui.begin_frame
     ui_layer:      u8,     // ... and its layer
 }
 

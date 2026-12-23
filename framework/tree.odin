@@ -3,6 +3,7 @@ package framework
 import "core:math"
 import "base"
 import "font"
+import "ui"
 
 // =================================================================================================
 // Tree View (virtualized)
@@ -56,14 +57,14 @@ Tree_Guides :: struct {
 
 // One line per open parent, centred under its chevron. Not boxes: those would sit where the row was last frame.
 @(private = "file")
-tree_guides_draw :: proc(ui: ^UI_State, box: ^UI_Box, user_data: rawptr) {
+tree_guides_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
 	guides  := cast(^Tree_Guides)user_data
-	line_px := max(math.round(ui.dpi_scale), 1)
+	line_px := max(math.round(ctx.dpi_scale), 1)
 	for level in 0 ..< guides.level_count {
 		// Rounded like the layout rounds the chevron's box.
-		chevron_px := math.round(box.rect.x_px + (TREE_PAD_X_LP + f32(level) * guides.step_lp) * ui.dpi_scale)
-		ui_push_primitive(ui, base.Primitive_Instance{
-			pos_px     = { math.round(chevron_px + (TREE_CHEVRON_W_LP * ui.dpi_scale - line_px) * 0.5), box.rect.y_px },
+		chevron_px := math.round(box.rect.x_px + (TREE_PAD_X_LP + f32(level) * guides.step_lp) * ctx.dpi_scale)
+		ui.push_primitive(ctx, base.Primitive_Instance{
+			pos_px     = { math.round(chevron_px + (TREE_CHEVRON_W_LP * ctx.dpi_scale - line_px) * 0.5), box.rect.y_px },
 			size_px    = { line_px, box.rect.height_px },
 			clip_px    = box.clip_px,
 			fill_color = guides.active_color if level == guides.active_level else guides.color,
@@ -98,27 +99,27 @@ kit_tree :: proc(
 	result: Kit_Tree_Result,
 ) {
 	theme          := kit.theme
-	ui             := kit.ui
-	scale          := ui.dpi_scale
+	ctx            := kit.ui
+	scale          := ctx.dpi_scale
 	row_height_lp  := desc.row_height_lp if desc.row_height_lp > 0 else 22.0
 	indent_step_lp := desc.indent_step_lp if desc.indent_step_lp > 0 else 14.0
 
-	if kit_scroll_col(kit, {id = id_str, width = size_grow(), height = size_grow()}, loc) {
-		scroll_id := ui.boxes[ui.parent_stack[ui.parent_depth - 1]].id
-		visible_range := kit_list_range(ui, scroll_id, len(rows), row_height_lp)
-		has_focus     := len(rows) > 0 && ui_focusable(ui, scroll_id)
+	if kit_scroll_col(kit, {id = id_str, width = ui.size_grow(), height = ui.size_grow()}, loc) {
+		scroll_id := ctx.boxes[ctx.parent_stack[ctx.parent_depth - 1]].id
+		visible_range := kit_list_range(ctx, scroll_id, len(rows), row_height_lp)
+		has_focus     := len(rows) > 0 && ui.focusable(ctx, scroll_id)
 
-		_, _, tree_px, _ := ui_scroll_info(ui, scroll_id)
+		_, _, tree_px, _ := ui.scroll_info(ctx, scroll_id)
 		has_badge_room   := tree_px.x == 0 || tree_px.x >= TREE_BADGE_ROOM_LP * scale
 		guides           := make([]Tree_Guides, visible_range.last_row - visible_range.first_row, context.temp_allocator)
 		group_first, group_last, group_level := tree_selected_group(rows, visible_range, selected_id)
 
 		if visible_range.top_spacer_lp > 0 {
-			_ = ui_push_box(
-				ui,
+			_ = ui.push_box(
+				ctx,
 				{
-					id   = ui_id_from_string(ui, "__tree_top"),
-					size = {size_lp(1), size_lp(visible_range.top_spacer_lp)},
+					id   = ui.id_from_string(ctx, "__tree_top"),
+					size = {ui.size_lp(1), ui.size_lp(visible_range.top_spacer_lp)},
 				},
 			)
 		}
@@ -126,11 +127,11 @@ kit_tree :: proc(
 		for row_idx in visible_range.first_row ..< visible_range.last_row {
 			row         := rows[row_idx]
 			is_selected := selected_id != 0 && row.id == selected_id
-			row_id      := ui_id_from_int(ui, "__tree_row", int(row.id))
-			row_signal  := ui_interact(ui, row_id, {.Clickable})
+			row_id      := ui.id_from_int(ctx, "__tree_row", int(row.id))
+			row_signal  := ui.interact(ctx, row_id, {.Clickable})
 			if row_signal.clicked {
 				result.clicked_id = row.id
-				ui.focus_id       = scroll_id
+				ctx.focus_id      = scroll_id
 				if .Full_Row_Toggle in desc.flags && .HasChildren in row.flags {
 					result.toggled_id = row.id
 				}
@@ -138,12 +139,12 @@ kit_tree :: proc(
 
 			if row_signal.hovered_within do result.hovered_id = row.id
 
-			row_style := UI_Box_Style{
+			row_style := ui.Box_Style{
 				radii_lp = base.radii_all(theme.radius_item_lp),
 			}
 			if is_selected {
 				row_style.fill_color = theme.sel1
-				if has_focus && ui.focus_by_keyboard {
+				if has_focus && ctx.focus_by_keyboard {
 					row_style.borders_px   = base.borders_all(1)
 					row_style.border_color = theme.focus
 				}
@@ -160,12 +161,12 @@ kit_tree :: proc(
 				active_level = group_level if row_idx >= group_first && row_idx < group_last else -1,
 			}
 
-			if ui_row(
-				ui,
+			if ui.row(
+				ctx,
 				{
 					id_override      = row_id,
-					width            = size_grow(),
-					height           = size_lp(row_height_lp),
+					width            = ui.size_grow(),
+					height           = ui.size_lp(row_height_lp),
 					pad_lp           = {TREE_PAD_X_LP, 0},
 					gap_lp           = TREE_GAP_LP,
 					cross_align      = .Center,
@@ -177,31 +178,31 @@ kit_tree :: proc(
 			) {
 				if row.depth > 0 {
 					// The row adds a gap after it.
-					_ = ui_push_box(
-						ui,
+					_ = ui.push_box(
+						ctx,
 						{
-							id   = ui_id_from_string(ui, "__indent"),
-							size = {size_lp(max(f32(row.depth) * indent_step_lp - TREE_GAP_LP, 0)), size_lp(1)},
+							id   = ui.id_from_string(ctx, "__indent"),
+							size = {ui.size_lp(max(f32(row.depth) * indent_step_lp - TREE_GAP_LP, 0)), ui.size_lp(1)},
 						},
 					)
 				}
 
 				// Leaves get the same width, so labels line up.
 				if .HasChildren in row.flags {
-					chevron_id     := ui_id_from_string(ui, "__chevron")
-					chevron_signal := ui_interact(ui, chevron_id, {.Clickable, .Draw_Text})
+					chevron_id     := ui.id_from_string(ctx, "__chevron")
+					chevron_signal := ui.interact(ctx, chevron_id, {.Clickable, .Draw_Text})
 					if chevron_signal.clicked {
 						result.toggled_id = row.id
-						ui.focus_id       = scroll_id
+						ctx.focus_id      = scroll_id
 					}
-					_ = ui_push_box(
-						ui,
+					_ = ui.push_box(
+						ctx,
 						{
 							id    = chevron_id,
 							flags = {.Clickable, .Draw_Text},
-							size  = {size_lp(TREE_CHEVRON_W_LP), size_lp(16)},
+							size  = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
 							text  = font.icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
-							style = UI_Box_Style{
+							style = ui.Box_Style{
 								font_id       = .Icons,
 								font_size_lp  = 13.0,
 								text_centered = true,
@@ -210,23 +211,23 @@ kit_tree :: proc(
 						},
 					)
 				} else {
-					_ = ui_push_box(
-						ui,
+					_ = ui.push_box(
+						ctx,
 						{
-							id   = ui_id_from_string(ui, "__leaf_pad"),
-							size = {size_lp(TREE_CHEVRON_W_LP), size_lp(16)},
+							id   = ui.id_from_string(ctx, "__leaf_pad"),
+							size = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
 						},
 					)
 				}
 
-				_ = ui_push_box(
-					ui,
+				_ = ui.push_box(
+					ctx,
 					{
-						id    = ui_id_from_string(ui, "__label"),
+						id    = ui.id_from_string(ctx, "__label"),
 						flags = {.Draw_Text, .Clip_Children},
-						size  = {size_grow(), size_lp(row_height_lp)},
+						size  = {ui.size_grow(), ui.size_lp(row_height_lp)},
 						text  = row.label,
-						style = UI_Box_Style{
+						style = ui.Box_Style{
 							font_id        = .Sans_500 if (is_selected || .HasChildren in row.flags) else .Sans_400,
 							font_size_lp   = theme.text_lp[.Control],
 							text_vcentered = true,
@@ -240,12 +241,12 @@ kit_tree :: proc(
 					kit_mono(kit, row.badge, .Dim, theme.text_lp[.Caption])
 				}
 				// Room for the scrollbar, or it covers the badges.
-				if ui.scrollbar_mode != .Gutter {
-					_ = ui_push_box(
-						ui,
+				if ctx.scrollbar_mode != .Gutter {
+					_ = ui.push_box(
+						ctx,
 						{
-							id   = ui_id_from_string(ui, "__scroll_pad"),
-							size = {size_lp(ui_metric_scrollbar_gutter_lp(theme.metrics)), size_lp(1)},
+							id   = ui.id_from_string(ctx, "__scroll_pad"),
+							size = {ui.size_lp(ui.metric_scrollbar_gutter_lp(theme.metrics)), ui.size_lp(1)},
 						},
 					)
 				}
@@ -253,18 +254,18 @@ kit_tree :: proc(
 		}
 
 		if visible_range.bot_spacer_lp > 0 {
-			_ = ui_push_box(
-				ui,
+			_ = ui.push_box(
+				ctx,
 				{
-					id   = ui_id_from_string(ui, "__tree_bot"),
-					size = {size_lp(1), size_lp(visible_range.bot_spacer_lp)},
+					id   = ui.id_from_string(ctx, "__tree_bot"),
+					size = {ui.size_lp(1), ui.size_lp(visible_range.bot_spacer_lp)},
 				},
 			)
 		}
 
 		if has_focus {
 			row_h_phys := row_height_lp * max(scale, 0.25)
-			_, _, view_px, _ := ui_scroll_info(ui, scroll_id)
+			_, _, view_px, _ := ui.scroll_info(ctx, scroll_id)
 			page_rows  := max(int(view_px.y / row_h_phys) - 1, 1)
 			cur_idx := -1
 			for scan_idx in 0 ..< len(rows) {
@@ -275,32 +276,32 @@ kit_tree :: proc(
 			}
 
 			next_idx := -1
-			if base.input_consume_key_press(ui.events, .Down, {}, true) {
+			if base.input_consume_key_press(ctx.events, .Down, {}, true) {
 				next_idx = 0 if cur_idx < 0 else min(cur_idx + 1, len(rows) - 1)
-			} else if base.input_consume_key_press(ui.events, .Up, {}, true) {
+			} else if base.input_consume_key_press(ctx.events, .Up, {}, true) {
 				next_idx = 0 if cur_idx < 0 else max(cur_idx - 1, 0)
-			} else if base.input_consume_key_press(ui.events, .Page_Down, {}, true) {
+			} else if base.input_consume_key_press(ctx.events, .Page_Down, {}, true) {
 				next_idx = min(max(cur_idx, 0) + page_rows, len(rows) - 1)
-			} else if base.input_consume_key_press(ui.events, .Page_Up, {}, true) {
+			} else if base.input_consume_key_press(ctx.events, .Page_Up, {}, true) {
 				next_idx = max(cur_idx - page_rows, 0)
-			} else if base.input_consume_key_press(ui.events, .Home) {
+			} else if base.input_consume_key_press(ctx.events, .Home) {
 				next_idx = 0
-			} else if base.input_consume_key_press(ui.events, .End) {
+			} else if base.input_consume_key_press(ctx.events, .End) {
 				next_idx = len(rows) - 1
-			} else if cur_idx >= 0 && base.input_consume_key_press(ui.events, .Enter) {
+			} else if cur_idx >= 0 && base.input_consume_key_press(ctx.events, .Enter) {
 				if .HasChildren in rows[cur_idx].flags {
 					result.toggled_id = rows[cur_idx].id
 				} else {
 					result.clicked_id = rows[cur_idx].id
 				}
-			} else if cur_idx >= 0 && base.input_consume_key_press(ui.events, .Right) {
+			} else if cur_idx >= 0 && base.input_consume_key_press(ctx.events, .Right) {
 				cur_row := rows[cur_idx]
 				if .HasChildren in cur_row.flags && .Expanded not_in cur_row.flags {
 					result.toggled_id = cur_row.id
 				} else if cur_idx + 1 < len(rows) && rows[cur_idx + 1].depth > cur_row.depth {
 					next_idx = cur_idx + 1
 				}
-			} else if cur_idx >= 0 && base.input_consume_key_press(ui.events, .Left) {
+			} else if cur_idx >= 0 && base.input_consume_key_press(ctx.events, .Left) {
 				cur_row := rows[cur_idx]
 				if .HasChildren in cur_row.flags && .Expanded in cur_row.flags {
 					result.toggled_id = cur_row.id
@@ -316,7 +317,7 @@ kit_tree :: proc(
 
 			if next_idx >= 0 && next_idx != cur_idx {
 				result.clicked_id = rows[next_idx].id
-				ui_scroll_show_range(ui, scroll_id, f32(next_idx) * row_h_phys, f32(next_idx + 1) * row_h_phys)
+				ui.scroll_show_range(ctx, scroll_id, f32(next_idx) * row_h_phys, f32(next_idx + 1) * row_h_phys)
 			}
 		}
 	}

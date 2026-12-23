@@ -1,7 +1,8 @@
-package framework
+package ui
 
 import "core:math"
-import "base"
+import "core:testing"
+import "../base"
 
 // =================================================================================================
 // Canvas: pan and zoom over a world of any size
@@ -13,9 +14,9 @@ CANVAS_GUARD_PX       :: f64(64) // A clamped span reaches this far past the edg
 
 // NOTE(garbu): push the box with these flags too. Not .Clickable, or Space and Enter would "click" the canvas:
 // a click is `released` with a short drag_total_px.
-CANVAS_FLAGS :: UI_Box_Flags{ .Draggable, .Focusable, .Takes_Middle, .Takes_Right, .Takes_Wheel, .Clip_Children }
+CANVAS_FLAGS :: Box_Flags{ .Draggable, .Focusable, .Takes_Middle, .Takes_Right, .Takes_Wheel, .Clip_Children }
 
-Canvas_Axes :: bit_set[UI_Axis; u8]
+Canvas_Axes :: bit_set[Axis; u8]
 
 // Owned by the app; save `origin` and `lp_per_unit`. Zeroed is valid: 1 logical px per unit.
 Canvas_View :: struct {
@@ -68,7 +69,7 @@ canvas_to_world :: proc(m: Canvas_Map, pos_px: [2]f32) -> [2]f64 {
 
 // [from, to) on one axis, cut near the edges: zoomed in, a span can be a billion px long.
 @(require_results)
-canvas_span_px :: proc(m: Canvas_Map, axis: UI_Axis, from, to: f64) -> (lo_px, hi_px: f32, visible: bool) {
+canvas_span_px :: proc(m: Canvas_Map, axis: Axis, from, to: f64) -> (lo_px, hi_px: f32, visible: bool) {
     a       := int(axis)
     size_px := f64(m.size_px[a])
     lo      := (from - m.origin[a]) * m.px_per_unit[a]
@@ -79,7 +80,7 @@ canvas_span_px :: proc(m: Canvas_Map, axis: UI_Axis, from, to: f64) -> (lo_px, h
 
 // `clip_px` for what a custom_draw emits.
 @(require_results)
-canvas_clip_px :: proc(box: ^UI_Box) -> [4]f32 {
+canvas_clip_px :: proc(box: ^Box) -> [4]f32 {
     return {
         max(box.clip_px.x, box.rect.x_px),
         max(box.clip_px.y, box.rect.y_px),
@@ -114,53 +115,62 @@ canvas_fit :: proc(view: ^Canvas_View, rect: base.Rect, dpi_scale: f32, desc: Ca
 
 // Middle drag or Space + left drag pans, the wheel zooms. Other drags and clicks are in the signal.
 @(require_results)
-canvas_input :: proc(ui: ^UI_State, id: base.Id, view: ^Canvas_View, desc: Canvas_Desc) -> UI_Signal {
+canvas_input :: proc(ctx: ^State, id: base.Id, view: ^Canvas_View, desc: Canvas_Desc) -> Signal {
     assert(desc.zoom_min > 0 && desc.zoom_max > desc.zoom_min, "Canvas_Desc needs zoom_min and zoom_max")
-    sig := ui_interact(ui, id, CANVAS_FLAGS)
+    sig := interact(ctx, id, CANVAS_FLAGS)
     for &zoom in view.lp_per_unit do if zoom == 0 do zoom = 1
     if sig.prev_rect.width_px <= 0 || sig.prev_rect.height_px <= 0 {
-        if _, laid_out := ui_last_rect(ui, id); !laid_out do ui_request_redraw(ui) // The app can only fit once there is a size
+        if _, laid_out := last_rect(ctx, id); !laid_out do request_redraw(ctx) // The app can only fit once there is a size
         return sig
     }
 
-    scale  := ui.dpi_scale
+    scale  := ctx.dpi_scale
     before := view^
 
     if sig.pressed {
-        view.panning = sig.button == .Middle || (sig.button == .Left && (desc.left_pans || .Space in ui.input.key_down))
+        view.panning = sig.button == .Middle || (sig.button == .Left && (desc.left_pans || .Space in ctx.input.key_down))
         view.grab    = canvas_to_world(canvas_map(view^, sig.prev_rect, scale), sig.drag_start_px)
     } else if !sig.active && !sig.released {
         view.panning = false
     }
 
     wheel := sig.wheel
-    if wheel.y != 0 && (!desc.wheel_scrolls || ui_primary_modifier() in ui.input.modifiers) {
+    if wheel.y != 0 && (!desc.wheel_scrolls || primary_modifier() in ctx.input.modifiers) {
         axes   := desc.zoom_axes if desc.zoom_axes != {} else { .Row, .Col }
-        anchor := canvas_to_world(canvas_map(view^, sig.prev_rect, scale), ui.input.mouse_pos_px)
+        anchor := canvas_to_world(canvas_map(view^, sig.prev_rect, scale), ctx.input.mouse_pos_px)
         factor := math.pow(CANVAS_ZOOM_PER_NOTCH, f64(wheel.y))
         for axis in axes {
             zoom  := view.lp_per_unit[int(axis)]
             factor = clamp(factor, desc.zoom_min / zoom, desc.zoom_max / zoom)
         }
         for axis in axes do view.lp_per_unit[int(axis)] *= factor
-        canvas_hold(view, sig.prev_rect, scale, anchor, ui.input.mouse_pos_px)
+        canvas_hold(view, sig.prev_rect, scale, anchor, ctx.input.mouse_pos_px)
         wheel.y = 0
     }
     if wheel != {} {
-        if .Shift in ui.input.modifiers do wheel = { wheel.x - wheel.y, 0 }
-        step_lp := f64(ui_metric_wheel_step_lp(ui.metrics))
+        if .Shift in ctx.input.modifiers do wheel = { wheel.x - wheel.y, 0 }
+        step_lp := f64(metric_wheel_step_lp(ctx.metrics))
         view.origin += [2]f64{ f64(wheel.x), -f64(wheel.y) } * step_lp / view.lp_per_unit
     }
 
     // Last, so the point stays under the pointer even if the wheel turned during the drag.
     if view.panning && (sig.dragging || sig.released) {
         canvas_hold(view, sig.prev_rect, scale, view.grab, sig.drag_start_px + sig.drag_total_px)
-        ui.desired_cursor = .Hand
+        ctx.desired_cursor = .Hand
     }
 
     if view.origin != before.origin || view.lp_per_unit != before.lp_per_unit {
         view.moved = true
-        ui_request_redraw(ui)
+        request_redraw(ctx)
     }
     return sig
+}
+
+@(test)
+test_canvas_is_exact_an_hour_in_at_one_ns_per_px :: proc(t: ^testing.T) {
+    HOUR_NS :: f64(3600e9)
+    m := canvas_map({ origin = { HOUR_NS, 0 }, lp_per_unit = 1 }, { 0, 0, 600, 400 }, 1)
+    for ns in 0 ..< 600 do testing.expect(t, abs(canvas_to_px(m, { HOUR_NS + f64(ns), 0 }).x - f32(ns)) < 0.01)
+    lo_px, hi_px, visible := canvas_span_px(m, .Row, 0, HOUR_NS * 2) // Cut near the edges
+    testing.expect(t, visible && lo_px == -64 && hi_px == 664)
 }

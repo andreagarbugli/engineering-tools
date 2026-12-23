@@ -5,6 +5,7 @@ import "core:math"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/gfx"
+import "../../framework/ui"
 
 // =================================================================================================
 // Demo: image viewer
@@ -15,14 +16,14 @@ Image_Viewer_State :: struct {
 	names:            [3]string,
 	active_idx:       int,
 	prev_idx:         int,
-	view:             fw.Canvas_View, // 1 world unit = 1 texel
+	view:             ui.Canvas_View, // 1 world unit = 1 texel
 	auto_nearest:     bool,
 	show_checker:     bool,
 	tex_checker:      gfx.Texture_Handle,
 	device_generation: u32,
 }
 
-VIEWER_CANVAS       :: fw.Canvas_Desc{ zoom_min = 0.1, zoom_max = 32, left_pans = true }
+VIEWER_CANVAS       :: ui.Canvas_Desc{ zoom_min = 0.1, zoom_max = 32, left_pans = true }
 VIEWER_FIT_ZOOM_MAX :: f64(2)  // A tiny image does not fill the window
 VIEWER_KEEP_LP      :: f64(48) // Always in view, or a long drag loses the image
 
@@ -51,7 +52,7 @@ make_checker_texture :: proc(rhi: ^gfx.State) -> gfx.Texture_Handle {
 }
 
 Viewport_Draw_Ctx :: struct {
-	view:          fw.Canvas_View,
+	view:          ui.Canvas_View,
 	size_texels:   [2]f64,
 	tex_slot:      u16,
 	checker_slot:  u16,
@@ -60,16 +61,16 @@ Viewport_Draw_Ctx :: struct {
 	border_color:  base.Color,
 }
 
-viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: rawptr) {
-	ctx := cast(^Viewport_Draw_Ctx)user_data
-	if ctx == nil do return
+viewport_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
+	draw_ctx := cast(^Viewport_Draw_Ctx)user_data
+	if draw_ctx == nil do return
 
-	clip := fw.canvas_clip_px(box)
+	clip := ui.canvas_clip_px(box)
 	if clip.z <= clip.x || clip.w <= clip.y do return
 
-	m      := fw.canvas_map(ctx.view, box.rect, ui.dpi_scale)
-	min_px := fw.canvas_to_px(m, {})
-	max_px := fw.canvas_to_px(m, ctx.size_texels)
+	m      := ui.canvas_map(draw_ctx.view, box.rect, ctx.dpi_scale)
+	min_px := ui.canvas_to_px(m, {})
+	max_px := ui.canvas_to_px(m, draw_ctx.size_texels)
 	img_rect := base.Rect{ // Whole pixels, so 1:1 is exact
 		x_px      = math.round(min_px.x),
 		y_px      = math.round(min_px.y),
@@ -78,7 +79,7 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 	}
 
 	// Checkerboard behind transparent images
-	if ctx.show_checker && ctx.checker_slot != 0 {
+	if draw_ctx.show_checker && draw_ctx.checker_slot != 0 {
 		img_clip := [4]f32{
 			max(clip.x, img_rect.x_px),
 			max(clip.y, img_rect.y_px),
@@ -92,7 +93,7 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 			tile_budget := 0
 			for ty := y_start; ty < img_clip.w && tile_budget < 256; ty += tile {
 				for tx := x_start; tx < img_clip.z && tile_budget < 256; tx += tile {
-					fw.ui_push_primitive(ui, base.Primitive_Instance{
+					ui.push_primitive(ctx, base.Primitive_Instance{
 						pos_px     = { tx, ty },
 						size_px    = { tile, tile },
 						clip_px    = img_clip,
@@ -100,7 +101,7 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 						fill_color = base.rgba8(255, 255, 255, 255),
 						kind       = .Image,
 						flags      = { .Nearest },
-						tex_slot   = ctx.checker_slot,
+						tex_slot   = draw_ctx.checker_slot,
 					})
 					tile_budget += 1
 				}
@@ -108,17 +109,17 @@ viewport_draw_callback :: proc(ui: ^fw.UI_State, box: ^fw.UI_Box, user_data: raw
 		}
 	}
 
-	fw.ui_push_primitive(ui, base.Primitive_Instance{
+	ui.push_primitive(ctx, base.Primitive_Instance{
 		pos_px       = { img_rect.x_px, img_rect.y_px },
 		size_px      = { img_rect.width_px, img_rect.height_px },
 		borders_px   = base.borders_all(1.0),
 		clip_px      = clip,
 		uv_rect      = { 0, 0, 1, 1 },
 		fill_color   = base.rgba8(255, 255, 255, 255),
-		border_color = ctx.border_color,
+		border_color = draw_ctx.border_color,
 		kind         = .Image,
-		flags        = { .Nearest } if ctx.use_nearest else {},
-		tex_slot     = ctx.tex_slot,
+		flags        = { .Nearest } if draw_ctx.use_nearest else {},
+		tex_slot     = draw_ctx.tex_slot,
 	})
 }
 
@@ -131,13 +132,13 @@ viewer_load_textures :: proc(rhi: ^gfx.State, state: ^Image_Viewer_State) {
 }
 
 // `px_per_texel` counts screen pixels. The middle of the view stays in place.
-viewer_zoom_to :: proc(view: ^fw.Canvas_View, rect: base.Rect, dpi_scale: f32, px_per_texel: f64) {
+viewer_zoom_to :: proc(view: ^ui.Canvas_View, rect: base.Rect, dpi_scale: f32, px_per_texel: f64) {
 	if rect.width_px <= 0 || rect.height_px <= 0 do return
 	middle_px := [2]f32{ rect.x_px + rect.width_px * 0.5, rect.y_px + rect.height_px * 0.5 }
-	middle    := fw.canvas_to_world(fw.canvas_map(view^, rect, dpi_scale), middle_px)
+	middle    := ui.canvas_to_world(ui.canvas_map(view^, rect, dpi_scale), middle_px)
 	view.lp_per_unit = px_per_texel / f64(dpi_scale)
 	view.moved       = true
-	fw.canvas_hold(view, rect, dpi_scale, middle, middle_px)
+	ui.canvas_hold(view, rect, dpi_scale, middle, middle_px)
 }
 
 viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
@@ -147,7 +148,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 	}
 
 	kit := fw.app_kit(host)
-	ui  := kit.ui
+	ctx := kit.ui
 	if state.active_idx != state.prev_idx {
 		state.prev_idx   = state.active_idx
 		state.view.moved = false // Fit the new image
@@ -158,19 +159,19 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 	size_texels  := [2]f64{ f64(tex_w), f64(tex_h) }
 	cursor_texel := [2]i32{ -1, -1 }
 
-	if fw.kit_col(kit, { id = "root", width = fw.size_grow(), height = fw.size_grow(), pad_lp = { 12, 10 }, gap_lp = 8 }) {
-		view_id      := fw.ui_id_from_string(ui, "viewport")
-		view_rect, _ := fw.ui_last_rect(ui, view_id)
+	if fw.kit_col(kit, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 8 }) {
+		view_id      := ui.id_from_string(ctx, "viewport")
+		view_rect, _ := ui.last_rect(ctx, view_id)
 
-		if fw.kit_row(kit, { id = "bar", width = fw.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
+		if fw.kit_row(kit, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			fw.kit_heading(kit, "Image Viewer", 14.0)
 			_ = fw.kit_segmented(kit, "img_pick", state.names[:], &state.active_idx)
 			if fw.kit_button(kit, "Fit", { size = .Sm }).clicked {
 				state.view.moved = false
 			}
-			if fw.kit_button(kit, "1:1", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ui.dpi_scale, 1)
-			if fw.kit_button(kit, "4x",  { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ui.dpi_scale, 4)
-			if fw.kit_button(kit, "16x", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ui.dpi_scale, 16)
+			if fw.kit_button(kit, "1:1", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 1)
+			if fw.kit_button(kit, "4x",  { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 4)
+			if fw.kit_button(kit, "16x", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 16)
 			fw.kit_switch(kit, "Pixel Grid >=4x", &state.auto_nearest)
 			fw.kit_switch(kit, "Alpha Grid", &state.show_checker)
 			fw.kit_spacer(kit)
@@ -179,27 +180,27 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			}
 		}
 
-		view_sig := fw.canvas_input(ui, view_id, &state.view, VIEWER_CANVAS)
+		view_sig := ui.canvas_input(ctx, view_id, &state.view, VIEWER_CANVAS)
 		is_ready := has_tex && view_sig.prev_rect.width_px > 0 && view_sig.prev_rect.height_px > 0
 		if is_ready {
 			if !state.view.moved {
 				fit_desc         := VIEWER_CANVAS
 				fit_desc.zoom_max = VIEWER_FIT_ZOOM_MAX
-				fw.canvas_fit(&state.view, view_sig.prev_rect, ui.dpi_scale, fit_desc, {}, size_texels)
+				ui.canvas_fit(&state.view, view_sig.prev_rect, ctx.dpi_scale, fit_desc, {}, size_texels)
 			}
-			m := fw.canvas_map(state.view, view_sig.prev_rect, ui.dpi_scale)
+			m := ui.canvas_map(state.view, view_sig.prev_rect, ctx.dpi_scale)
 			for axis in 0 ..< 2 {
 				keep := VIEWER_KEEP_LP / state.view.lp_per_unit[axis]
 				state.view.origin[axis] = clamp(state.view.origin[axis], keep - f64(m.size_px[axis]) / m.px_per_unit[axis], size_texels[axis] - keep)
 			}
 			m.origin = state.view.origin
 
-			at := fw.canvas_to_world(m, host.input.mouse_pos_px)
+			at := ui.canvas_to_world(m, host.input.mouse_pos_px)
 			if view_sig.hovered && at.x >= 0 && at.y >= 0 && at.x < size_texels.x && at.y < size_texels.y {
 				cursor_texel = { i32(at.x), i32(at.y) }
 			}
 		}
-		px_per_texel := state.view.lp_per_unit.x * f64(ui.dpi_scale)
+		px_per_texel := state.view.lp_per_unit.x * f64(ctx.dpi_scale)
 		use_nearest  := state.auto_nearest && px_per_texel >= 4
 
 		tex_slot, _     := gfx.texture_slot(&host.rhi, tex)
@@ -215,17 +216,17 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 			border_color = kit.theme.edge2,
 		}
 
-		if fw.ui_box(ui, .Row, {
+		if ui.box(ctx, .Row, {
 			id_override      = view_id,
-			flags            = fw.CANVAS_FLAGS,
-			width            = fw.size_grow(),
-			height           = fw.size_grow(),
+			flags            = ui.CANVAS_FLAGS,
+			width            = ui.size_grow(),
+			height           = ui.size_grow(),
 			style            = fw.style_well(kit.theme),
 			custom_draw      = viewport_draw_callback if is_ready else nil,
 			custom_draw_data = draw_ctx,
 		}) {}
 
-		if fw.kit_row(kit, { id = "status", width = fw.size_grow(), gap_lp = 12, cross_align = .Center }) {
+		if fw.kit_row(kit, { id = "status", width = ui.size_grow(), gap_lp = 12, cross_align = .Center }) {
 			filter_str := "Nearest (Pixel Grid)" if use_nearest else "Bilinear"
 			fw.kit_mono_f(kit, "%s  |  %dx%d  |  Zoom %.0f%%  |  %s", state.names[state.active_idx], tex_w, tex_h, px_per_texel * 100.0, filter_str, tone = .Secondary, size_lp = 11.0)
 			fw.kit_spacer(kit)
@@ -240,7 +241,7 @@ viewer_frame :: proc(host: ^fw.App, state: ^Image_Viewer_State) {
 
 main :: proc() {
 	host: fw.App
-	if !fw.app_init(&host, { width = fw.size_lp(1120), height = fw.size_lp(720), title = "Demo — GPU Image Viewer", options = { .Quit_On_Escape }, devtools = .Always }) {
+	if !fw.app_init(&host, { width = ui.size_lp(1120), height = ui.size_lp(720), title = "Demo — GPU Image Viewer", options = { .Quit_On_Escape }, devtools = .Always }) {
 		fmt.eprintln("demo_image: app_init failed")
 		return
 	}

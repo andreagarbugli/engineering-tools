@@ -7,6 +7,7 @@ import "core:slice"
 import fw "../../framework"
 import "../../framework/base"
 import "../../framework/font"
+import "../../framework/ui"
 
 // =================================================================================================
 // Studio: assets, demo data, views
@@ -89,7 +90,7 @@ studio_draw_dock_view :: proc(
 		fw.kit_heading(k, "Stream Properties")
 		if fw.kit_row(
 			k,
-			{id = "props_bar", width = fw.size_grow(), gap_lp = 4, cross_align = .Center},
+			{id = "props_bar", width = ui.size_grow(), gap_lp = 4, cross_align = .Center},
 		) {
 			if fw.kit_button(k, "Undo###cmd_undo", {size = .Sm, disabled = !base.undo_tree_can_undo(&app.model.history)}).clicked {
 				cmd_push(&app.cmds, Cmd_Undo{})
@@ -168,10 +169,10 @@ studio_draw_dock_view :: proc(
 			for i in u32(0) ..< rep.diag_count {
 				d := &rep.diags[i]
 				// Red is for the few words that matter, not for whole rows.
-				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = fw.size_grow(), gap_lp = 4, cross_align = .Center}) {
+				if fw.kit_row(k, {id = fmt.tprintf("diag_%d", i), width = ui.size_grow(), gap_lp = 4, cross_align = .Center}) {
 					if d.severity == .Error do fw.kit_badge(k, "ERR", .Danger)
 					else                    do fw.kit_badge(k, "WARN", .Warn)
-					if fw.kit_button_f(k, "%s###open", base.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = fw.size_grow(), align_left = true}).clicked {
+					if fw.kit_button_f(k, "%s###open", base.text_buf_str(&d.message), desc = {variant = .Ghost, size = .Sm, width = ui.size_grow(), align_left = true}).clicked {
 						cmd_push(&app.cmds, Cmd_Select_Stream{id = d.stream})
 						changed = true
 					}
@@ -346,13 +347,13 @@ studio_draw_dock_view :: proc(
 }
 
 studio_draw_editor_status :: proc(k: fw.UI_Kit, editor: ^fw.Kit_Code_Editor_State) {
-	style := fw.UI_Box_Style{border_color = k.theme.hair, borders_px = {1, 0, 0, 0}}
+	style := ui.Box_Style{border_color = k.theme.hair, borders_px = {1, 0, 0, 0}}
 	if fw.kit_row(
 		k,
 		{
 			id = "ed_status",
-			width = fw.size_grow(),
-			height = fw.size_lp(24),
+			width = ui.size_grow(),
+			height = ui.size_lp(24),
 			pad_lp = {12, 0},
 			gap_lp = 16,
 			cross_align = .Center,
@@ -399,9 +400,9 @@ studio_build_scene :: proc(app: ^App_State) {
 	studio_sync_theme(app)
 
 	k := fw.app_kit(&app.host)
-	ui := k.ui
+	ctx := k.ui
 	t := k.theme
-	scale := ui.dpi_scale
+	scale := ctx.dpi_scale
 
 	TOPBAR_H_LP :: f32(36)
 	STATUSBAR_H_LP :: f32(24)
@@ -452,8 +453,8 @@ studio_build_scene :: proc(app: ^App_State) {
 	dock_bounds := base.Rect {
 		x_px      = gap_phys_px,
 		y_px      = dock_top_px,
-		width_px  = max(ui.viewport_size_px.x - gap_phys_px * 2, 0),
-		height_px = max(ui.viewport_size_px.y - dock_top_px - dock_bot_px - gap_phys_px, 0),
+		width_px  = max(ctx.viewport_size_px.x - gap_phys_px * 2, 0),
+		height_px = max(ctx.viewport_size_px.y - dock_top_px - dock_bot_px - gap_phys_px, 0),
 	}
 	fw.kit_spacer(k)
 
@@ -467,8 +468,8 @@ studio_build_scene :: proc(app: ^App_State) {
 		k,
 		{
 			id = "status",
-			width = fw.size_grow(),
-			height = fw.size_lp(STATUSBAR_H_LP),
+			width = ui.size_grow(),
+			height = ui.size_lp(STATUSBAR_H_LP),
 			pad_lp = {12, 0},
 			gap_lp = 16,
 			cross_align = .Center,
@@ -480,7 +481,7 @@ studio_build_scene :: proc(app: ^App_State) {
 		fw.kit_label_f(k, "Workspace: %s", ws_name, tone = .Secondary)
 		fw.kit_mono_f(k, "Splitters: %d", app.dock.active_tree.splitter_count)
 		fw.kit_spacer(k)
-		fw.kit_mono_f(k, "Boxes: %d", ui.box_count)
+		fw.kit_mono_f(k, "Boxes: %d", ctx.box_count)
 	}
 
 	studio_keys_panel(app, k)

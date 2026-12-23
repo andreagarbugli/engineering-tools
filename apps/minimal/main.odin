@@ -2,6 +2,7 @@ package main
 
 import fw "../../framework"
 import "../../framework/base"
+import "../../framework/ui"
 
 // =================================================================================================
 // The smallest app: no docking, no JSON
@@ -18,8 +19,8 @@ main :: proc() {
 	if fw.app_init(
 		&app,
 		fw.App_Desc {
-			width      = fw.size_lp(640),
-			height     = fw.size_lp(360),
+			width      = ui.size_lp(640),
+			height     = ui.size_lp(360),
 			title      = "Minimal Example",
 			theme_kind = .Light,
 			ui         = {box_capacity = 256, cache_capacity = 512, scroll_capacity = 16},
@@ -44,8 +45,8 @@ minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
 		k,
 		{
 			id     = "root",
-			width  = fw.size_grow(),
-			height = fw.size_grow(),
+			width  = ui.size_grow(),
+			height = ui.size_grow(),
 			pad_lp = {24, 24},
 			gap_lp = 14,
 			flags  = {.Scroll_Y, .Scroll_X},
@@ -58,7 +59,7 @@ minimal_frame :: proc(app: ^fw.App, state: ^Minimal_State) {
 			.Secondary,
 		)
 
-		if fw.kit_card(k, {id = "card", width = fw.size_lp(360), pad_lp = {16, 14}, gap_lp = 10}) {
+		if fw.kit_card(k, {id = "card", width = ui.size_lp(360), pad_lp = {16, 14}, gap_lp = 10}) {
 			fw.kit_label(k, "Your Name", .Secondary)
 			fw.kit_text_field(k, "name", &state.name, "Type something...")
 
