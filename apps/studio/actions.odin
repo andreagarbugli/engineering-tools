@@ -26,6 +26,7 @@ Studio_Action :: enum u32 {
 	Redo,
 	Add_Stream,
 	Delete_Stream,
+	Find,
 	Zoom_In,
 	Zoom_Out,
 	Zoom_Reset,
@@ -94,6 +95,7 @@ STUDIO_ACTIONS := [Studio_Action]Studio_Action_Info {
 	.Redo            = {.Edit, "Redo", .Redo, {{.Y, {.Ctrl}}, {.Z, {.Ctrl, .Shift}}}, {.Repeats, .Text_First}},
 	.Add_Stream      = {.Edit, "Add stream", .Plus, {}, {.Line_Above}},
 	.Delete_Stream   = {.Edit, "Delete stream", .Trash, {}, {}},
+	.Find            = {.Edit, "Find in the list", .Search, {{.F, {.Ctrl}}, {}}, {.Line_Above, .Key_Elsewhere}},
 	.Zoom_In         = {.View, "Zoom in", .Zoom_In, {{.Plus, {.Ctrl}}, {.Plus, {.Ctrl, .Shift}}}, {.Repeats}},
 	.Zoom_Out        = {.View, "Zoom out", .Zoom_Out, {{.Minus, {.Ctrl}}, {}}, {.Repeats}},
 	.Zoom_Reset      = {.View, "Actual size", .Zoom_Reset, {{.Digit_0, {.Ctrl}}, {}}, {}},
@@ -205,7 +207,7 @@ studio_run_action :: proc(state: ^App_State, action: Studio_Action) {
 	}
 
 	switch action {
-	case .None, .Devtools, .Next_Tab, .Close_Tab:
+	case .None, .Devtools, .Next_Tab, .Close_Tab, .Find:
 	case .New:           studio_leave(state, .New)
 	case .Open:          studio_leave(state, .Open)
 	case .Save:          _ = studio_save(state)

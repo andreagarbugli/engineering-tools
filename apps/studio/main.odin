@@ -48,6 +48,7 @@
         menu.odin                Popup placement, context menus, submenus, menu bar.
         table.odin               Lists and tables that only build the rows on screen.
         tree.odin                Tree rows with guides, badges and keyboard.
+        search.odin              Search field above a list, and the marks on what it found.
         code_editor.odin         Code editor: any tokenizer, undo, find.
         inspector.odin           Hybrid reflection + dynamic-rule property inspector & enum picker.
         dock.odin                Headless fixed-table split tree (<=64 nodes, <=32 tabs, depth <=8),
@@ -179,7 +180,7 @@
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
         * Table/Tree: multi-selection (`core:container/bit_array`), column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
-        * Controls: breadcrumbs, toast notifications, search input, standalone 2-pane splitter & tabs,
+        * Controls: breadcrumbs, toast notifications, standalone 2-pane splitter & tabs,
           range slider, color picker (HSV), native Win32 file picker (`IFileOpenDialog`).
         * Mid-UI Custom GPU Pass (`gfx.Pipeline` batch-flush callback for direct swapchain shaders).
 
@@ -294,11 +295,15 @@ App_State :: struct {
 	script_editor:  kit.Code_Editor_State,
 	notes_editor:   kit.Code_Editor_State,
 	ua:             Ua_View,
-	sorted_ids:     []Stream_Id,
+	sorted_ids:     []Stream_Id, // Those that the search leaves
+	sorted_count:   int,
+	streams_search: kit.Search,
 	sorted_rev:     u64,
 	tree_expanded:      [5]bool, // Project root and one per TSN_Shaper_Kind
 	tree_rows:          []kit.Tree_Row,
-	tree_row_count:     int,
+	tree_shown:         []kit.Tree_Row, // Part of tree_rows
+	tree_search:        kit.Search,
+	tree_match_count:   int,
 	tree_rev:           u64,
 	tree_dirty:         bool,
 	tree_scrolls_to:    bool, // The selected stream

@@ -473,3 +473,74 @@ test_list_goes_to_a_new_row_and_finds_it_by_right_click :: proc(t: ^testing.T) {
     testing.expect_value(t, frame(rig, &state, items[:], 100), 80)
     testing.expect(t, rig.ui.menu.id == state.body_id)
 }
+
+@(test)
+test_tree_filter_keeps_the_parents :: proc(t: ^testing.T) {
+    rows := [?]Tree_Row{
+        { id = 1, label = "World",  depth = 0, flags = { .HasChildren } },
+        { id = 2, label = "House",  depth = 1, flags = { .HasChildren } },
+        { id = 3, label = "Door",   depth = 2 },
+        { id = 4, label = "Garden", depth = 1, flags = { .HasChildren } },
+        { id = 5, label = "Tree",   depth = 2 },
+        { id = 6, label = "Door",   depth = 1 },
+        { id = 7, label = "Sky",    depth = 0 },
+    }
+    found, match_count := tree_filter(rows[:], "door")
+    testing.expect_value(t, match_count, 2)
+    testing.expect_value(t, len(found), 4)
+    for label, idx in ([4]string{ "World", "House", "Door", "Door" }) do testing.expect_value(t, found[idx].label, label)
+    testing.expect_value(t, tree_match(found, "door", 2), 3) // House is only a parent
+    testing.expect_value(t, tree_match(found, "door", 6), 6)
+}
+
+@(test)
+test_search_keeps_every_key :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    search: Search
+    list_id: base.Id
+    frame :: proc(rig: ^Test_Rig, search: ^Search, list_id: ^base.Id) -> (result: Search_Result) {
+        k       := rig_begin(rig)
+        list_id^ = ui.id_from_string(k.ui, "list")
+        _        = ui.focusable(k.ui, list_id^)
+        result   = search_bar(k, "search", search, list_id^, 1)
+        _        = ui.push_box(k.ui, { id = list_id^, size = { ui.size_lp(300), ui.size_lp(300) } })
+        rig_end(rig)
+        return result
+    }
+
+    // All in one frame, as after a slow one
+    _ = frame(rig, &search, &list_id)
+    rig_key(rig, .F, { ui.primary_modifier() })
+    rig_type(rig, "door")
+    rig_key(rig, .Enter)
+    result := frame(rig, &search, &list_id)
+    testing.expect_value(t, base.text_buf_str(&search.text), "door")
+    testing.expect(t, result.changed && result.entered)
+    testing.expect_value(t, rig.ui.focus_id, list_id)
+
+    // Again: the old text is replaced. A click elsewhere is not Enter.
+    rig_key(rig, .F, { ui.primary_modifier() })
+    _ = frame(rig, &search, &list_id)
+    rig_type(rig, "sky")
+    _ = frame(rig, &search, &list_id)
+    testing.expect_value(t, base.text_buf_str(&search.text), "sky")
+    rig_button(rig, { 700, 500 }, true)
+    testing.expect(t, !frame(rig, &search, &list_id).entered)
+
+    rig_key(rig, .F, { ui.primary_modifier() })
+    _ = frame(rig, &search, &list_id)
+    rig_key(rig, .Escape)
+    result = frame(rig, &search, &list_id)
+    testing.expect(t, result.closed && result.changed && !search.is_open)
+    testing.expect_value(t, rig.ui.focus_id, list_id)
+}
+
+@(test)
+test_text_marks_do_not_overlap :: proc(t: ^testing.T) {
+    ranges, count := text_mark_ranges("Axis_0042", "42 0 004 axis")
+    testing.expect_value(t, count, 3)
+    testing.expect_value(t, ranges[0], [2]int{ 0, 4 })
+    testing.expect_value(t, ranges[1], [2]int{ 5, 8 }) // 004, with the 0 inside it
+    testing.expect_value(t, ranges[2], [2]int{ 8, 9 }) // What is left of 42
+}

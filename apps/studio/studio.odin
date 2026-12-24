@@ -113,9 +113,9 @@ studio_draw_dock_view :: proc(
 	handled: bool,
 	changed: bool,
 ) {
-	_ = group_idx
 	state := cast(^App_State)user_data
 	t     := k.theme
+	has_keys := state.dock.active_tree.focused_group == group_idx // Ctrl+F is for the panel in use
 
 	switch view_id {
 	case "props":
@@ -217,18 +217,27 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "streams":
-		studio_sync_sorted_streams(state, force_resort = false)
-		active_count := int(state.model.active_count)
+		search := kit.search_bar(k, "streams_search", &state.streams_search, state.streams_table.body_id, state.sorted_count, has_keys)
+		studio_sync_sorted_streams(state, force_resort = search.changed)
+		row_count := state.sorted_count
+		query     := base.text_buf_str(&state.streams_search.text)
 
 		selected_row := ui.INDEX_NONE
-		for scan_idx in 0 ..< active_count {
+		for scan_idx in 0 ..< row_count {
 			if state.sorted_ids[scan_idx] == state.model.selected_stream {
 				selected_row = scan_idx
 				break
 			}
 		}
+		if (search.closed || search.entered) && selected_row != ui.INDEX_NONE {
+			_ = kit.list_show_row(k.ui, state.streams_table.body_id, selected_row, row_count, state.streams_table.active_row_h_lp, STUDIO_SHOW_MARGIN)
+		}
+		if search.entered && selected_row == ui.INDEX_NONE && row_count > 0 {
+			cmd_push(&state.cmds, Cmd_Select_Stream{id = state.sorted_ids[0]})
+			changed = true
+		}
 
-		if kit.table(k, "streams_tbl", &state.streams_table, active_count) {
+		if kit.table(k, "streams_tbl", &state.streams_table, row_count) {
 			visible_range := state.streams_table.range
 			for row_idx in visible_range.first_row ..< visible_range.last_row {
 				stream_id := state.sorted_ids[row_idx]
@@ -236,7 +245,7 @@ studio_draw_dock_view :: proc(
 				is_selected := stream_id == state.model.selected_stream
 
 				if kit.table_row(k, &state.streams_table, row_idx, is_selected, studio_tree_id_from_stream(stream_id)) {
-					kit.table_cell(k, &state.streams_table, 0, base.text_buf_str(&stream.name))
+					kit.table_cell(k, &state.streams_table, 0, base.text_buf_str(&stream.name), find = query)
 					kit.table_cell_f(
 						k,
 						&state.streams_table,
@@ -310,40 +319,53 @@ studio_draw_dock_view :: proc(
 			studio_sync_sorted_streams(state, force_resort = true)
 			changed = true
 		}
-		if state.streams_table.clicked_row >= 0 && state.streams_table.clicked_row < active_count {
+		if state.streams_table.clicked_row >= 0 && state.streams_table.clicked_row < row_count {
 			cmd_push(
 				&state.cmds,
 				Cmd_Select_Stream{id = state.sorted_ids[state.streams_table.clicked_row]},
 			)
 			changed = true
 		}
-		if pressed_row := studio_stream_menu(state, k, selected_row, active_count); pressed_row != ui.INDEX_NONE {
+		if pressed_row := studio_stream_menu(state, k, selected_row, row_count); pressed_row != ui.INDEX_NONE {
 			cmd_push(&state.cmds, Cmd_Select_Stream{id = state.sorted_ids[pressed_row]})
 			changed = true
 		}
-		if next_row, nav_changed := kit.table_navigate(k, &state.streams_table, selected_row, active_count); nav_changed {
+		if next_row, nav_changed := kit.table_navigate(k, &state.streams_table, selected_row, row_count); nav_changed {
 			cmd_push(&state.cmds, Cmd_Select_Stream{id = state.sorted_ids[next_row]})
 			changed = true
 		}
 		return true, changed
 
 	case "project":
+		tree_id := ui.id_from_string(k.ui, "project_tree") // Of the tree below
+		search  := kit.search_bar(k, "project_search", &state.tree_search, tree_id, state.tree_match_count, has_keys)
+		query   := base.text_buf_str(&state.tree_search.text)
+		if search.changed do state.tree_dirty = true
+		if search.closed  do studio_show_in_tree(state)
+		if search.entered do state.tree_scrolls_to = true
 		studio_sync_project_tree(state)
 		selected_tree_id := studio_tree_id_from_stream(state.model.selected_stream)
 		if state.tree_scrolls_to {
 			state.tree_scrolls_to = false
-			for row, row_idx in state.tree_rows[:state.tree_row_count] {
+			for row, row_idx in state.tree_shown {
 				if row.id != selected_tree_id do continue
-				scroll_id := ui.id_from_string(k.ui, "project_tree") // Of the tree below
-				state.tree_scrolls_to = !kit.list_show_row(k.ui, scroll_id, row_idx, state.tree_row_count, kit.TREE_ROW_H_LP, STUDIO_SHOW_MARGIN)
+				state.tree_scrolls_to = !kit.list_show_row(k.ui, tree_id, row_idx, len(state.tree_shown), kit.TREE_ROW_H_LP, STUDIO_SHOW_MARGIN)
 				break
+			}
+		}
+		if search.entered {
+			match_id := kit.tree_match(state.tree_shown, query, selected_tree_id)
+			if stream_id, is_stream := studio_stream_from_tree_id(match_id); is_stream && match_id != selected_tree_id {
+				cmd_push(&state.cmds, Cmd_Select_Stream{id = stream_id})
+				changed = true
 			}
 		}
 		tree_result := kit.tree(
 			k,
 			"project_tree",
-			state.tree_rows[:state.tree_row_count],
+			state.tree_shown,
 			selected_tree_id,
+			{find = query},
 		)
 
 		toggle_id := tree_result.toggled_id
@@ -352,7 +374,7 @@ studio_draw_dock_view :: proc(
 			   is_stream {
 				cmd_push(&state.cmds, Cmd_Select_Stream{id = stream_id})
 				changed = true
-			} else {
+			} else if len(query) == 0 {
 				// The label toggles too.
 				toggle_id = tree_result.clicked_id
 			}
@@ -371,7 +393,7 @@ studio_draw_dock_view :: proc(
 		return true, changed
 
 	case "ua":
-		return true, studio_ua_draw(&state.ua, k)
+		return true, studio_ua_draw(&state.ua, k, has_keys)
 
 	case "script":
 		if kit.code_editor(
@@ -417,6 +439,7 @@ Stream_Action :: enum u32 {
 	Turn_On_Off,
 	Copy_Name,
 	Show_In_Project,
+	Find,
 	Delete,
 }
 
@@ -432,6 +455,7 @@ studio_stream_menu :: proc(state: ^App_State, k: kit.Kit, selected_row, row_coun
 		{},
 		{id = u32(Stream_Action.Copy_Name), label = "Copy name", icon = .Copy, flags = needs_stream},
 		{id = u32(Stream_Action.Show_In_Project), label = "Show in the project tree", icon = .Hierarchy, flags = needs_stream if has_project else {.Disabled}},
+		{id = u32(Stream_Action.Find), label = "Find", icon = .Search, shortcut = "Ctrl+F"},
 		{},
 		{id = u32(Stream_Action.Delete), label = "Delete stream", icon = .Trash, flags = needs_stream | {.Danger}},
 	}
@@ -448,14 +472,25 @@ studio_stream_menu :: proc(state: ^App_State, k: kit.Kit, selected_row, row_coun
 	case .Copy_Name:
 		_ = ui.clipboard_set(k.ui, base.text_buf_str(&stream.name))
 	case .Show_In_Project:
-		state.tree_expanded[0]                      = true
-		state.tree_expanded[1 + int(stream.shaper)] = true
-		state.tree_dirty      = true
-		state.tree_scrolls_to = kit.dock_add_tab(&state.dock.active_tree, project_group, "project")
+		if kit.dock_add_tab(&state.dock.active_tree, project_group, "project") do studio_show_in_tree(state)
+	case .Find:
+		kit.search_open(&state.streams_search)
 	case .Delete:
 		state.picked_action = .Delete_Stream
 	}
 	return pressed_row
+}
+
+// Opens the folder of the selected stream and scrolls to it.
+@(private = "file")
+studio_show_in_tree :: proc(state: ^App_State) {
+	stream := model_get_stream(&state.model, state.model.selected_stream)
+	if stream == nil do return
+	state.tree_expanded[0]                      = true
+	state.tree_expanded[1 + int(stream.shaper)] = true
+	state.tree_search     = {}
+	state.tree_dirty      = true
+	state.tree_scrolls_to = true
 }
 
 // The group that has the view as a tab. Behind a maximized group it counts as not there.
@@ -833,8 +868,14 @@ Studio_Sort_Context :: struct {
 studio_sync_sorted_streams :: proc(state: ^App_State, force_resort: bool) {
 	if !force_resort && state.sorted_rev == state.model.revision do return
 
-	active_count := int(state.model.active_count)
-	copy(state.sorted_ids[:active_count], state.model.active_ids[:active_count])
+	query := base.text_buf_str(&state.streams_search.text)
+	state.sorted_count = 0
+	for stream_id in state.model.active_ids[:state.model.active_count] {
+		stream := &state.model.streams[stream_id.index].data
+		if !base.text_has_words(base.text_buf_str(&stream.name), query) do continue
+		state.sorted_ids[state.sorted_count] = stream_id
+		state.sorted_count += 1
+	}
 
 	if state.streams_table.sort_column >= 0 && state.streams_table.sort_direction != .None {
 		sort_ctx := Studio_Sort_Context {
@@ -843,7 +884,7 @@ studio_sync_sorted_streams :: proc(state: ^App_State, force_resort: bool) {
 			ascending = state.streams_table.sort_direction == .Asc,
 		}
 		slice.sort_by_with_data(
-			state.sorted_ids[:active_count],
+			state.sorted_ids[:state.sorted_count],
 			proc(left_id, right_id: Stream_Id, user_data: rawptr) -> bool {
 				ctx := cast(^Studio_Sort_Context)user_data
 				left := &ctx.model.streams[left_id.index].data
@@ -893,7 +934,9 @@ studio_sync_project_tree :: proc(state: ^App_State) {
 		shaper_counts[shaper] += 1
 	}
 
-	row_count := 0
+	is_searching := state.tree_search.text.len > 0 // Then all folders count as open
+	has_shapers  := state.tree_expanded[0] || is_searching
+	row_count    := 0
 	state.tree_root_badge = base.text_buf_make(16, fmt.tprintf("%d", state.model.active_count))
 	state.tree_rows[row_count] = kit.Tree_Row {
 		id    = TREE_ID_ROOT,
@@ -903,13 +946,13 @@ studio_sync_project_tree :: proc(state: ^App_State) {
 		flags = {.HasChildren},
 		icon  = .Hierarchy,
 	}
-	if state.tree_expanded[0] do state.tree_rows[row_count].flags += {.Expanded}
+	if has_shapers do state.tree_rows[row_count].flags += {.Expanded}
 	row_count += 1
 
-	if state.tree_expanded[0] {
+	if has_shapers {
 		for shaper_kind in TSN_Shaper_Kind {
 			expand_slot := 1 + int(shaper_kind)
-			is_expanded := state.tree_expanded[expand_slot]
+			is_expanded := state.tree_expanded[expand_slot] || is_searching
 			state.tree_shaper_badges[shaper_kind] = base.text_buf_make(16, fmt.tprintf("%d", shaper_counts[shaper_kind]))
 			state.tree_rows[row_count] = kit.Tree_Row {
 				id    = TREE_ID_SHAPER_BASE + u64(shaper_kind),
@@ -940,7 +983,10 @@ studio_sync_project_tree :: proc(state: ^App_State) {
 		}
 	}
 
-	state.tree_row_count = row_count
+	state.tree_shown = state.tree_rows[:row_count]
+	if is_searching {
+		state.tree_shown, state.tree_match_count = kit.tree_filter(state.tree_shown, base.text_buf_str(&state.tree_search.text))
+	}
 	state.tree_rev = state.model.revision
 	state.tree_dirty = false
 }

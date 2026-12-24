@@ -9,19 +9,20 @@ import "../../framework/kit"
 import "../../framework/app"
 
 // =================================================================================================
-// Demo: 10k-row table, tree and code editor
+// Demo: 10k-row table, tree and code editor. The scene tree is in scene.odin
 // =================================================================================================
 
 RECORD_COUNT :: 10_000
 
 Demo_View_Mode :: enum int {
 	Tree_And_Table  = 0,
-	Code_Editor     = 1,
-	Plain_Text_Area = 2,
+	Scene_Tree      = 1,
+	Code_Editor     = 2,
+	Plain_Text_Area = 3,
 }
 
 @(rodata)
-DEMO_VIEW_MODE_LABELS := [?]string{"Tree + Table (10k)", "Code Editor", "Plain Text Area"}
+DEMO_VIEW_MODE_LABELS := [?]string{"Tree + Table (10k)", "Scene Tree", "Code", "Plain Text"}
 
 DEMO_SAMPLE_ODIN_CODE :: `package example
 
@@ -113,6 +114,8 @@ Data_Demo_State :: struct {
 	code_editor:       kit.Code_Editor_State,
 	plain_editor:      kit.Code_Editor_State,
 	code_read_only:    bool,
+
+	scene:             Scene,
 }
 
 TREE_ROOT_ID :: u64(1)
@@ -163,6 +166,7 @@ demo_data_init :: proc(state: ^Data_Demo_State) {
 		{title = "Active",       width_lp = 70,  min_width_lp = 50, align = .Center, sortable = true, resizable = true},
 	}
 	kit.table_init(&state.table_state, columns[:], row_height_lp = 24.0)
+	scene_init(&state.scene)
 
 	kit.code_editor_init(&state.code_editor, DEMO_SAMPLE_ODIN_CODE)
 	state.code_editor.options.line_numbers = true
@@ -346,14 +350,16 @@ demo_data_frame :: proc(host: ^app.App, state: ^Data_Demo_State, k: kit.Kit) {
 		if kit.row(k, {id = "top_controls", width = ui.size_grow(), gap_lp = 12, cross_align = .Center}) {
 			_ = kit.segmented(k, "mode_seg", DEMO_VIEW_MODE_LABELS[:], &state.view_mode)
 			kit.spacer(k)
-			if Demo_View_Mode(state.view_mode) == .Tree_And_Table {
+			switch Demo_View_Mode(state.view_mode) {
+			case .Scene_Tree:
+			case .Tree_And_Table:
 				kit.toggle(k, "Zebra", &state.table_zebra)
 				kit.toggle(k, "Row Lines", &state.table_row_lines)
 				kit.toggle(k, "Col Lines", &state.table_col_lines)
 				kit.toggle(k, "Header", &state.table_header)
 				kit.toggle(k, "Fill Sel", &state.table_fill_sel)
 				kit.toggle(k, "Tree Guides", &state.tree_guides)
-			} else {
+			case .Code_Editor, .Plain_Text_Area:
 				is_code := Demo_View_Mode(state.view_mode) == .Code_Editor
 				options := &state.code_editor.options if is_code else &state.plain_editor.options
 				if is_code do kit.toggle(k, "Line Numbers", &options.line_numbers)
@@ -436,6 +442,11 @@ demo_data_frame :: proc(host: ^app.App, state: ^Data_Demo_State, k: kit.Kit) {
 				}
 			}
 		}
+
+		case .Scene_Tree:
+			if kit.card(k, {id = "scene_pane", width = ui.size_grow(), height = ui.size_grow(), pad_lp = {10, 10}, gap_lp = 8}) {
+				scene_draw(k, &state.scene)
+			}
 
 		case .Code_Editor, .Plain_Text_Area:
 			is_code := Demo_View_Mode(state.view_mode) == .Code_Editor

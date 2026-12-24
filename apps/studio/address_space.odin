@@ -113,8 +113,10 @@ Ua_View :: struct {
 	table:       kit.Table_State,
 	nodes:       [UA_NODE_COUNT]Ua_Node_State,
 	rows:        [UA_NODE_COUNT * 2]kit.Tree_Row, // The visible ones; a node adds one notice at most
-	row_count:   int,
+	shown:       []kit.Tree_Row, // Part of `rows`: those that the search leaves
 	rows_dirty:  bool,
+	search:      kit.Search,
+	match_count: int,
 	selected_id: u64,  // Of a row
 	scrolls_to:  bool, // The selected row, when it is on screen again
 }
@@ -125,6 +127,7 @@ Ua_Action :: enum u32 {
 	Copy_Name,
 	Copy_Path,
 	Copy_Value,
+	Find,
 	Refresh,
 }
 
@@ -226,12 +229,13 @@ ua_receive_answers :: proc(view: ^Ua_View, ctx: ^ui.State) {
 	}
 }
 
-// Only when a node opened, closed or got its answer.
+// Only when a node opened, closed or got its answer, or the search changed.
 @(private = "file")
 ua_sync_rows :: proc(view: ^Ua_View) {
 	if !view.rows_dirty do return
 	view.rows_dirty = false
-	view.row_count  = 0
+	is_searching := view.search.text.len > 0 // In all nodes we know, also in closed ones
+	row_count    := 0
 
 	hidden_below := max(u16) // Nodes deeper than this are inside a closed one
 	for &node, node_idx in UA_NODES {
@@ -244,19 +248,22 @@ ua_sync_rows :: proc(view: ^Ua_View) {
 			row.flags += {.HasChildren}
 			if state.is_open do row.flags += {.Expanded}
 		}
-		view.rows[view.row_count] = row
-		view.row_count += 1
+		view.rows[row_count] = row
+		row_count += 1
 
-		if state.is_open && state.browse == .Done do continue
+		if state.browse == .Done && (state.is_open || is_searching) do continue
 		hidden_below = node.depth
-		if !state.is_open do continue
-		view.rows[view.row_count] = {
+		if !state.is_open || is_searching do continue
+		view.rows[row_count] = {
 			id    = row.id | UA_NOTICE_BIT,
 			label = "Loading..." if state.browse == .Loading else "No answer. Try again",
 			depth = node.depth + 1,
 		}
-		view.row_count += 1
+		row_count += 1
 	}
+
+	view.shown = view.rows[:row_count]
+	if is_searching do view.shown, view.match_count = kit.tree_filter(view.shown, base.text_buf_str(&view.search.text))
 }
 
 @(private = "file", require_results)
@@ -289,7 +296,7 @@ ua_draw_row :: proc(k: kit.Kit, view: ^Ua_View, row_in: kit.Tree_Row) {
 
 	node := &UA_NODES[node_idx]
 	row.icon, row.icon_color = ua_icon(k.theme, node.kind, .Expanded in row.flags)
-	if kit.tree_cell(k, table, 0, row) do ua_toggle(view, node_idx)
+	if kit.tree_cell(k, table, 0, row, find = base.text_buf_str(&view.search.text)) do ua_toggle(view, node_idx)
 
 	if node.value_tone == .Neutral {
 		kit.table_cell(k, table, 1, node.value, mono = true)
@@ -308,11 +315,18 @@ ua_draw_row :: proc(k: kit.Kit, view: ^Ua_View, row_in: kit.Tree_Row) {
 	}
 }
 
-studio_ua_draw :: proc(view: ^Ua_View, k: kit.Kit) -> (changed: bool) {
-	table := &view.table
+studio_ua_draw :: proc(view: ^Ua_View, k: kit.Kit, has_keys: bool) -> (changed: bool) {
+	table  := &view.table
+	search := kit.search_bar(k, "ua_search", &view.search, table.body_id, view.match_count, has_keys)
+	if search.changed do view.rows_dirty = true
+	if search.entered do view.scrolls_to = true
+	if node_idx, _ := ua_node_from_row(view.selected_id); search.closed && node_idx >= 0 {
+		ua_open_parents(view, node_idx)
+		view.scrolls_to = true
+	}
 	ua_receive_answers(view, k.ui)
 	ua_sync_rows(view)
-	rows := view.rows[:view.row_count]
+	rows := view.shown
 
 	selected_row := ui.INDEX_NONE
 	for row, row_idx in rows do if row.id == view.selected_id do selected_row = row_idx
@@ -333,6 +347,7 @@ studio_ua_draw :: proc(view: ^Ua_View, k: kit.Kit) -> (changed: bool) {
 		picked_id  = rows[table.clicked_row].id
 		retries_id = picked_id
 	}
+	if search.entered do picked_id = kit.tree_match(rows, base.text_buf_str(&view.search.text), view.selected_id)
 	keys := kit.tree_navigate(k, table, rows, view.selected_id)
 	if keys.toggled_id != 0 {
 		node_idx, _ := ua_node_from_row(keys.toggled_id)
@@ -369,16 +384,18 @@ ua_menu :: proc(view: ^Ua_View, k: kit.Kit, selected_row: int) -> (pressed_row: 
 		{id = u32(Ua_Action.Copy_Value), label = "Copy value", flags = {} if node.value != "" else off},
 		{id = u32(Ua_Action.Copy_Name), label = "Copy name", icon = .Copy, flags = {} if has_node else off},
 		{id = u32(Ua_Action.Copy_Path), label = "Copy path", flags = {} if has_node else off},
+		{id = u32(Ua_Action.Find), label = "Find", icon = .Search, shortcut = "Ctrl+F"},
 		{},
-		{id = u32(Ua_Action.Refresh), label = "Refresh", icon = .Refresh, flags = {} if has_node && .HasChildren in view.rows[max(selected_row, 0)].flags else off},
+		{id = u32(Ua_Action.Refresh), label = "Refresh", icon = .Refresh, flags = {} if has_node && ua_can_open(view, node_idx) else off},
 	}
 
 	picked: u32
-	picked, pressed_row = kit.list_menu(k, view.table.body_id, view.table.active_row_h_lp, selected_row, view.row_count, items[:])
+	picked, pressed_row = kit.list_menu(k, view.table.body_id, view.table.active_row_h_lp, selected_row, len(view.shown), items[:])
 	switch Ua_Action(picked) {
 	case .None:
 	case .Go_To_Related:
 		if related_idx, ok := ua_find(node.related); ok {
+			view.search = {}
 			ua_open_parents(view, related_idx)
 			view.selected_id = u64(related_idx) + 1
 			view.scrolls_to  = true
@@ -386,6 +403,7 @@ ua_menu :: proc(view: ^Ua_View, k: kit.Kit, selected_row: int) -> (pressed_row: 
 	case .Copy_Name:  _ = ui.clipboard_set(k.ui, node.name)
 	case .Copy_Path:  _ = ui.clipboard_set(k.ui, ua_path(node_idx))
 	case .Copy_Value: _ = ui.clipboard_set(k.ui, node.value)
+	case .Find:       kit.search_open(&view.search)
 	case .Refresh:
 		view.nodes[node_idx].is_open = true
 		ua_ask_children(view, node_idx)

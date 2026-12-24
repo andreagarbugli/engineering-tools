@@ -41,8 +41,9 @@ Tree_Flags :: bit_set[Tree_Flag; u8]
 
 Tree_Desc :: struct {
 	flags:          Tree_Flags,
-	row_height_lp:  f32, // 0 -> TREE_ROW_H_LP
-	indent_step_lp: f32, // 0 -> TREE_STEP_LP
+	row_height_lp:  f32,    // 0 -> TREE_ROW_H_LP
+	indent_step_lp: f32,    // 0 -> TREE_STEP_LP
+	find:           string, // Marked in the labels
 }
 
 Tree_Result :: struct {
@@ -161,16 +162,19 @@ tree_indent :: proc(
 }
 
 @(private = "file")
-tree_icon_and_label :: proc(k: Kit, row: Tree_Row, row_h_lp: f32, font_id: font.Id, color: base.Color) {
+tree_icon_and_label :: proc(k: Kit, row: Tree_Row, row_h_lp: f32, font_id: font.Id, color: base.Color, find: string) {
 	if row.icon != {} do icon_color(k, row.icon, TREE_ICON_LP, row.icon_color if row.icon_color != 0 else color)
+	mark := text_mark_make(k, row.label, find, font_id, k.theme.text_lp[.Control])
 	_ = ui.push_box(
 		k.ui,
 		{
-			id    = ui.id_from_string(k.ui, "__label"),
-			flags = {.Draw_Text, .Clip_Children},
-			size  = {ui.size_grow(), ui.size_lp(row_h_lp)},
-			text  = row.label,
-			style = ui.Box_Style{
+			id               = ui.id_from_string(k.ui, "__label"),
+			flags            = {.Draw_Text, .Clip_Children},
+			size             = {ui.size_grow(), ui.size_lp(row_h_lp)},
+			text             = row.label,
+			custom_draw      = text_mark_draw if mark != nil else nil,
+			custom_draw_data = mark,
+			style            = ui.Box_Style{
 				font_id        = font_id,
 				font_size_lp   = k.theme.text_lp[.Control],
 				text_vcentered = true,
@@ -188,16 +192,47 @@ tree_cell :: proc(
 	col_idx: int,
 	row: Tree_Row,
 	tone: Tone = .Primary,
+	find := "", // Marked in the label
 	loc := #caller_location,
 ) -> (
 	toggled: bool,
 ) {
 	if table_cell_box(k, state, col_idx, loc) {
 		toggled = tree_indent(k, row.depth, row.flags, state.active_row_h_lp)
-		tree_icon_and_label(k, row, state.active_row_h_lp, k.fonts[.Body], tone_color(k.theme, tone))
+		tree_icon_and_label(k, row, state.active_row_h_lp, k.fonts[.Body], tone_color(k.theme, tone), find)
 	}
 	if toggled do k.ui.focus_id = state.body_id
 	return toggled
+}
+
+// Keeps the rows with all words of `query` in the label, and their parents to show where they are. Give it the rows of all
+// nodes, also of closed ones. They come back without arrows: everything found is open. The result is the end of `rows`.
+@(require_results)
+tree_filter :: proc(rows: []Tree_Row, query: string) -> (found: []Tree_Row, match_count: int) {
+	first_kept   := len(rows)
+	parent_depth := -1 // Of the row kept last: the next one above with this depth is its parent
+	#reverse for row in rows {
+		matches   := base.text_has_words(row.label, query)
+		is_parent := int(row.depth) == parent_depth
+		if !matches && !is_parent do continue
+		parent_depth  = int(row.depth) - 1
+		match_count  += int(matches)
+		first_kept   -= 1
+		rows[first_kept]       = row
+		rows[first_kept].flags = {.Expanded} if is_parent else {} // For its icon
+	}
+	return rows[first_kept:], match_count
+}
+
+// What Enter in the search field selects: the first match, unless the selected row is one. Never only a parent.
+@(require_results)
+tree_match :: proc(rows: []Tree_Row, query: string, selected_id: u64) -> (row_id: u64) {
+	for row in rows {
+		if !base.text_has_words(row.label, query) do continue
+		if row.id == selected_id do return selected_id
+		if row_id == 0 do row_id = row.id
+	}
+	return row_id if row_id != 0 else selected_id
 }
 
 tree :: proc(
@@ -284,7 +319,7 @@ tree :: proc(
 				is_parent   := .HasChildren in row.flags
 				label_font  := k.fonts[.Strong] if is_selected || is_parent else k.fonts[.Body]
 				label_color := theme.lime_line if is_selected else (theme.ink if is_parent else theme.ink2)
-				tree_icon_and_label(k, row, row_height_lp, label_font, label_color)
+				tree_icon_and_label(k, row, row_height_lp, label_font, label_color, desc.find)
 
 				if len(row.badge) > 0 && has_badge_room {
 					mono(k, row.badge, .Dim, theme.text_lp[.Caption])

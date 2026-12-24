@@ -529,7 +529,7 @@ text_field_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
     }
 }
 
-@(private = "file")
+@(private)
 text_field_raw :: proc(
     k:           Kit,
     id_str:      string,

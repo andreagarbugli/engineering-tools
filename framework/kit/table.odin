@@ -174,6 +174,10 @@ Table_Align :: enum u8 {
 	Center,
 }
 
+// Of the free room, what goes to the left of the text
+@(private = "file", rodata)
+TABLE_ALIGN_PART := [Table_Align]f32{.Left = 0, .Right = 1, .Center = 0.5}
+
 Table_Flag :: enum u8 {
 	No_Zebra,
 	Row_Borders,
@@ -589,6 +593,7 @@ table_cell :: proc(
 	text: string,
 	tone: Tone = .Primary,
 	mono := false,
+	find := "", // Marked in the text
 	loc := #caller_location,
 ) {
 	assert(col_idx >= 0 && col_idx < state.column_count)
@@ -608,15 +613,18 @@ table_cell :: proc(
 		cell_style.borders_px   = {0, 1, 0, 0}
 		cell_style.border_color = k.theme.hair
 	}
+	mark := text_mark_make(k, text, find, cell_style.font_id, cell_style.font_size_lp, TABLE_ALIGN_PART[column.align])
 	_ = ui.push_box(
 		k.ui,
 		{
-			id     = ui.id_from_int(k.ui, "__c", col_idx),
-			flags  = cell_flags,
-			size   = {ui.size_lp(column.width_lp), ui.size_lp(state.active_row_h_lp)},
-			pad_lp = {8, 0},
-			text   = text,
-			style  = cell_style,
+			id               = ui.id_from_int(k.ui, "__c", col_idx),
+			flags            = cell_flags,
+			size             = {ui.size_lp(column.width_lp), ui.size_lp(state.active_row_h_lp)},
+			pad_lp           = {8, 0},
+			text             = text,
+			style            = cell_style,
+			custom_draw      = text_mark_draw if mark != nil else nil,
+			custom_draw_data = mark,
 		},
 	)
 }
@@ -639,7 +647,7 @@ table_cell_f :: proc(
 		fmt.aprintf(format, ..args, allocator = allocator),
 		tone,
 		mono,
-		loc,
+		loc = loc,
 	)
 }
 
