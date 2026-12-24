@@ -19,6 +19,7 @@ Primitive_Kind :: enum u8 {
     Capsule = 1,
     Glyph   = 2,
     Image   = 3,
+    Quad    = 4, // Four free corners, see ui.draw_quad
 }
 
 Primitive_Flag :: enum u8 {
@@ -124,6 +125,9 @@ bounds_union     :: proc(a, b: [4]f32) -> [4]f32 { return { min(a.x, b.x), min(a
 bounds_intersect :: proc(a, b: [4]f32) -> [4]f32 { return { max(a.x, b.x), max(a.y, b.y), min(a.z, b.z), min(a.w, b.w) } }
 bounds_overlap   :: proc(a, b: [4]f32) -> bool   { return a.x < b.z && b.x < a.z && a.y < b.w && b.y < a.w }
 
+// How far vs_main can move the corner of a Quad out, for the soft edge around sharp tips.
+QUAD_CORNER_REACH_PX :: 8
+
 // Must cover the quad vs_main builds: too small leaves a stale piece of picture inside glass.
 @(require_results)
 prim_write_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
@@ -134,6 +138,12 @@ prim_write_bounds :: proc(prim: ^Primitive_Instance) -> [4]f32 {
 		bounds = {
 			min(prim.pos_px.x, prim.size_px.x) - pad, min(prim.pos_px.y, prim.size_px.y) - pad,
 			max(prim.pos_px.x, prim.size_px.x) + pad, max(prim.pos_px.y, prim.size_px.y) + pad,
+		}
+	} else if prim.kind == .Quad {
+		a, b, c, d := prim.pos_px, prim.size_px, prim.radii_px.xy, prim.radii_px.zw
+		bounds = {
+			min(a.x, b.x, c.x, d.x) - QUAD_CORNER_REACH_PX, min(a.y, b.y, c.y, d.y) - QUAD_CORNER_REACH_PX,
+			max(a.x, b.x, c.x, d.x) + QUAD_CORNER_REACH_PX, max(a.y, b.y, c.y, d.y) + QUAD_CORNER_REACH_PX,
 		}
 	} else {
 		box_min := prim.pos_px

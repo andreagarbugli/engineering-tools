@@ -3,6 +3,8 @@
 #define PRIM_KIND_CAPSULE 1u
 #define PRIM_KIND_GLYPH   2u
 #define PRIM_KIND_IMAGE   3u
+#define PRIM_KIND_QUAD    4u
+#define QUAD_CORNER_REACH_PX 8.0 // base.QUAD_CORNER_REACH_PX
 #define PRIM_FLAG_HATCH   (1u << 8)
 #define PRIM_FLAG_NEAREST (1u << 9)
 #define PRIM_FLAG_GLASS   (1u << 10)
@@ -92,6 +94,7 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
     float2 corner = float2(vertex_id & 1, (vertex_id >> 1) & 1);
     float2 px = 0;
     float2 uv = 0;
+    float4 edge_px = 0; // Quad: distance to its four edges
 
     uint kind = primitive.kind_flags & PRIM_KIND_MASK;
     switch (kind)
@@ -185,6 +188,54 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
             if ((primitive.kind_flags >> 16) == TEX_SLOT_SCENE) uv = px / viewport_size_px;
         } break;
 
+        case PRIM_KIND_QUAD: {
+            // Corners a, b, c, d around the shape, c == d: a triangle. Bit n of tex_slot: edge n belongs to a neighbour too.
+            float2 c[4]   = { primitive.pos_px, primitive.size_px, primitive.radii_px.xy, primitive.radii_px.zw };
+            uint   joined = primitive.kind_flags >> 16;
+
+            float area = 0.0;
+            for (uint k = 0; k < 4; k++) area += c[k].x * c[(k + 1) & 3].y - c[(k + 1) & 3].x * c[k].y;
+            float turn = (area >= 0.0) ? 1.0 : -1.0; // Either way around is fine
+
+            // Every edge as a line: outward normal, offset
+            float3 edge[4];
+            bool   real[4];
+            for (uint e = 0; e < 4; e++) {
+                float2 along  = c[(e + 1) & 3] - c[e];
+                float  len    = length(along);
+                real[e]       = len > 1e-3;
+                float2 normal = real[e] ? turn * float2(along.y, -along.x) / len : 0.0;
+                edge[e]       = float3(normal, dot(normal, c[e]));
+            }
+            for (uint f = 0; f < 4; f++) {
+                if (real[f]) continue; // The missing edge of a triangle: a line through its tip
+                float2 normal = -edge[(f + 2) & 3].xy;
+                edge[f] = float3(normal, dot(normal, c[f]));
+            }
+
+            // This corner: where its two edges meet, each moved out by 1 px unless it is joined
+            uint i      = (vertex_id == 2) ? 3 : (vertex_id == 3) ? 2 : vertex_id;
+            uint before = (i + 3) & 3;
+            uint after  = i;
+            if (!real[before]) before = (before + 3) & 3;
+            if (!real[after])  after  = (after + 1) & 3;
+            float3 e1  = edge[before];
+            float3 e2  = edge[after];
+            bool   j1  = ((joined >> before) & 1) != 0;
+            bool   j2  = ((joined >> after)  & 1) != 0;
+            float  w1  = e1.z + (j1 ? 0.0 : 1.0);
+            float  w2  = e2.z + (j2 ? 0.0 : 1.0);
+            float  det = e1.x * e2.y - e1.y * e2.x;
+            px = c[i];
+            if (!(j1 && j2) && abs(det) > 1e-3) { // Between two joined edges: exactly the corner, or pinholes appear
+                float2 move = float2(w1 * e2.y - w2 * e1.y, w2 * e1.x - w1 * e2.x) / det - c[i];
+                px += move * min(1.0, QUAD_CORNER_REACH_PX / max(length(move), 1e-4));
+            }
+
+            // Distances to straight lines are linear, so interpolating them is exact
+            [unroll] for (uint g = 0; g < 4; g++) edge_px[g] = dot(edge[g].xy, px) - edge[g].z;
+        } break;
+
         default: {
             float2 err_size = max(primitive.size_px, float2(16.0, 16.0));
             px = lerp(primitive.pos_px, primitive.pos_px + err_size, corner);
@@ -201,7 +252,8 @@ PS_Input vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
     o.uv      = uv;
     o.box     = float4(primitive.pos_px, primitive.size_px);
     o.radii   = primitive.radii_px;
-    o.borders = (kind == PRIM_KIND_CAPSULE) ? primitive.clip_px : primitive.borders_px;
+    o.borders = (kind == PRIM_KIND_CAPSULE || kind == PRIM_KIND_QUAD) ? primitive.clip_px : primitive.borders_px;
+    if (kind == PRIM_KIND_QUAD) { o.px_pos = edge_px.xy; o.uv = edge_px.zw; }
 
     uint features = 0;
     if (primitive.grad_stop      > 0.0) features |= PRIM_FEATURE_GRAD;
@@ -535,6 +587,21 @@ float4 ps_main(PS_Input input) : SV_Target {
             }
 
             out_color = surf_pm;
+        } break;
+
+        case PRIM_KIND_QUAD: {
+            // px_pos and uv hold the distances to the four edges, borders the clip rect
+            float4 clip_px = input.borders;
+            float2 at      = input.sv_pos.xy;
+            [branch] if (clip_px.z > clip_px.x && (any(at < clip_px.xy) || any(at > clip_px.zw))) discard;
+
+            uint4  joined = (uint4(1, 2, 4, 8) & (kind_flags >> 16)) != 0;
+            float4 cover  = max(saturate(0.5 - float4(input.px_pos, input.uv)), float4(joined));
+            // Opposite edges together: right for lines thinner than 1 px too
+            float  cov = saturate(cover.x + cover.z - 1.0) * saturate(cover.y + cover.w - 1.0);
+            float4 col = unpack_rgba8(input.packed.x);
+            float  a   = col.a * cov;
+            out_color  = float4(col.rgb * a, a);
         } break;
 
         default: {

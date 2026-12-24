@@ -213,6 +213,12 @@ test_glass_copies_only_when_something_new_is_behind_it :: proc(t: ^testing.T) {
     at, _ = glass_copies(stacked[:])
     testing.expect_value(t, at, bit_set[0 ..< 64; u64]{ 1, 2, 3 })
 
+    // Only the far corners of the quad are behind the second glass
+    quad   := base.Primitive_Instance{ pos_px = { 10, 10 }, size_px = { 20, 10 }, radii_px = { 500, 500, 490, 500 }, kind = .Quad }
+    behind := [?]base.Primitive_Instance{ rect(0, 0, 1000, 800), glass(0, 600, 50, 50), quad, glass(400, 400, 50, 50) }
+    at, _ = glass_copies(behind[:])
+    testing.expect_value(t, at, bit_set[0 ..< 64; u64]{ 1, 3 })
+
     many: [20]base.Primitive_Instance
     for &prim, prim_idx in many do prim = glass(100 + f32(prim_idx) * 10, 100, 200, 200)
     at, _ = glass_copies(many[:])
