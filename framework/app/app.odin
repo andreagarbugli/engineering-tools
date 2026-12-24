@@ -241,16 +241,37 @@ shutdown :: proc(host: ^App) {
     ui.shutdown(&host.ui)
 }
 
-// Debug builds say on screen that a frame did not fit. The warning replaces the last shapes.
+// The id table holds one box per id, so of widgets with the same id only the last one gets the mouse.
 @(private = "file")
-draw_drop_warning :: proc(host: ^App) {
-    prims, ctx := &host.prims, &host.ui
-    if prims.dropped_count == 0 && ctx.dropped_box_count == 0 do return
+shared_id_warning :: proc(ctx: ^ui.State) -> (text: string) {
+    WIDGET_FLAGS :: ui.Box_Flags{ .Clickable, .Draggable, .Focusable, .Scroll_X, .Scroll_Y, .Takes_Wheel }
+    count := 0
+    label := ""
+    for &box, box_idx in ctx.boxes[:ctx.box_count] {
+        if box.id == base.ID_NIL || box.flags & WIDGET_FLAGS == {} do continue
+        rect, _ := ui.prev_rect(ctx, box.id) // After the layout: already this frame's
+        if rect == box.rect do continue
+        count += 1
+        if label == "" do label = ctx.box_draws[box_idx].text
+    }
+    if count == 0 do return ""
+    if label == "" do label = "name"
+    return fmt.tprintf("%d widgets do not react, another one has the same id. Make it unique: \"%s##1\"", count, label)
+}
 
-    text := fmt.tprintf("Too much for one frame: %d boxes missing (ui.Desc.box_capacity is %d)", ctx.dropped_box_count, len(ctx.boxes))
+// Debug builds say on screen what is wrong with a frame. The warning replaces the last shapes.
+@(private = "file")
+draw_debug_warning :: proc(host: ^App) {
+    prims, ctx := &host.prims, &host.ui
+    text := ""
     if prims.dropped_count > 0 {
         text = fmt.tprintf("Too much for one frame: %d shapes missing (app.Desc.prim_capacity is %d)", prims.dropped_count, len(prims.items))
+    } else if ctx.dropped_box_count > 0 {
+        text = fmt.tprintf("Too much for one frame: %d boxes missing (ui.Desc.box_capacity is %d)", ctx.dropped_box_count, len(ctx.boxes))
+    } else if ctx.debug_duplicate_id_count > 0 {
+        text = shared_id_warning(ctx)
     }
+    if text == "" do return
     prims.count = min(prims.count, u32(max(len(prims.items) - DROP_WARNING_PRIMS, 0)))
 
     scale   := ctx.dpi_scale
@@ -417,7 +438,7 @@ end_frame :: proc(host: ^App, sync_interval: u32 = 1) {
     if ui.end_frame(&host.ui) {
         host.os.needs_redraw = true
     }
-    when ODIN_DEBUG do draw_drop_warning(host)
+    when ODIN_DEBUG do draw_debug_warning(host)
     platform.window_set_text_input(
         &host.os, host.window, host.ui.text_input_active, host.ui.text_input_pos_px, host.ui.text_input_height_px,
     )

@@ -170,6 +170,30 @@ test_ui_asks_for_one_more_frame_after_a_move :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_ui_scroll_table_forgets_only_the_oldest :: proc(t: ^testing.T) {
+    rig := rig_make({ scroll_capacity = 64 })
+    defer rig_destroy(rig)
+    KEPT  :: 64 - 64 / 4
+    COUNT :: 1000
+    list_id := base.Id(12345)
+    for i in 1 ..= COUNT {
+        k := rig_begin(rig)
+        for id in ([2]base.Id{ list_id, base.Id(i) }) {
+            ui.scroll_set_content(k.ui, id, { 0, 5000 })
+            ui.scroll_set_y(k.ui, id, 77 if id == list_id else f32(i))
+        }
+        rig_end(rig)
+    }
+    offset_px, _, _, _ := ui.scroll_info(&rig.ui, list_id)
+    testing.expect_value(t, offset_px.y, 77) // Used in every frame
+    for i in 1 ..= COUNT {
+        entry_px, _, _, found := ui.scroll_info(&rig.ui, base.Id(i))
+        testing.expect_value(t, found, i > COUNT - (KEPT - 1))
+        if found do testing.expect_value(t, entry_px.y, f32(i))
+    }
+}
+
+@(test)
 test_ui_pointer_goes_to_the_topmost_box :: proc(t: ^testing.T) {
     rig := rig_make()
     defer rig_destroy(rig)

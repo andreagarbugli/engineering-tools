@@ -286,6 +286,7 @@ Scroll_Entry :: struct {
     content_px:  [2]f32,
     view_px:     [2]f32,
     thumb_alpha: f32,
+    used_frame:  u32,      // The longest unused one makes room for a new one
 }
 #assert(size_of(Scroll_Entry) == 40)
 
@@ -420,6 +421,8 @@ State :: struct {
     // Last frame's rects by id
     rect_cache:           []Rect_Cache_Entry,
     scroll_cache:         []Scroll_Entry,
+    scroll_count:         int,
+    frame_index:          u32,
 
     // What this frame read from the cache, see layout_moved
     used_rects:           []Rect_Cache_Entry,
@@ -713,22 +716,51 @@ scroll_get_or_create :: proc(ctx: ^State, id: base.Id) -> ^Scroll_Entry {
     assert(id != base.ID_NIL)
     cap  := len(ctx.scroll_cache)
     assert(cap > 0, "ui.init must be called before ui.begin_frame")
+    if entry := scroll_entry_ptr(ctx, id); entry != nil {
+        entry.used_frame = ctx.frame_index
+        return entry
+    }
+
+    // A quarter stays empty, so searches stay short.
+    if ctx.scroll_count >= cap - cap / 4 do scroll_drop_oldest(ctx)
     mask := u64(cap - 1)
     slot := cache_slot_hash(id) & mask
     for _ in 0 ..< cap {
         entry := &ctx.scroll_cache[slot]
         if entry.id == base.ID_NIL {
-            entry^ = Scroll_Entry{ id = id }
+            entry^ = Scroll_Entry{ id = id, used_frame = ctx.frame_index }
+            ctx.scroll_count += 1
             return entry
         }
-        if entry.id == id do return entry
         slot = (slot + 1) & mask
     }
-    // Full: start over.
-    mem.zero_slice(ctx.scroll_cache)
-    entry := &ctx.scroll_cache[cache_slot_hash(id) & mask]
-    entry^ = Scroll_Entry{ id = id }
-    return entry
+    unreachable() // One was dropped if it was full
+}
+
+@(private = "file")
+scroll_drop_oldest :: proc(ctx: ^State) {
+    mask       := u64(len(ctx.scroll_cache) - 1)
+    hole       := u64(0)
+    oldest_age := i64(-1)
+    for &entry, idx in ctx.scroll_cache {
+        age := i64(ctx.frame_index - entry.used_frame) // Still right after frame_index wraps
+        if entry.id != base.ID_NIL && age > oldest_age do hole, oldest_age = u64(idx), age
+    }
+    assert(oldest_age >= 0)
+
+    // An empty slot ends a search: move up what lies behind it, unless that would put it before its own first slot.
+    slot := hole
+    for _ in 1 ..< len(ctx.scroll_cache) {
+        slot   = (slot + 1) & mask
+        entry := ctx.scroll_cache[slot]
+        if entry.id == base.ID_NIL do break
+        if (slot - cache_slot_hash(entry.id)) & mask >= (slot - hole) & mask {
+            ctx.scroll_cache[hole] = entry
+            hole = slot
+        }
+    }
+    ctx.scroll_cache[hole] = {}
+    ctx.scroll_count      -= 1
 }
 
 scroll_entry_ptr :: proc(ctx: ^State, id: base.Id) -> ^Scroll_Entry {
@@ -938,6 +970,7 @@ begin_frame :: proc(
     ctx.debug_overflow_count     = 0
     ctx.debug_duplicate_id_count = 0
     ctx.dropped_box_count        = 0
+    ctx.frame_index             += 1
     ctx.used_rect_count          = 0
     if ctx.names != nil do names_begin_frame(ctx.names)
     ctx.cur_capture_tab          = false
