@@ -113,6 +113,7 @@ enum_write_i64 :: proc(ptr: rawptr, size_bytes: int, signed: bool, val: i64) {
 }
 
 // Click steps on, Shift+click back.
+@(private = "file")
 enum_picker_any :: proc(
     k:         Kit,
     id_str:    string,

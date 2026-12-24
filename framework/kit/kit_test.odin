@@ -44,9 +44,10 @@ rig_begin :: proc(rig: ^Test_Rig) -> Kit {
 }
 
 @(private = "file")
-rig_end :: proc(rig: ^Test_Rig) {
-    _ = ui.end_frame(&rig.ui)
+rig_end :: proc(rig: ^Test_Rig) -> (needs_redraw: bool) {
+    needs_redraw = ui.end_frame(&rig.ui)
     base.input_end_frame(&rig.events)
+    return
 }
 
 @(private = "file")
@@ -117,8 +118,8 @@ test_ui_layout_wraps_and_reports_mistakes :: proc(t: ^testing.T) {
         }
     }
     rig_end(rig)
-    first, _ := ui.last_rect(&rig.ui, ids[0])
-    third, _ := ui.last_rect(&rig.ui, ids[2])
+    first, _ := ui.prev_rect(&rig.ui, ids[0])
+    third, _ := ui.prev_rect(&rig.ui, ids[2])
     testing.expect(t, third.y_px > first.y_px && third.x_px == first.x_px)
     testing.expect_value(t, rig.ui.debug_overflow_count, 0)
     testing.expect_value(t, rig.ui.debug_duplicate_id_count, 0)
@@ -132,6 +133,40 @@ test_ui_layout_wraps_and_reports_mistakes :: proc(t: ^testing.T) {
     rig_end(rig)
     testing.expect(t, rig.ui.debug_overflow_count >= 1)
     testing.expect_value(t, rig.ui.debug_duplicate_id_count, 1)
+}
+
+@(test)
+test_ui_asks_for_one_more_frame_after_a_move :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    prims: base.Prim_Buffer
+    base.prim_init(&prims, 256)
+    defer base.prim_shutdown(&prims)
+    rig.ui.prims = &prims
+
+    slider_frame :: proc(rig: ^Test_Rig, width_lp: f32) -> (needs_redraw: bool) {
+        @(static) value: f32 = 1
+        base.prim_reset(rig.ui.prims)
+        k := rig_begin(rig)
+        if col(k, { id = "panel", width = ui.size_lp(width_lp) }) do _ = slider(k, "value", &value, 0, 1)
+        return rig_end(rig)
+    }
+    for _ in 0 ..< 4 do slider_frame(rig, 300)
+    testing.expect(t, !slider_frame(rig, 300), "nothing moves: idle")
+    testing.expect(t, slider_frame(rig, 200), "the track moved under its old hit rect")
+    for prim in base.prim_slice(&prims) do testing.expect(t, prim.pos_px.x + prim.size_px.x <= 200, "the thumb is a frame late")
+    testing.expect(t, !slider_frame(rig, 200))
+
+    // This layout depends on its own result and never comes to rest.
+    is_quiet: bool
+    for _ in 0 ..< 4 {
+        k  := rig_begin(rig)
+        id := ui.id_from_string(k.ui, "swing")
+        rect, _ := ui.prev_rect(k.ui, id)
+        _ = ui.push_box(k.ui, { id = id, size = { ui.size_lp(100 if rect.width_px > 150 else 200), ui.size_lp(20) } })
+        is_quiet = !rig_end(rig)
+    }
+    testing.expect(t, is_quiet, "a swinging layout must not redraw forever")
 }
 
 @(test)
@@ -189,7 +224,7 @@ test_field_never_loses_an_edit :: proc(t: ^testing.T) {
     defer rig_destroy(rig)
     scene := Scene{ number = 1.5, period = 100 }
     for _ in 0 ..< 2 do frame(rig, &scene)
-    rect, _   := ui.last_rect(&rig.ui, scene.ids[0])
+    rect, _   := ui.prev_rect(&rig.ui, scene.ids[0])
     number_px := [2]f32{ rect.x_px + rect.width_px * 0.5, rect.y_px + rect.height_px * 0.5 }
 
     // Everything arrives in one slow frame: keys and letters keep their order, and Tab moves on in between.

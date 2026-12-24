@@ -13,10 +13,6 @@ TITLE_BAR_HEIGHT_DEFAULT_LP :: f32(34.0)
 
 @(deferred_in_out = title_bar_end)
 title_bar :: proc(host: ^App, height_lp: f32 = TITLE_BAR_HEIGHT_DEFAULT_LP) -> bool {
-	return title_bar_begin(host, height_lp)
-}
-
-title_bar_begin :: proc(host: ^App, height_lp: f32 = TITLE_BAR_HEIGHT_DEFAULT_LP) -> bool {
 	assert(host != nil)
 	win   := platform.window_get(&host.os, host.window)
 	scale := max(host.ui.dpi_scale, 0.25)
@@ -78,7 +74,7 @@ title_bar_window_controls :: proc(host: ^App) {
 		if max_sig.clicked {
 			platform.window_toggle_maximize(&host.os, host.window)
 		}
-		if rect, has_rect := ui.last_rect(&host.ui, max_id); has_rect {
+		if rect, has_rect := ui.prev_rect(&host.ui, max_id); has_rect {
 			win.title_bar_max_rect_px = {
 				i32(rect.x_px),
 				i32(rect.y_px),

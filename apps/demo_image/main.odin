@@ -161,7 +161,7 @@ viewer_frame :: proc(host: ^app.App, state: ^Image_Viewer_State, k: kit.Kit) {
 
 	if kit.col(k, { id = "root", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 12, 10 }, gap_lp = 8 }) {
 		view_id      := ui.id_from_string(ctx, "viewport")
-		view_rect, _ := ui.last_rect(ctx, view_id)
+		view_rect, _ := ui.prev_rect(ctx, view_id)
 
 		if kit.row(k, { id = "bar", width = ui.size_grow(), gap_lp = 8, cross_align = .Center, flags = { .Wrap_Children } }) {
 			kit.heading(k, "Image Viewer", 14.0)

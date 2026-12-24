@@ -224,7 +224,7 @@ default_edit_action_mapper :: proc(
 	return .None, false
 }
 
-@(require_results)
+@(private = "file", require_results)
 consume_edit_action :: proc(
 	ctx:             ^State,
 	allow_multiline: bool = false,

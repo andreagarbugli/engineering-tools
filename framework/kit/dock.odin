@@ -102,6 +102,7 @@ Dock_Drop_Zone :: enum u8 {
     Outer_Bottom,
 }
 
+@(private = "file")
 Dock_Drop_Target :: struct {
     zone:         Dock_Drop_Zone,
     target_group: i32,       // 0 for .None and .Outer_*
@@ -205,7 +206,7 @@ dock_show_tree :: proc(dock: ^Dock_State, tree: Dock_Tree) {
     dock.pending_reveal_group = DOCK_NODE_NIL
 }
 
-@(require_results)
+@(private, require_results)
 dock_valid_node :: proc(node_idx: i32) -> bool {
     return node_idx > DOCK_NODE_NIL && int(node_idx) < DOCK_NODE_CAPACITY
 }
@@ -713,6 +714,7 @@ dock_close_tab :: proc(tree: ^Dock_Tree, group_idx: i32, tab_idx: int) -> bool {
 }
 
 // Until nothing changes: drops empty nodes, lifts single children, merges splits of the same axis.
+@(private = "file")
 dock_prune_and_tidy :: proc(tree: ^Dock_Tree) {
     assert(tree != nil)
 
@@ -960,7 +962,7 @@ DOCK_PANE_ZONES  :: [5]Dock_Drop_Zone{ .Center, .Left, .Right, .Top, .Bottom }
 DOCK_OUTER_ZONES :: [4]Dock_Drop_Zone{ .Outer_Left, .Outer_Right, .Outer_Top, .Outer_Bottom }
 
 // For drawing and hit testing. Empty = not offered.
-@(require_results)
+@(private, require_results)
 dock_guide_cell_rect :: proc(area: base.Rect, zone: Dock_Drop_Zone, scale: f32) -> base.Rect {
     cell_px  := DOCK_GUIDE_CELL_LP * scale
     step_px  := cell_px + DOCK_GUIDE_GAP_LP * scale
@@ -988,7 +990,7 @@ dock_guide_cell_rect :: proc(area: base.Rect, zone: Dock_Drop_Zone, scale: f32) 
     return { math.round(center.x - cell_px * 0.5), math.round(center.y - cell_px * 0.5), cell_px, cell_px }
 }
 
-@(require_results)
+@(private, require_results)
 dock_outer_cell_in_reach :: proc(bounds: base.Rect, zone: Dock_Drop_Zone, cursor_px: [2]f32, scale: f32) -> bool {
     reach_px := DOCK_GUIDE_REACH_LP * scale
     #partial switch zone {
@@ -1017,7 +1019,7 @@ dock_zone_preview_rect :: proc(bounds: base.Rect, r: base.Rect, zone: Dock_Drop_
 }
 
 // Reaches over the splitter gap, so the preview does not flicker between two panes.
-@(require_results)
+@(private, require_results)
 dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32) -> i32 {
     for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
         g := &tree.nodes[node_idx]
@@ -1052,7 +1054,7 @@ dock_find_group_at :: proc(tree: ^Dock_Tree, cursor_px: [2]f32, gap_tol_px: f32)
 }
 
 // The zone under `cursor_px` and its preview rect.
-@(require_results)
+@(private, require_results)
 dock_hit_test_drop :: proc(
     dock:          ^Dock_State,
     bounds:        base.Rect,

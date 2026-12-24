@@ -84,6 +84,7 @@ Shaped_Glyph :: struct {
 }
 #assert(size_of(Shaped_Glyph) == 8)
 
+@(private = "file")
 Shaped_Run_Key :: struct {
 	hash_1:    u64,
 	hash_2:    u64,
@@ -115,6 +116,7 @@ Shaped_Run_Bank :: struct {
 }
 
 // Valid across one bank swap, so a caller can hold two.
+@(private = "file")
 Shaped_Run :: struct {
 	glyphs:           []Shaped_Glyph,
 	glyph_bytes:      []u32,
@@ -419,6 +421,7 @@ shape_cached :: proc(
 	return run_view(live, glyph_start, live.glyph_used - glyph_start, total_advance_fu)
 }
 
+@(private = "file")
 glyph_key_hash :: proc(key: Glyph_Key) -> u64 {
 	hash_val := u64(key.glyph_index)
 	hash_val |= u64(key.font_size_q4_px) << 16

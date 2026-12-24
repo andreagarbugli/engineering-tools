@@ -16,11 +16,14 @@ import "../platform"
 // D3D11 Backend
 // =================================================================================================
 
+@(private = "file")
 PRIM_VS_BYTECODE :: #load("../../build/prim_vs.cso")
+@(private = "file")
 PRIM_PS_BYTECODE :: #load("../../build/prim_ps.cso")
 GPU_TIMER_SLOTS  :: 3
 RELEASE_WAIT_MS  :: 20
 
+@(private = "file")
 Frame_Constants :: struct {
     viewport_size_px: [2]f32,
     text_gamma:       f32,

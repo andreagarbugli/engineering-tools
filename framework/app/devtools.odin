@@ -133,7 +133,7 @@ devtools_box_at :: proc(ctx: ^ui.State, pos_px: [2]f32) -> base.Id {
     for box_idx := ctx.box_count - 1; box_idx > int(ui.BOX_ROOT); box_idx -= 1 {
         box := &ctx.boxes[box_idx]
         if int(box.layer) <= found_layer do continue
-        if hit_rect, ok := ui.last_hit_rect(ctx, box.id); ok && base.rect_contains(hit_rect, pos_px) {
+        if hit_rect, ok := ui.prev_hit_rect(ctx, box.id); ok && base.rect_contains(hit_rect, pos_px) {
             found, found_layer = box.id, int(box.layer)
         }
     }
@@ -209,7 +209,7 @@ devtools_details :: proc(k: kit.Kit, app_theme: ^kit.Theme, box_idx: i32) {
         return ""
     }
     // In logical px, as in the code.
-    if rect, ok := ui.last_rect(ctx, box.id); ok {
+    if rect, ok := ui.prev_rect(ctx, box.id); ok {
         s := 1.0 / ctx.dpi_scale
         kit.mono_f(k, "%.4g x %.4g at %.4g, %.4g", rect.width_px * s, rect.height_px * s, rect.x_px * s, rect.y_px * s, tone = .Secondary, size_lp = small)
     }
@@ -368,7 +368,7 @@ devtools :: proc(host: ^App) {
                 label := strings.builder_make(context.temp_allocator)
                 ui.write_box_label(ctx, &label, row_boxes[row_idx])
                 rows[row_idx].label = strings.to_string(label)
-                if rect, ok := ui.last_rect(ctx, base.Id(rows[row_idx].id)); ok {
+                if rect, ok := ui.prev_rect(ctx, base.Id(rows[row_idx].id)); ok {
                     rows[row_idx].badge = fmt.tprintf("%.0fx%.0f", rect.width_px / scale, rect.height_px / scale)
                 }
             }
@@ -401,7 +401,7 @@ devtools :: proc(host: ^App) {
         { dt.hovered_id,  46, "__dt_mark_hovered" },
     }
     for mark in marks {
-        rect, ok := ui.last_hit_rect(ctx, mark.id)
+        rect, ok := ui.prev_hit_rect(ctx, mark.id)
         if rect.y_px >= top_px do rect.width_px = min(rect.width_px, app_size_px.x - rect.x_px)
         if !ok || rect.width_px <= 0 || rect.height_px <= 0 do continue
         _ = ui.push_box(ctx, {

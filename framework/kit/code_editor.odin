@@ -379,6 +379,7 @@ code_caret_x_px :: proc(
 	return ui.text_x_for_byte(ctx, font_px, line_text, clamp(byte_offset - line_start, 0, len(line_text)), font_id)
 }
 
+@(private = "file")
 Code_Line_Op :: enum u8 { Indent, Unindent, Toggle_Comment }
 
 @(private = "file")
@@ -1010,8 +1011,6 @@ code_editor :: proc(
 			line_height_lp = line_height_lp,
 			gutter_w_px    = gutter_w_px,
 			content_x0_d   = content_x0_d,
-			scroll_x_px    = scroll_x_px,
-			scroll_y_px    = scroll_y_px,
 			line_count     = line_count,
 			focused        = signal.focused,
 		}
@@ -1041,7 +1040,7 @@ code_content_width_lp :: proc(state: ^Code_Editor_State, gutter_w_lp: f32) -> f3
 @(private = "file")
 code_find_bar :: proc(k: Kit, state: ^Code_Editor_State, editor_id: base.Id) {
 	ctx := k.ui
-	editor_rect, has_rect := ui.last_rect(ctx, editor_id)
+	editor_rect, has_rect := ui.prev_rect(ctx, editor_id)
 	if !has_rect do return
 
 	scale  := ctx.dpi_scale
@@ -1067,7 +1066,7 @@ code_find_bar :: proc(k: Kit, state: ^Code_Editor_State, editor_id: base.Id) {
 	}, floating_rect = bar) {
 		field_id := ui.id_from_string(ctx, "find_text")
 		if state.find_focus {
-			if _, laid_out := ui.last_rect(ctx, field_id); laid_out {
+			if _, laid_out := ui.prev_rect(ctx, field_id); laid_out {
 				ctx.focus_id          = field_id
 				ctx.focus_by_keyboard = true
 				state.find_focus      = false
@@ -1112,8 +1111,6 @@ Code_Draw_Ctx :: struct {
 	line_height_lp: f32,
 	gutter_w_px:    f32,
 	content_x0_d:   f32,
-	scroll_x_px:    f32,
-	scroll_y_px:    f32,
 	line_count:     int,
 	focused:        bool,
 }
@@ -1151,6 +1148,9 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 		})
 	}
 
+	// Read here and not while building: by now the wheel, the scrollbar and the layout have changed it.
+	scroll_px, _, _, _ := ui.scroll_info(ctx, draw_ctx.editor_id)
+
 	visible_range := list_range(ctx, draw_ctx.editor_id, draw_ctx.line_count, draw_ctx.line_height_lp, overscan_rows = 2)
 	caret_line    := base.text_buffer_line_from_byte(&state.buf, state.cursor_byte)
 	sel_lo        := min(state.cursor_byte, state.mark_byte)
@@ -1167,7 +1167,7 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 	find_query    := base.text_buf_str(&state.find_text) if state.find_open else ""
 
 	for line_idx in visible_range.first_row ..< visible_range.last_row {
-		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * draw_ctx.line_height_px - draw_ctx.scroll_y_px)
+		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * draw_ctx.line_height_px - scroll_px.y)
 		line_start, line_end, line_text := code_line_read(&state.buf, line_idx)
 
 		if state.options.current_line && line_idx == caret_line {
@@ -1189,7 +1189,7 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 			_ = ui.draw_text(ctx, { num_x, num_y }, draw_ctx.font_px * 0.9, num_col, num_str, ed_clip, draw_ctx.font_id)
 		}
 
-		text_x0_px := ed_rect.x_px + draw_ctx.content_x0_d - draw_ctx.scroll_x_px
+		text_x0_px := ed_rect.x_px + draw_ctx.content_x0_d - scroll_px.x
 		text_y_px  := row_y_px + (draw_ctx.line_height_px - draw_ctx.font_px) * 0.42
 
 		if has_selection && sel_lo <= line_end && sel_hi >= line_start {

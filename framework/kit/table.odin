@@ -26,7 +26,7 @@ List_Range :: struct {
 	bot_spacer_lp:  f32, // ... and below
 }
 
-@(require_results)
+@(private = "file", require_results)
 list_range_compute :: proc(
 	scroll_y_lp: f32,
 	view_height_lp: f32,
@@ -338,7 +338,7 @@ table :: proc(
 
 				// Grab area on the right edge of the column
 				if column.resizable {
-					if hdr_rect, has_rect := ui.last_rect(ctx, hdr_id); has_rect && hdr_rect.width_px > 0 {
+					if hdr_rect, has_rect := ui.prev_rect(ctx, hdr_id); has_rect && hdr_rect.width_px > 0 {
 						grab_width_px := TABLE_RESIZE_GRAB_WIDTH_LP * scale
 						grab_rect := base.Rect{
 							x_px      = hdr_rect.x_px + hdr_rect.width_px - grab_width_px * 0.5,

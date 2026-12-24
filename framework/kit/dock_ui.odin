@@ -10,7 +10,6 @@ import "../ui"
 // Dock Workspace UI: groups, tabs, splitters, drag & drop
 // =================================================================================================
 
-DOCK_DRAG_THRESHOLD_LP          :: f32(6.0)
 DOCK_MIN_PANE_LP                :: f32(120.0)
 DOCK_PREVIEW_ANIM_SPEED         :: f32(26.0)
 DOCK_PREVIEW_FILL_ALPHA         :: u8(38)
@@ -144,6 +143,7 @@ dock_tab_menu :: proc(k: Kit, tab_row_id: base.Id, can_close, is_alone, is_maxim
 }
 
 // One tab group: surface, tab strip, body.
+@(private = "file")
 dock_group :: proc(
     k:            Kit,
     dock:         ^Dock_State,
@@ -206,7 +206,7 @@ dock_group :: proc(
         if ui.row(ctx, { id = "tabs", width = ui.size_grow(), height = ui.size_lp(DOCK_STRIP_H_LP), pad_lp = { 4, 0 }, gap_lp = 4, cross_align = .Center, style = strip_style, flags = { .Clip_Children } }) {
             scale           := ctx.dpi_scale
             tabs_scroll_id  := ui.id_from_string(ctx, "tabs_scroll")
-            tabs_clip_rect, has_clip := ui.last_rect(ctx, tabs_scroll_id)
+            tabs_clip_rect, has_clip := ui.prev_rect(ctx, tabs_scroll_id)
             scroll_off_2d, content_2d, view_2d, has_scroll := ui.scroll_info(ctx, tabs_scroll_id)
             scroll_off       := scroll_off_2d.x
             content_w        := content_2d.x
@@ -225,8 +225,8 @@ dock_group :: proc(
 
                     // Clipped rects of last frame, for .Tab_Insert.
                     tab_row_id := ui.id_from_int(ctx, view_id, (int(group_idx) << 16) | tab_idx)
-                    tab_row_rect, has_tab_row := ui.last_rect(ctx, tab_row_id)
-                    tab_hit_rect, has_tab_hit := ui.last_hit_rect(ctx, tab_row_id)
+                    tab_row_rect, has_tab_row := ui.prev_rect(ctx, tab_row_id)
+                    tab_hit_rect, has_tab_hit := ui.prev_hit_rect(ctx, tab_row_id)
                     dock.active_tab_rects[group_idx][tab_idx] = tab_hit_rect if has_tab_hit else {}
 
                     if is_active && dock.pending_reveal_group == group_idx && has_clip && has_scroll {

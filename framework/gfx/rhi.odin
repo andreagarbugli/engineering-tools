@@ -67,7 +67,7 @@ gpu_last_ms :: proc(rhi: ^State) -> f32 {
 }
 
 // Doubling keeps a growing scene from making a new buffer on every frame.
-@(require_results)
+@(private, require_results)
 prims_room :: proc(count, capacity: u32) -> u32 {
     assert(count <= capacity)
     room := PRIMS_ROOM_START
@@ -85,6 +85,7 @@ TEXTURE_SLOT_SCENE :: u16(0xFFFF)
 // After that, glass keeps looking through the last copy.
 SCENE_COPY_COUNT_MAX :: 8
 
+@(private)
 Scene_Copy_Plan :: struct {
     copied_count: u32,    // prims[:copied_count] are in the copy
     seen_count:   u32,    // prims[copied_count:seen_count] are in pending_px
@@ -94,7 +95,7 @@ Scene_Copy_Plan :: struct {
 }
 
 // Per glass primitive, in draw order. `needed` = stop the draw and refresh `region_px` of the copy.
-@(require_results)
+@(private, require_results)
 scene_copy_before_glass :: proc(
     plan:      ^Scene_Copy_Plan,
     prims:     []base.Primitive_Instance,
@@ -159,12 +160,12 @@ Texture_Desc :: struct {
     initial_rgba8: []u8,           // width_px * height_px * 4 bytes
 }
 
-@(require_results)
+@(private, require_results)
 texture_handle_make :: proc(slot, generation: u16) -> Texture_Handle {
     return Texture_Handle((u32(generation) << 16) | u32(slot))
 }
 
-@(require_results)
+@(private, require_results)
 texture_handle_parts :: proc(handle: Texture_Handle) -> (slot: u16, generation: u16) {
     raw := u32(handle)
     return u16(raw & 0xFFFF), u16(raw >> 16)

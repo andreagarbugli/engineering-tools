@@ -120,7 +120,7 @@ canvas_input :: proc(ctx: ^State, id: base.Id, view: ^Canvas_View, desc: Canvas_
     sig := interact(ctx, id, CANVAS_FLAGS)
     for &zoom in view.lp_per_unit do if zoom == 0 do zoom = 1
     if sig.prev_rect.width_px <= 0 || sig.prev_rect.height_px <= 0 {
-        if _, laid_out := last_rect(ctx, id); !laid_out do request_redraw(ctx) // The app can only fit once there is a size
+        if _, laid_out := prev_rect(ctx, id); !laid_out do request_redraw(ctx) // The app can only fit once there is a size
         return sig
     }
 

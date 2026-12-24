@@ -198,6 +198,7 @@ debug_hud_body :: proc(k: kit.Kit, host: ^App) {
 }
 
 // The floating HUD. Called by end_frame while it is open.
+@(private)
 debug_hud :: proc(host: ^App) {
 	assert(host != nil)
 	hud := &host.debug_hud

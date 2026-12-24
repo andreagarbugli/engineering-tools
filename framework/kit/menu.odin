@@ -74,7 +74,7 @@ pressed_outside :: proc(ctx: ^ui.State, rects: ..base.Rect) -> bool {
 // A right press on the box, or the menu key while it has the focus. `anchor` without a size = a point.
 @(require_results)
 context_click :: proc(ctx: ^ui.State, id: base.Id) -> (anchor: base.Rect, by_mouse: bool, ok: bool) {
-    hit_rect, has_rect := ui.last_hit_rect(ctx, id)
+    hit_rect, has_rect := ui.prev_hit_rect(ctx, id)
     if !has_rect || ui.layer(ctx) < ctx.context_layer_min do return {}, false, false
     if ctx.active_id != base.ID_NIL do return {}, false, false // In the middle of a drag
 
@@ -92,7 +92,7 @@ context_click :: proc(ctx: ^ui.State, id: base.Id) -> (anchor: base.Rect, by_mou
 
     if ctx.focus_id != id || ctx.menu.id != base.ID_NIL || !ui.keyboard_allowed(ctx) do return {}, false, false
     if !base.input_consume_key_press(ctx.events, .Menu) && !base.input_consume_key_press(ctx.events, .F10, { .Shift }) do return {}, false, false
-    rect, _ := ui.last_rect(ctx, id)
+    rect, _ := ui.prev_rect(ctx, id)
     return rect, false, true
 }
 

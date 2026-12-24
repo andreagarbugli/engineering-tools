@@ -499,6 +499,37 @@ workspace_tab :: proc(k: Kit, label: string, selected: bool, loc := #caller_loca
 // =================================================================================================
 
 @(private = "file")
+Text_Field_Draw :: struct {
+    caret_px:        f32, // From where the text begins
+    mark_px:         f32, // The other end of the selection
+    caret_color:     base.Color,
+    selection_color: base.Color,
+}
+
+// Selection and caret, below the text. Drawn after the layout, so they are where the field is now.
+@(private = "file")
+text_field_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
+    field    := cast(^Text_Field_Draw)user_data
+    scale    := ctx.dpi_scale
+    left_px  := box.rect.x_px + box.pad_lp.x * scale
+    right_px := max(box.rect.x_px + box.rect.width_px - box.pad_lp.x * scale, left_px)
+    top_px   := box.rect.y_px + 4.0 * scale
+    high_px  := max(box.rect.height_px - 8.0 * scale, 2.0)
+
+    from_px := clamp(left_px + min(field.caret_px, field.mark_px), left_px, right_px)
+    to_px   := clamp(left_px + max(field.caret_px, field.mark_px), left_px, right_px)
+    if to_px > from_px {
+        style := ui.Box_Style{ fill_color = field.selection_color, radii_lp = base.radii_all(2) }
+        ui.draw_surface(ctx, { from_px, top_px, to_px - from_px, high_px }, box.clip_px, &style, { .Draw_Background })
+    }
+    caret_px := left_px + field.caret_px
+    if caret_px >= left_px - 1.0 && caret_px <= right_px + 1.0 {
+        style := ui.Box_Style{ fill_color = field.caret_color }
+        ui.draw_surface(ctx, { caret_px, top_px, max(1.5 * scale, 1.0), high_px }, box.clip_px, &style, { .Draw_Background })
+    }
+}
+
+@(private = "file")
 text_field_raw :: proc(
     k:           Kit,
     id_str:      string,
@@ -546,54 +577,27 @@ text_field_raw :: proc(
         style.border_color = theme.lit
     }
 
-    _ = ui.push_box(ctx, {
-        id     = id,
-        flags  = flags,
-        size   = { width, ui.size_lp(theme.control_h_lp[.Md]) },
-        pad_lp = { pad_x, 0 },
-        style  = style,
-        text   = placeholder if is_empty else shown_text,
-    })
-
-    if is_editing && sig.prev_rect.width_px > 0 {
-        inner_left  := sig.prev_rect.x_px + pad_x * scale
-        inner_right := max(sig.prev_rect.x_px + sig.prev_rect.width_px - pad_x * scale, inner_left)
-        inner_top   := sig.prev_rect.y_px + 4.0 * scale
-        inner_h     := max(sig.prev_rect.height_px - 8.0 * scale, 2.0)
-        font_phys   := font_lp * scale
-
-        if ed.cursor != ed.mark {
-            sel_lo := min(ed.cursor, ed.mark)
-            sel_hi := max(ed.cursor, ed.mark)
-            x0     := inner_left + ui.text_x_for_byte(ctx, font_phys, shown_text, sel_lo, font_id) - ed.scroll_x_px
-            x1     := inner_left + ui.text_x_for_byte(ctx, font_phys, shown_text, sel_hi, font_id) - ed.scroll_x_px
-            cx0    := clamp(x0, inner_left, inner_right)
-            cx1    := clamp(x1, inner_left, inner_right)
-            if cx1 > cx0 {
-                _ = ui.push_box(ctx, {
-                    id            = ui.id_from_string(ctx, fmt.tprintf("%s_sel", id_str), loc),
-                    flags         = { .Floating, .Draw_Background },
-                    floating_rect = { cx0, inner_top, cx1 - cx0, inner_h },
-                    style         = ui.Box_Style{
-                        fill_color = base.color_with_alpha(theme.lime_line, 72),
-                        radii_lp   = base.radii_all(2),
-                    },
-                })
-            }
-        }
-
-        caret_x := inner_left + ui.text_x_for_byte(ctx, font_phys, shown_text, ed.cursor, font_id) - ed.scroll_x_px
-        if caret_x >= inner_left - 1.0 && caret_x <= inner_right + 1.0 {
-            _ = ui.push_box(ctx, {
-                id            = ui.id_from_string(ctx, fmt.tprintf("%s_caret", id_str), loc),
-                flags         = { .Floating, .Draw_Background },
-                floating_rect = { caret_x, inner_top, max(1.5 * scale, 1.0), inner_h },
-                style         = ui.Box_Style{
-                    fill_color = theme.over if (invalid || ed.invalid) else theme.lime_line,
-                },
-            })
+    field: ^Text_Field_Draw
+    if is_editing {
+        font_px := font_lp * scale
+        field    = new(Text_Field_Draw, context.temp_allocator)
+        field^   = Text_Field_Draw{
+            caret_px        = ui.text_x_for_byte(ctx, font_px, shown_text, ed.cursor, font_id) - ed.scroll_x_px,
+            mark_px         = ui.text_x_for_byte(ctx, font_px, shown_text, ed.mark, font_id) - ed.scroll_x_px,
+            caret_color     = theme.over if (invalid || ed.invalid) else theme.lime_line,
+            selection_color = base.color_with_alpha(theme.lime_line, 72),
         }
     }
+    _ = ui.push_box(ctx, {
+        id               = id,
+        flags            = flags,
+        size             = { width, ui.size_lp(theme.control_h_lp[.Md]) },
+        pad_lp           = { pad_x, 0 },
+        style            = style,
+        text             = placeholder if is_empty else shown_text,
+        custom_draw      = text_field_draw if is_editing else nil,
+        custom_draw_data = field,
+    })
 
     return res, sig
 }
@@ -738,7 +742,7 @@ scrollbar_overlay :: proc(k: Kit, scroll_id: base.Id, flags: ui.Box_Flags = { .S
     ctx   := k.ui
     entry := ui.scroll_entry_ptr(ctx, scroll_id)
     if entry == nil do return
-    rect, has_rect := ui.last_rect(ctx, scroll_id)
+    rect, has_rect := ui.prev_rect(ctx, scroll_id)
     if !has_rect do return
 
     size := [2]f32{ rect.width_px, rect.height_px }
@@ -953,39 +957,39 @@ progress_bar :: proc(
 ) {
     theme   := k.theme
     clamped := clamp(fraction, 0.0, 1.0)
-    track_style := style_well(theme)
-    track_style.radii_lp = base.radii_all(theme_round_lp(theme, height_lp))
+    style   := style_well(theme)
+    style.radii_lp      = base.radii_all(theme_round_lp(theme, height_lp))
+    style.font_id       = k.fonts[.Mono]
+    style.font_size_lp  = theme.text_lp[.Caption]
+    style.text_centered = true
+    style.text_color    = theme.on_lime if clamped > 0.52 else theme.ink
 
-    track_id := ui.id_from_string(k.ui, "", loc)
-    if ui.row(k.ui, { width = width, height = ui.size_lp(height_lp), flags = { .Clip_Children }, style = track_style }, loc) {
-        if clamped > 0.0 {
-            _ = ui.push_box(k.ui, {
-                id    = ui.id_from_string(k.ui, "__fill"),
-                flags = { .Draw_Background },
-                size  = { ui.size_percent(clamped), ui.size_grow() },
-                style = ui.Box_Style{
-                    fill_color = theme.lime,
-                    radii_lp   = base.radii_all(theme_round_lp(theme, height_lp)),
-                },
-            })
-        }
-        if len(label) > 0 {
-            if rect, has_rect := ui.last_rect(k.ui, track_id); has_rect {
-                _ = ui.push_box(k.ui, {
-                    id            = ui.id_from_string(k.ui, "__plbl"),
-                    flags         = { .Floating, .Draw_Text },
-                    floating_rect = rect,
-                    text          = label,
-                    style         = ui.Box_Style{
-                        font_id       = k.fonts[.Mono],
-                        font_size_lp  = theme.text_lp[.Caption],
-                        text_centered = true,
-                        text_color    = theme.on_lime if clamped > 0.52 else theme.ink,
-                    },
-                })
-            }
-        }
-    }
+    fill := new(Progress_Draw, context.temp_allocator)
+    fill^ = Progress_Draw{ norm = clamped, look = { fill_color = theme.lime, radii_lp = style.radii_lp } }
+    _ = ui.push_box(k.ui, {
+        id               = ui.id_from_string(k.ui, "", loc),
+        flags            = { .Clip_Children, .Draw_Text } | ui.draw_flags_from_style(style),
+        size             = { width, ui.size_lp(height_lp) },
+        style            = style,
+        text             = label,
+        custom_draw      = progress_draw,
+        custom_draw_data = fill,
+    })
+}
+
+@(private = "file")
+Progress_Draw :: struct {
+    norm: f32, // 0 to 1
+    look: ui.Box_Style,
+}
+
+@(private = "file")
+progress_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
+    fill := cast(^Progress_Draw)user_data
+    if fill.norm <= 0 do return
+    rect := box.rect
+    rect.width_px = math.round(rect.width_px * fill.norm)
+    ui.draw_surface(ctx, rect, ui.box_content_clip(ctx, box), &fill.look, { .Draw_Background })
 }
 
 // `-` when only some are checked.
@@ -1150,6 +1154,41 @@ value_set :: proc(ctx: ^ui.State, value: ^$T, raw: f64, min_val, max_val: T) -> 
     return true
 }
 
+SLIDER_TRACK_H_LP :: f32(6.0)
+SLIDER_THUMB_LP   :: f32(14.0)
+
+@(private = "file")
+Slider_Draw :: struct {
+    norm:           f32, // 0 to 1
+    track:          ui.Box_Style,
+    fill:           ui.Box_Style,
+    thumb:          ui.Box_Style,
+    has_focus_ring: bool,
+}
+
+// After the layout, so the thumb is on the track of this frame.
+@(private = "file")
+slider_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
+    look     := cast(^Slider_Draw)user_data
+    scale    := ctx.dpi_scale
+    middle_y := box.rect.y_px + box.rect.height_px * 0.5
+    half_px  := SLIDER_TRACK_H_LP * 0.5 * scale
+
+    track := base.Rect{ x_px = box.rect.x_px, y_px = math.round(middle_y - half_px), width_px = box.rect.width_px }
+    track.height_px = math.round(middle_y + half_px) - track.y_px
+    ui.draw_surface(ctx, track, box.clip_px, &look.track, ui.draw_flags_from_style(look.track))
+    if look.norm > 0 {
+        fill := track
+        fill.width_px = math.round(track.width_px * look.norm)
+        ui.draw_surface(ctx, fill, box.clip_px, &look.fill, { .Draw_Background })
+    }
+
+    thumb_px := SLIDER_THUMB_LP * scale
+    thumb    := base.Rect{ track.x_px + track.width_px * look.norm - thumb_px * 0.5, middle_y - thumb_px * 0.5, thumb_px, thumb_px }
+    ui.draw_surface(ctx, thumb, box.clip_px, &look.thumb, { .Draw_Background, .Draw_Border })
+    if look.has_focus_ring do ui.draw_focus_ring(ctx, thumb, look.thumb.radii_lp, box.clip_px)
+}
+
 // `step` > 0 snaps, counted from `min_val`. Same `value_w_lp` = tracks of the same length.
 slider :: proc(
     k:       Kit,
@@ -1191,39 +1230,27 @@ slider :: proc(
         if to_max && value_set(ctx, value, max_f, min_val, max_val) do changed = true
 
         norm := f32(clamp((f64(value^) - min_f) / (max_f - min_f), 0.0, 1.0))
-        if ui.row(ctx, { id_override = id, width = ui.size_grow(), height = ui.size_lp(22), cross_align = .Center, flags = flags }) {
-            track_style := style_well(theme)
-            track_style.radii_lp = base.radii_all(theme_round_lp(theme, 6))
-            if ui.row(ctx, { id = "__strack", width = ui.size_grow(), height = ui.size_lp(6), style = track_style }) {
-                if norm > 0.0 {
-                    _ = ui.push_box(ctx, {
-                        id    = ui.id_from_string(ctx, "__sfill"),
-                        flags = { .Draw_Background },
-                        size  = { ui.size_percent(norm), ui.size_grow() },
-                        style = ui.Box_Style{
-                            fill_color = theme.lime,
-                            radii_lp   = base.radii_all(theme_round_lp(theme, 6)),
-                        },
-                    })
-                }
-            }
-            if sig.prev_rect.width_px > 0 {
-                thumb_sz := 14.0 * scale
-                thumb_x  := sig.prev_rect.x_px + norm * sig.prev_rect.width_px - thumb_sz * 0.5
-                thumb_y  := sig.prev_rect.y_px + (sig.prev_rect.height_px - thumb_sz) * 0.5
-                _ = ui.push_box(ctx, {
-                    id            = ui.id_from_string(ctx, "__sthumb"),
-                    flags         = { .Floating, .Draw_Background, .Draw_Border } | ({ .Focus_Ring } if sig.focus_visible else {}),
-                    floating_rect = { thumb_x, thumb_y, thumb_sz, thumb_sz },
-                    style         = ui.Box_Style{
-                        fill_color   = theme.ink if (sig.active || sig.hovered) else theme.face1,
-                        border_color = theme.lime_line if sig.active else theme.lit,
-                        borders_px   = base.borders_all(1.5),
-                        radii_lp     = base.radii_all(theme_round_lp(theme, 14)),
-                    },
-                })
-            }
+        look := new(Slider_Draw, context.temp_allocator)
+        look^ = Slider_Draw{
+            norm           = norm,
+            track          = style_well(theme),
+            fill           = { fill_color = theme.lime, radii_lp = base.radii_all(theme_round_lp(theme, SLIDER_TRACK_H_LP)) },
+            thumb          = {
+                fill_color   = theme.ink if (sig.active || sig.hovered) else theme.face1,
+                border_color = theme.lime_line if sig.active else theme.lit,
+                borders_px   = base.borders_all(1.5),
+                radii_lp     = base.radii_all(theme_round_lp(theme, SLIDER_THUMB_LP)),
+            },
+            has_focus_ring = sig.focus_visible,
         }
+        look.track.radii_lp = look.fill.radii_lp
+        _ = ui.push_box(ctx, {
+            id               = id,
+            flags            = flags,
+            size             = { ui.size_grow(), ui.size_lp(22) },
+            custom_draw      = slider_draw,
+            custom_draw_data = look,
+        })
         default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
         active_fmt  := format if len(format) > 0 else default_fmt
         // Fixed: a longer number must not move the track under the mouse.

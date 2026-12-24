@@ -421,6 +421,13 @@ State :: struct {
     rect_cache:           []Rect_Cache_Entry,
     scroll_cache:         []Scroll_Entry,
 
+    // What this frame read from the cache, see layout_moved
+    used_rects:           []Rect_Cache_Entry,
+    used_rect_count:      int,
+    used_hash:            u64, // Of all places this frame used
+    made_hash:            u64, // Of the same places after its layout
+    prev_used_hash:       u64,
+
     // This frame's wrapped lines
     wrapped_lines:        []font.Line,
     wrapped_line_count:   int,
@@ -446,6 +453,7 @@ init :: proc(ctx: ^State, desc: Desc = {}, allocator := context.allocator) {
     ctx.box_draws     = make([]Box_Draw, box_cap, allocator)
     ctx.rect_cache    = make([]Rect_Cache_Entry, cache_cap, allocator)
     ctx.scroll_cache  = make([]Scroll_Entry, scroll_cap, allocator)
+    ctx.used_rects    = make([]Rect_Cache_Entry, box_cap, allocator)
     ctx.wrapped_lines = make([]font.Line, line_cap, allocator)
 }
 
@@ -455,6 +463,7 @@ shutdown :: proc(ctx: ^State) {
     delete(ctx.box_draws, ctx.allocator)
     delete(ctx.rect_cache, ctx.allocator)
     delete(ctx.scroll_cache, ctx.allocator)
+    delete(ctx.used_rects, ctx.allocator)
     delete(ctx.wrapped_lines, ctx.allocator)
     free(ctx.names, ctx.allocator)
     ctx^ = {}
@@ -532,7 +541,7 @@ draw_flags_from_style :: proc(s: Box_Style, has_text := false) -> Box_Flags {
 
 HASH_SEED :: u64(0xcbf29ce484222325)
 
-@(require_results)
+@(private = "file", require_results)
 hash_combine :: proc(seed: u64, data: string) -> u64 {
     return hash.fnv64a(transmute([]u8)data, seed)
 }
@@ -630,10 +639,38 @@ cache_get_entry :: proc(ctx: ^State, id: base.Id) -> (rect: base.Rect, hit_rect:
     return {}, {}, false
 }
 
+// For building the UI: remembers what it returned.
 @(private = "file")
-cache_get :: proc(ctx: ^State, id: base.Id) -> (rect: base.Rect, ok: bool) {
-    cached_rect, _, found := cache_get_entry(ctx, id)
-    return cached_rect, found
+cache_use :: proc(ctx: ^State, id: base.Id) -> (rect: base.Rect, hit_rect: base.Rect, ok: bool) {
+    rect, hit_rect, ok = cache_get_entry(ctx, id)
+    if id != base.ID_NIL && ctx.used_rect_count < len(ctx.used_rects) {
+        ctx.used_rects[ctx.used_rect_count] = { id = id, rect = rect, hit_rect = hit_rect }
+        ctx.used_rect_count += 1
+    }
+    return
+}
+
+@(private = "file")
+hash_place :: proc(hash: u64, place: base.Rect) -> u64 {
+    parts := transmute([2]u64)place
+    mixed := (hash ~ parts[0]) * 0x9e3779b97f4a7c15
+    mixed  = (mixed ~ (mixed >> 32) ~ parts[1]) * 0xbf58476d1ce4e5b9
+    return mixed ~ (mixed >> 29)
+}
+
+// Did the layout move something whose old place this frame used? Then what it drew or hit there is wrong, and only
+// another frame repairs it.
+@(private = "file", require_results)
+layout_moved :: proc(ctx: ^State) -> bool {
+    for &used in ctx.used_rects[:ctx.used_rect_count] {
+        rect, hit_rect, _ := cache_get_entry(ctx, used.id)
+        ctx.used_hash = hash_place(hash_place(ctx.used_hash, used.rect), used.hit_rect)
+        ctx.made_hash = hash_place(hash_place(ctx.made_hash, rect), hit_rect)
+    }
+    // Back where the last frame started: a layout that depends on its own result would swing forever.
+    is_swinging := ctx.made_hash == ctx.prev_used_hash
+    ctx.prev_used_hash = ctx.used_hash
+    return ctx.made_hash != ctx.used_hash && !is_swinging
 }
 
 @(private = "file")
@@ -658,14 +695,16 @@ cache_put :: proc(ctx: ^State, id: base.Id, rect: base.Rect, hit_rect: base.Rect
     unreachable() // The cache is larger than box_capacity
 }
 
+// Last frame's, as in Signal: what the user saw, so right for input. To draw, use box.rect in a custom_draw.
 @(require_results)
-last_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
-    return cache_get(ctx, id)
+prev_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
+    rect, _, ok := cache_use(ctx, id)
+    return rect, ok
 }
 
 @(require_results)
-last_hit_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
-    _, hit, ok := cache_get_entry(ctx, id)
+prev_hit_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
+    _, hit, ok := cache_use(ctx, id)
     return hit, ok
 }
 
@@ -899,6 +938,7 @@ begin_frame :: proc(
     ctx.debug_overflow_count     = 0
     ctx.debug_duplicate_id_count = 0
     ctx.dropped_box_count        = 0
+    ctx.used_rect_count          = 0
     if ctx.names != nil do names_begin_frame(ctx.names)
     ctx.cur_capture_tab          = false
     ctx.frame_start_hot          = ctx.hot_id
@@ -996,6 +1036,7 @@ end_frame :: proc(ctx: ^State) -> (needs_redraw: bool) {
     if !ctx.menu.stepped do ctx.menu.id = base.ID_NIL // Its owner is gone
 
     layout_solve(ctx)
+    if layout_moved(ctx) do ctx.needs_redraw = true
 
     // A full atlas is wiped in the middle of a draw, and the quads before it show wrong glyphs: emit again.
     first_prim       := ctx.prims.count if ctx.prims != nil else 0
@@ -1334,7 +1375,7 @@ focusable :: proc(ctx: ^State, id: base.Id) -> (focused: bool) {
 // Uses last frame's rect.
 @(require_results)
 interact :: proc(ctx: ^State, id: base.Id, flags: Box_Flags) -> Signal {
-    rect, hit_rect, has_rect := cache_get_entry(ctx, id)
+    rect, hit_rect, has_rect := cache_use(ctx, id)
     sig := Signal{ prev_rect = rect }
 
     takes_focus := .Focusable in flags
@@ -1731,6 +1772,14 @@ snap_rect :: proc(pos_px, size_px: [2]f32) -> base.Rect {
 }
 
 @(private = "file")
+scroll_entry_measured :: proc(ctx: ^State, entry: ^Scroll_Entry, content_px, view_px: [2]f32) {
+    ctx.used_hash    = hash_place(ctx.used_hash, { entry.content_px.x, entry.content_px.y, entry.view_px.x, entry.view_px.y })
+    ctx.made_hash    = hash_place(ctx.made_hash, { content_px.x, content_px.y, view_px.x, view_px.y })
+    entry.content_px = content_px
+    entry.view_px    = view_px
+}
+
+@(private = "file")
 layout_solve :: proc(ctx: ^State) {
     scale := ctx.dpi_scale
 
@@ -1764,6 +1813,7 @@ layout_solve :: proc(ctx: ^State) {
 
     // 5. Grow and shrink heights, place, clip and cache, top down
     mem.zero_slice(ctx.rect_cache)
+    ctx.used_hash, ctx.made_hash = 0, 0
     check_diag := ctx.debug_flags != {}
     for box_idx := int(BOX_ROOT); box_idx < ctx.box_count; box_idx += 1 {
         box      := &ctx.boxes[box_idx]
@@ -1878,8 +1928,7 @@ layout_solve :: proc(ctx: ^State) {
             if has_scroll_x || has_scroll_y {
                 total_h := max(cur_y_px - (inner_pos.y - box.scroll_offset_px.y) - gap_px, 0)
                 entry   := scroll_get_or_create(ctx, box.id)
-                entry.content_px  = { max_line_w_px, total_h }
-                entry.view_px     = inner_size
+                scroll_entry_measured(ctx, entry, { max_line_w_px, total_h }, inner_size)
                 entry.offset_px.x = clamp(entry.offset_px.x, 0, max(max_line_w_px - inner_size.x, 0)) if has_scroll_x else 0
                 entry.offset_px.y = clamp(entry.offset_px.y, 0, max(total_h - inner_size.y, 0)) if has_scroll_y else 0
             }
@@ -1933,8 +1982,7 @@ layout_solve :: proc(ctx: ^State) {
             content_2d[cross_axis] = max_cross_px
 
             entry := scroll_get_or_create(ctx, box.id)
-            entry.content_px  = content_2d
-            entry.view_px     = inner_size
+            scroll_entry_measured(ctx, entry, content_2d, inner_size)
             entry.offset_px.x = clamp(entry.offset_px.x, 0, max(content_2d.x - inner_size.x, 0)) if has_scroll_x else 0
             entry.offset_px.y = clamp(entry.offset_px.y, 0, max(content_2d.y - inner_size.y, 0)) if has_scroll_y else 0
         }
@@ -1952,6 +2000,22 @@ box_content_clip :: proc(ctx: ^State, box: ^Box) -> [4]f32 {
         min(box.clip_px.z, box.rect.x_px + box.rect.width_px  - borders_px.y),
         min(box.clip_px.w, box.rect.y_px + box.rect.height_px - borders_px.z),
     }
+}
+
+// Outside `rect`, so it shows on any fill. Boxes get theirs from the flag .Focus_Ring.
+draw_focus_ring :: proc(ctx: ^State, rect: base.Rect, radii_lp, clip_px: [4]f32) {
+    scale    := ctx.dpi_scale
+    grow_px  := math.round(2.0 * scale)
+    radii_px := radii_lp * scale
+    push_primitive(ctx, base.Primitive_Instance{
+        pos_px       = { rect.x_px - grow_px, rect.y_px - grow_px },
+        size_px      = { rect.width_px + grow_px * 2, rect.height_px + grow_px * 2 },
+        radii_px     = radii_px + (base.radii_all(grow_px) if radii_px != {} else {}),
+        borders_px   = base.borders_all(max(math.round(1.25 * scale), 1.0)),
+        clip_px      = clip_px,
+        border_color = ctx.focus_ring_color,
+        kind         = .Rect,
+    })
 }
 
 // As one primitive, also for custom draw procs.
@@ -2083,20 +2147,10 @@ draw_boxes :: proc(ctx: ^State) {
             }
         }
 
-        // Outside the control and drawn last, so it shows on any fill and next to any neighbour.
+        // Drawn last, so it shows next to any neighbour.
         if ring_box != BOX_NIL {
-            box     := &ctx.boxes[ring_box]
-            grow_px := math.round(2.0 * scale)
-            radii   := ctx.box_draws[ring_box].style.radii_lp * scale
-            push_primitive(ctx, base.Primitive_Instance{
-                pos_px       = { box.rect.x_px - grow_px, box.rect.y_px - grow_px },
-                size_px      = { box.rect.width_px + grow_px * 2, box.rect.height_px + grow_px * 2 },
-                radii_px     = radii + ([4]f32{ grow_px, grow_px, grow_px, grow_px } if radii != {} else {}),
-                borders_px   = base.borders_all(max(math.round(1.25 * scale), 1.0)),
-                clip_px      = box.clip_px,
-                border_color = ctx.focus_ring_color,
-                kind         = .Rect,
-            })
+            box := &ctx.boxes[ring_box]
+            draw_focus_ring(ctx, box.rect, ctx.box_draws[ring_box].style.radii_lp, box.clip_px)
         }
     }
 
