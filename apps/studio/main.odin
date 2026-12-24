@@ -386,6 +386,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: kit.Theme_Kind) {
 		return
 	}
 	defer app.shutdown(&state.host)
+	studio_fonts_load(&state.host)
 
 	studio_dock_init(&state.dock)
 	defer kit.dock_shutdown(&state.dock)
@@ -582,8 +583,6 @@ main :: proc() {
 	if app.init(
 		&state.host,
 		{
-			width            = ui.size_lp(1280),
-			height           = ui.size_lp(720),
 			title            = "Engineering Tools",
 			theme_kind       = state.theme_kind,
 			devtools         = .Always,
@@ -593,6 +592,7 @@ main :: proc() {
 		},
 	) {
 		defer app.shutdown(&state.host)
+		studio_fonts_load(&state.host)
 
 		worker_init(&state.worker, &state.host)
 		defer worker_shutdown(&state.worker)

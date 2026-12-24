@@ -1,6 +1,8 @@
 package main
 
 import "core:fmt"
+import "core:mem/virtual"
+import "core:os"
 import "core:strings"
 import "core:slice"
 
@@ -32,6 +34,35 @@ STUDIO_WORKSPACE_ORDER := [?]string {
 
 @(rodata)
 STUDIO_EDITOR_VIEWS := [?]string{"script", "log"}
+
+Studio_Font :: struct {
+	file:  string,
+	roles: bit_set[kit.Font_Role],
+}
+
+@(rodata)
+STUDIO_FONTS := [?]Studio_Font {
+	{"segoeui.ttf", {.Body}},
+	{"seguisb.ttf", {.Strong, .Heading}}, // Segoe UI Semibold
+	{"CascadiaMono.ttf", {.Mono}},
+}
+
+// From Windows. What is missing, also on another system, stays the built-in font.
+// Mapped, not read: only the used parts take memory. Never unmapped, the text needs them until the end.
+studio_fonts_load :: proc(host: ^app.App) {
+	windows_dir := os.get_env("WINDIR", context.temp_allocator)
+	for entry in STUDIO_FONTS {
+		path      := fmt.tprintf("%s/Fonts/%s", windows_dir, entry.file)
+		data, err := virtual.map_file_from_path(path, {.Read})
+		if err != nil do continue
+		id, ok := font.load(&host.text, data)
+		if !ok {
+			virtual.unmap_file(data)
+			continue
+		}
+		for role in entry.roles do host.fonts[role] = id
+	}
+}
 
 studio_sync_theme :: proc(state: ^App_State) {
 	t := kit.theme_make_dark() if state.theme_kind == .Dark else kit.theme_make_light()
