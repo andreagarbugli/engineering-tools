@@ -65,7 +65,7 @@ title_bar_window_controls :: proc(host: ^App) {
 		max_hover := max_sig.hovered || win.title_bar_max_hovered
 		max_state := kit.Control_State.Hover if max_hover else .Rest
 		max_style, max_parts := kit.control_style(theme, .Ghost, max_state)
-		max_style.font_id       = .Icons
+		max_style.font_id       = font.ICONS
 		max_style.font_size_lp  = 13.0
 		max_style.text_centered = true
 		_ = ui.push_box(&host.ui, {

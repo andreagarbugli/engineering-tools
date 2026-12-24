@@ -475,7 +475,7 @@ measure_text :: proc(
     ctx:          ^State,
     font_size_px: f32,
     text:         string,
-    font_id:      font.Id = .Sans_400,
+    font_id:      font.Id = font.DEFAULT,
 ) -> [2]f32 {
     if ctx == nil || ctx.text == nil do return { 0, font_size_px }
     return font.measure(ctx.text, font_size_px, text, font_id)
@@ -488,7 +488,7 @@ draw_text :: proc(
     color:        base.Color,
     text:         string,
     clip_px:      [4]f32  = {},
-    font_id:      font.Id = .Sans_400,
+    font_id:      font.Id = font.DEFAULT,
 ) -> (advance_x_px: f32) {
     if ctx == nil || ctx.text == nil || ctx.prims == nil do return 0
     return font.draw(ctx.text, ctx.prims, pos_px, font_size_px, color, text, clip_px, font_id)
@@ -502,7 +502,7 @@ draw_text_ellipsis :: proc(
     color:          base.Color,
     text:           string,
     clip_px:        [4]f32  = {},
-    font_id:        font.Id = .Sans_400,
+    font_id:        font.Id = font.DEFAULT,
     middle:         bool    = false,
 ) {
     if ctx == nil || ctx.text == nil || ctx.prims == nil do return

@@ -43,7 +43,6 @@ Desc :: struct {
     ui:            ui.Desc,         // 0 -> default
     theme_kind:    kit.Theme_Kind,  // Ignored if `theme` is set
     theme:         kit.Theme,
-    fonts:         [font.Id][]byte, // Empty -> the built-in font
     devtools:      Devtools_Access,
     debug_hud_key: base.Key_Code,   // .None -> .F11
 }
@@ -70,6 +69,7 @@ App :: struct {
     input:             base.Input_State,
     ui:                ui.State,
     theme:             kit.Theme,
+    fonts:             kit.Fonts, // Zero = the built-in font. Not in the theme, which many apps make again every frame
     window:            base.Window_Handle,
     debug_hud:         Debug_Hud_State,
     debug_hud_key:     base.Key_Code,
@@ -212,7 +212,7 @@ init :: proc(host: ^App, desc: Desc, allocator := context.allocator) -> (ok: boo
 
     platform.window_get(&host.os, host.window).needs_resize = false
 
-    font.init(&host.text, { user_data = &host.rhi, reserve = atlas_reserve, upload = atlas_upload }, desc.fonts, allocator)
+    font.init(&host.text, { user_data = &host.rhi, reserve = atlas_reserve, upload = atlas_upload }, allocator)
     host.ui.prims   = &host.prims
     host.ui.text    = &host.text
     host.ui.metrics = host.theme.metrics
@@ -256,11 +256,11 @@ draw_drop_warning :: proc(host: ^App) {
     scale   := ctx.dpi_scale
     font_px := 13.0 * scale
     pad_px  := 8.0 * scale
-    text_px := ui.measure_text(ctx, font_px, text, .Sans_500)
+    text_px := ui.measure_text(ctx, font_px, text)
     at_px   := [2]f32{ pad_px, f32(platform.window_get(&host.os, host.window).title_bar_height_px) + pad_px }
     fill    := host.theme.over
     base.prim_push(prims, { pos_px = at_px, size_px = text_px + pad_px * 2, radii_px = base.radii_all(4 * scale), fill_color = fill, kind = .Rect })
-    _ = ui.draw_text(ctx, at_px + pad_px, font_px, base.color_more_readable(fill, base.rgba8(0, 0, 0, 255), base.rgba8(255, 255, 255, 255)), text, font_id = .Sans_500)
+    _ = ui.draw_text(ctx, at_px + pad_px, font_px, base.color_more_readable(fill, base.rgba8(0, 0, 0, 255), base.rgba8(255, 255, 255, 255)), text)
 }
 
 // The user wants to close the window: Alt+F4, the close button or the taskbar. The app answers with quit(), or not.
@@ -286,7 +286,7 @@ wake :: proc(host: ^App) {
 
 @(require_results)
 make_kit :: proc(host: ^App) -> kit.Kit {
-    return kit.create(&host.ui, &host.theme)
+    return kit.create(&host.ui, &host.theme, host.fonts)
 }
 
 set_live_resize :: proc(host: ^App, frame_proc: Frame_Proc, user_data: rawptr = nil) {

@@ -110,7 +110,7 @@ studio_draw_dock_view :: proc(
 
 		if cur := model_get_stream(&state.model, state.model.selected_stream); cur != nil {
 			sub := k
-			sub.font = .Mono_400
+			sub.font = .Mono
 			sub.font_size_lp = t.text_lp[.Small]
 			kit.paragraph_f(
 				sub,
@@ -151,7 +151,7 @@ studio_draw_dock_view :: proc(
 
 		rep := &state.worker.latest_report
 		sub := k
-		sub.font = .Mono_400
+		sub.font = .Mono
 		sub.font_size_lp = t.text_lp[.Small]
 		kit.paragraph_f(
 			sub,
@@ -317,7 +317,7 @@ studio_draw_dock_view :: proc(
 			&state.script_editor,
 			{
 				flags         = {.Frameless},
-				font_id       = .Mono_400,
+				font_id       = k.fonts[.Mono],
 				tokenize_line = studio_tokenize_lua_line,
 				line_comment  = "--",
 			},
@@ -334,7 +334,7 @@ studio_draw_dock_view :: proc(
 			&state.notes_editor,
 			{
 				flags   = {.Frameless},
-				font_id = .Sans_400,
+				font_id = k.fonts[.Body],
 			},
 		) {
 			changed = true

@@ -340,7 +340,7 @@ terminal_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
     font_px  := TERMINAL_FONT_LP * ctx.dpi_scale
     pad_px   := math.round(TERMINAL_PAD_LP * ctx.dpi_scale)
     // The width stays a fraction, as in the text itself. Rounded, a long line would drift away from its cells.
-    m_px     := ui.measure_text(ctx, font_px, "M", .Mono_400)
+    m_px     := ui.measure_text(ctx, font_px, "M", terminal.host.fonts[.Mono])
     cell_px  := [2]f32{ m_px.x, math.ceil(m_px.y) }
     min_px   := [2]f32{ box.rect.x_px + pad_px, box.rect.y_px + pad_px }
 
@@ -410,7 +410,7 @@ terminal_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
     if terminal.message != "" {
         at_px := [2]f32{ box.rect.x_px, box.rect.y_px + box.rect.height_px - cell_px.y - pad_px }
         terminal_draw_rect(ctx, at_px, { box.rect.width_px, cell_px.y + pad_px }, terminal.host.theme.over, clip_px)
-        _ = ui.draw_text(ctx, at_px + pad_px * 0.5, font_px, terminal.host.theme.ground, terminal.message, clip_px, .Mono_400)
+        _ = ui.draw_text(ctx, at_px + pad_px * 0.5, font_px, terminal.host.theme.ground, terminal.message, clip_px, terminal.host.fonts[.Mono])
     }
 }
 
@@ -511,7 +511,7 @@ terminal_draw_row :: proc(
     for run in runs[:run_count] {
         at_px    := [2]f32{ pos_px.x + f32(run.col) * cell_px.x, pos_px.y }
         width_px := f32(run.cell_count) * cell_px.x
-        _ = ui.draw_text(ctx, at_px, font_px, run.color, string(text[run.text_start:run.text_end]), clip_px, .Mono_400)
+        _ = ui.draw_text(ctx, at_px, font_px, run.color, string(text[run.text_start:run.text_end]), clip_px, terminal.host.fonts[.Mono])
         if run.underlined     do terminal_draw_rect(ctx, at_px + { 0, cell_px.y - line_px }, { width_px, line_px }, run.color, clip_px)
         if run.struck_through do terminal_draw_rect(ctx, at_px + { 0, math.round(cell_px.y * 0.5) }, { width_px, line_px }, run.color, clip_px)
     }

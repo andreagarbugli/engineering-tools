@@ -154,7 +154,7 @@ readonly_value :: proc(k: Kit, id_str: string, text: string, unit: string = "") 
     theme := k.theme
     if ui.row(k.ui, { id = fmt.tprintf("%s_ro", id_str), width = ui.size_grow(), gap_lp = 6, cross_align = .Center }) {
         style := style_well(theme)
-        style.font_id        = .Mono_400
+        style.font_id        = k.fonts[.Mono]
         style.font_size_lp   = theme.text_lp[.Control]
         style.text_vcentered = true
         style.text_color     = theme.dim

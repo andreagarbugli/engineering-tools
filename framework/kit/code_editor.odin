@@ -72,7 +72,7 @@ Code_Options :: struct {
 
 Code_Desc :: struct {
 	flags:         Code_Flags,
-	font_id:       font.Id,             // Default .Mono_400
+	font_id:       Maybe(font.Id),      // nil = the mono font of the kit
 	tokenize_line: Code_Tokenizer_Proc, // nil = plain text
 	tokenize_data: rawptr,
 	line_comment:  string,              // "--" or "//": enables Ctrl+/
@@ -575,10 +575,7 @@ code_editor :: proc(
 	theme := k.theme
 	scale := max(ctx.dpi_scale, 0.25)
 
-	font_id       := desc.font_id if desc.font_id != .Sans_400 || desc.tokenize_line == nil else .Mono_400
-	if desc.font_id == .Sans_400 && desc.tokenize_line != nil {
-		font_id = .Mono_400
-	}
+	font_id := desc.font_id.? or_else k.fonts[.Mono]
 	// Clamped here, whoever wrote them.
 	options := &state.options
 	options.font_size_lp = clamp(options.font_size_lp, CODE_MIN_FONT_SIZE_LP, CODE_MAX_FONT_SIZE_LP)
@@ -1185,11 +1182,11 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 
 		if show_gutter {
 			num_str := fmt.tprintf("%d", line_idx + 1)
-			num_sz  := ui.measure_text(ctx, draw_ctx.font_px * 0.9, num_str, .Mono_400)
+			num_sz  := ui.measure_text(ctx, draw_ctx.font_px * 0.9, num_str, draw_ctx.font_id)
 			num_x   := ed_rect.x_px + draw_ctx.gutter_w_px - num_sz.x - 8.0 * scale
 			num_y   := row_y_px + (draw_ctx.line_height_px - num_sz.y) * 0.5
 			num_col := theme.ink if line_idx == caret_line else theme.line_number
-			_ = ui.draw_text(ctx, { num_x, num_y }, draw_ctx.font_px * 0.9, num_col, num_str, ed_clip, .Mono_400)
+			_ = ui.draw_text(ctx, { num_x, num_y }, draw_ctx.font_px * 0.9, num_col, num_str, ed_clip, draw_ctx.font_id)
 		}
 
 		text_x0_px := ed_rect.x_px + draw_ctx.content_x0_d - draw_ctx.scroll_x_px

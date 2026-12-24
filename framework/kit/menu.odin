@@ -199,11 +199,11 @@ menu_measure :: proc(k: Kit, level: ^Menu_Level) -> (size_px: [2]f32) {
     for &item in level.items {
         size_px.y += math.round(menu_row_h_lp(theme, &item) * scale)
         if len(item.label) == 0 do continue
-        label_px        = max(label_px, ui.measure_text(k.ui, theme.text_lp[.Control] * scale, item.label, .Sans_400).x)
+        label_px        = max(label_px, ui.measure_text(k.ui, theme.text_lp[.Control] * scale, item.label, k.fonts[.Body]).x)
         has_children  ||= len(item.children) > 0
         level.has_lead ||= item.icon != {} || .Checked in item.flags
         if len(item.shortcut) > 0 {
-            shortcut_px = max(shortcut_px, ui.measure_text(k.ui, theme.text_lp[.Caption] * scale, item.shortcut, .Mono_400).x)
+            shortcut_px = max(shortcut_px, ui.measure_text(k.ui, theme.text_lp[.Caption] * scale, item.shortcut, k.fonts[.Mono]).x)
         }
     }
     width_lp := (MENU_PAD_LP + MENU_ROW_PAD_LP) * 2
@@ -465,7 +465,7 @@ menu_draw_row :: proc(k: Kit, level: ^Menu_Level, item: ^Menu_Item, row: int, ro
                 flags = { .Draw_Text } if lead != {} else {},
                 size  = { ui.size_lp(MENU_LEAD_LP), ui.size_grow() },
                 text  = font.icon_str(lead) if lead != {} else "",
-                style = { font_id = .Icons, font_size_lp = 14, text_centered = true, text_color = text_color },
+                style = { font_id = font.ICONS, font_size_lp = 14, text_centered = true, text_color = text_color },
             })
         }
         _ = ui.push_box(ctx, {
@@ -473,7 +473,7 @@ menu_draw_row :: proc(k: Kit, level: ^Menu_Level, item: ^Menu_Item, row: int, ro
             flags = { .Draw_Text, .Clip_Children },
             size  = { ui.size_grow(), ui.size_grow() },
             text  = item.label,
-            style = { font_id = .Sans_400, font_size_lp = theme.text_lp[.Control], text_vcentered = true, text_overflow = .Ellipsis, text_color = text_color },
+            style = { font_id = k.fonts[.Body], font_size_lp = theme.text_lp[.Control], text_vcentered = true, text_overflow = .Ellipsis, text_color = text_color },
         })
         if len(item.shortcut) > 0 do mono(k, item.shortcut, .Dim, theme.text_lp[.Caption])
         if len(item.children) > 0 do icon_color(k, .Chevron_Right, MENU_ARROW_LP, text_color if is_disabled else theme.dim)
@@ -501,7 +501,7 @@ menu_bar :: proc(k: Kit, id_str: string, menus: []Menu, loc := #caller_location)
             if ctx.menu.id == ids[idx] do open = idx
 
             style, parts := control_style(theme, .Ghost, .Selected if ctx.menu.id == ids[idx] else control_state(sig))
-            style.font_id       = .Sans_400
+            style.font_id       = k.fonts[.Body]
             style.font_size_lp  = theme.text_lp[.Control]
             style.text_centered = true
             _ = ui.push_box(ctx, {

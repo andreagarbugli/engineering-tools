@@ -117,7 +117,7 @@ test_embedded_system_uicons_all_glyphs_present :: proc(testing_ctx: ^testing.T) 
 	state: State
 	init(&state)
 	defer shutdown(&state)
-	icon_font := ensure_font(&state, .Icons)
+	icon_font := font_get(&state, ICONS)
 
 	for icon in Icon {
 		testing.expectf(testing_ctx, font_glyph(icon_font, rune(icon)).id != 0, "Icon.%v (0x%04X) missing from system-uicons.ttf", icon, u32(icon))

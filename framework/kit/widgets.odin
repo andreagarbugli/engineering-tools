@@ -18,9 +18,19 @@ import "../ui"
 Kit :: struct {
     ui:           ^ui.State,
     theme:        ^Theme,
-    font:         font.Id,
+    fonts:        Fonts,     // Change it in a copy of the kit for another look in one area
+    font:         Font_Role, // Of label and paragraph
     font_size_lp: f32,
 }
+
+// Which font a text gets. A weight is just another file.
+Font_Role :: enum u8 {
+    Body,
+    Strong,  // Buttons, the picked tab
+    Heading, // Titles, table headers
+    Mono,    // Numbers and code
+}
+Fonts :: [Font_Role]font.Id // Zero = the built-in font
 
 Tone :: enum u8 {
     Primary,
@@ -49,11 +59,11 @@ Button_Desc :: struct {
 }
 
 @(require_results)
-create :: proc(ctx: ^ui.State, theme: ^Theme) -> Kit {
+create :: proc(ctx: ^ui.State, theme: ^Theme, fonts: Fonts = {}) -> Kit {
     return Kit{
         ui           = ctx,
         theme        = theme,
-        font         = .Sans_400,
+        fonts        = fonts,
         font_size_lp = theme.text_lp[.Body],
     }
 }
@@ -254,7 +264,7 @@ label :: proc(k: Kit, text: string, tone: Tone = .Primary, loc := #caller_locati
         text  = text,
         style = ui.Box_Style{
             text_color   = tone_color(k.theme, tone),
-            font_id      = k.font,
+            font_id      = k.fonts[k.font],
             font_size_lp = k.font_size_lp,
         },
     })
@@ -285,7 +295,7 @@ paragraph :: proc(
         text  = text,
         style = ui.Box_Style{
             text_color    = tone_color(k.theme, tone),
-            font_id       = k.font,
+            font_id       = k.fonts[k.font],
             font_size_lp  = k.font_size_lp,
             text_overflow = overflow,
         },
@@ -307,7 +317,7 @@ paragraph_f :: proc(
 // `size_lp` = 0 takes the theme's size, here and in mono().
 heading :: proc(k: Kit, text: string, size_lp: f32 = 0, loc := #caller_location) {
     heading_kit := k
-    heading_kit.font         = .Sans_600
+    heading_kit.font         = .Heading
     heading_kit.font_size_lp = size_lp if size_lp > 0 else k.theme.text_lp[.Title]
     label(heading_kit, text, .Primary, loc)
 }
@@ -335,7 +345,7 @@ control_label :: proc(k: Kit, text: string, tone: Tone, loc := #caller_location)
 
 mono :: proc(k: Kit, text: string, tone: Tone = .Dim, size_lp: f32 = 0, loc := #caller_location) {
     mono_kit := k
-    mono_kit.font         = .Mono_400
+    mono_kit.font         = .Mono
     mono_kit.font_size_lp = size_lp if size_lp > 0 else k.theme.text_lp[.Small]
     label(mono_kit, text, tone, loc)
 }
@@ -409,7 +419,7 @@ button :: proc(
 ) -> ui.Signal {
     return button_box(
         k, ui.id_from_string(k.ui, label, loc), ui.display_label(label),
-        .Sans_500, k.theme.text_lp[BUTTON_TEXT[desc.size]], desc.width, BUTTON_PAD_LP[desc.size], desc,
+        k.fonts[.Strong], k.theme.text_lp[BUTTON_TEXT[desc.size]], desc.width, BUTTON_PAD_LP[desc.size], desc,
     )
 }
 
@@ -479,7 +489,7 @@ toggle :: proc(k: Kit, label: string, value: ^bool, loc := #caller_location) -> 
 workspace_tab :: proc(k: Kit, label: string, selected: bool, loc := #caller_location) -> ui.Signal {
     return button_box(
         k, ui.id_from_string(k.ui, label, loc), ui.display_label(label),
-        .Sans_500 if selected else .Sans_400, k.theme.text_lp[.Body], ui.size_fit(), { 10, 0 },
+        k.fonts[.Strong] if selected else k.fonts[.Body], k.theme.text_lp[.Body], ui.size_fit(), { 10, 0 },
         { variant = .Tab, selected = selected },
     )
 }
@@ -600,7 +610,7 @@ text_field_slice :: proc(
 ) -> (changed: bool) {
     assert(length != nil)
     cur_len := clamp(length^, 0, len(buf))
-    res, _  := text_field_raw(k, id_str, string(buf[:cur_len]), placeholder, .Sans_400, width, false, len(buf), loc)
+    res, _  := text_field_raw(k, id_str, string(buf[:cur_len]), placeholder, k.fonts[.Body], width, false, len(buf), loc)
 
     // Every key is applied live, so leaving without typing is not a change.
     if (res.changed || res.committed || res.cancelled) && res.text != string(buf[:cur_len]) {
@@ -701,7 +711,7 @@ number_field_raw :: proc(
     parse:            proc(text: string) -> (W, bool),
 ) -> (committed: bool, value: W) {
     if ui.row(k.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_lp = 6, cross_align = .Center }, loc) {
-        res, _ := text_field_raw(k, id_str, display, placeholder, .Mono_400, ui.size_grow(), false, NUMBER_TEXT_MAX, loc)
+        res, _ := text_field_raw(k, id_str, display, placeholder, k.fonts[.Mono], ui.size_grow(), false, NUMBER_TEXT_MAX, loc)
         if res.editing || res.committed {
             parsed, ok := parse(strings.trim_space(res.text))
             if res.editing do k.ui.text_edit.invalid = !ok || parsed < min_val || parsed > max_val
@@ -925,7 +935,7 @@ badge :: proc(k: Kit, text: string, tone: Badge_Tone = .Neutral, loc := #caller_
             border_color  = edge_color,
             borders_px    = base.borders_all(1),
             radii_lp      = base.radii_all(theme_round_lp(theme, 18)),
-            font_id       = .Mono_500,
+            font_id       = k.fonts[.Mono],
             font_size_lp  = theme.text_lp[.Caption],
             text_centered = true,
             text_color    = text_color,
@@ -967,7 +977,7 @@ progress_bar :: proc(
                     floating_rect = rect,
                     text          = label,
                     style         = ui.Box_Style{
-                        font_id       = .Mono_500,
+                        font_id       = k.fonts[.Mono],
                         font_size_lp  = theme.text_lp[.Caption],
                         text_centered = true,
                         text_color    = theme.on_lime if clamped > 0.52 else theme.ink,
@@ -1000,7 +1010,7 @@ checkbox :: proc(
     if ui.row(k.ui, { id = label, height = ui.size_lp(22), pad_lp = { 2, 0 }, gap_lp = 7, cross_align = .Center, flags = flags }, loc) {
         check_style := style_well(theme)
         check_style.radii_lp      = base.radii_all(theme.radius_item_lp)
-        check_style.font_id       = .Icons
+        check_style.font_id       = font.ICONS
         check_style.font_size_lp  = 13.0
         check_style.text_centered = true
         if is_lit {
@@ -1045,7 +1055,7 @@ segmented :: proc(
             is_active := selected^ == opt_idx
             sig := button_box(
                 k, ui.id_from_int(k.ui, "__seg", opt_idx), options[opt_idx],
-                .Sans_500 if is_active else .Sans_400, theme.text_lp[.Small], ui.size_fit(), { 9, 0 },
+                k.fonts[.Strong] if is_active else k.fonts[.Body], theme.text_lp[.Small], ui.size_fit(), { 9, 0 },
                 { variant = .Tab, size = .Sm, selected = is_active },
             )
             if sig.clicked && !is_active {
@@ -1220,8 +1230,8 @@ slider :: proc(
         font_px    := theme.text_lp[.Small] * scale
         value_w_px := max(
             value_w_lp * scale,
-            ui.measure_text(ctx, font_px, fmt.tprintf(active_fmt, min_val), .Mono_400).x,
-            ui.measure_text(ctx, font_px, fmt.tprintf(active_fmt, max_val), .Mono_400).x,
+            ui.measure_text(ctx, font_px, fmt.tprintf(active_fmt, min_val), k.fonts[.Mono]).x,
+            ui.measure_text(ctx, font_px, fmt.tprintf(active_fmt, max_val), k.fonts[.Mono]).x,
         )
         if ui.row(ctx, { id = "__svalue", width = ui.size_lp(math.ceil(value_w_px) / scale) }) {
             ui.spacer(ctx)
@@ -1267,7 +1277,7 @@ drag :: proc(
     if steps != 0 && value_set(ctx, value, f64(value^) + steps * key_step, min_val, max_val) do changed = true
 
     style := style_well(theme)
-    style.font_id       = .Mono_400
+    style.font_id       = k.fonts[.Mono]
     style.font_size_lp  = theme.text_lp[.Control]
     style.text_centered = true
     style.text_color    = theme.lime_line if sig.active else theme.ink
@@ -1330,7 +1340,7 @@ dropdown :: proc(
     if width.kind == .Fit {
         text_w: f32
         for option in options[:min(len(options), DROPDOWN_MEASURED_MAX)] {
-            text_w = max(text_w, ui.measure_text(ctx, font_lp * scale, option, .Sans_500).x / scale)
+            text_w = max(text_w, ui.measure_text(ctx, font_lp * scale, option, k.fonts[.Strong]).x / scale)
         }
         box_width = ui.size_lp(math.ceil(text_w) + PAD_X * 2 + CHEVRON_W + 6)
     }
@@ -1353,7 +1363,7 @@ dropdown :: proc(
             size  = { ui.size_grow(), ui.size_grow() },
             text  = options[cur_idx],
             style = ui.Box_Style{
-                font_id        = .Sans_500,
+                font_id        = k.fonts[.Strong],
                 font_size_lp   = font_lp,
                 text_vcentered = true,
                 text_overflow  = .Ellipsis,
@@ -1421,7 +1431,7 @@ tooltip_show :: proc(k: Kit) {
     style := style_popover(theme)
     style.shadow_offset_lp = { 0, 4 }
     style.shadow_blur_lp   = 12
-    style.font_id          = tip.cut_font_id if is_cut else .Sans_400
+    style.font_id          = tip.cut_font_id if is_cut else k.fonts[.Body]
     style.font_size_lp     = tip.cut_font_lp if is_cut else theme.text_lp[.Small]
     style.text_centered    = true
     style.text_color       = theme.ink
@@ -1478,7 +1488,7 @@ icon_color :: proc(
         size  = { ui.size_lp(box_size), ui.size_lp(box_size) },
         text  = font.icon_str(icon),
         style = ui.Box_Style{
-            font_id       = .Icons,
+            font_id       = font.ICONS,
             font_size_lp  = icon_size_lp,
             text_centered = true,
             text_color    = color,
@@ -1496,7 +1506,7 @@ icon_button :: proc(
 ) -> ui.Signal {
     width := desc.width if desc.width.kind != .Fit else ui.size_lp(k.theme.control_h_lp[desc.size])
     return button_box(
-        k, ui.id_from_string(k.ui, id_str, loc), font.icon_str(icon), .Icons, icon_size_lp, width, { 0, 0 }, desc,
+        k, ui.id_from_string(k.ui, id_str, loc), font.icon_str(icon), font.ICONS, icon_size_lp, width, { 0, 0 }, desc,
     )
 }
 

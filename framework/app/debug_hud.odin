@@ -205,7 +205,7 @@ debug_hud :: proc(host: ^App) {
 
 	ctx   := &host.ui
 	theme := &host.devtools.theme
-	k     := kit.create(ctx, theme)
+	k     := kit.create(ctx, theme, host.fonts)
 	scale := max(ctx.dpi_scale, 0.25)
 
 	debug_hud_snapshot(host)

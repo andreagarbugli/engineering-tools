@@ -203,7 +203,7 @@ tree :: proc(
 							size  = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
 							text  = font.icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
 							style = ui.Box_Style{
-								font_id       = .Icons,
+								font_id       = font.ICONS,
 								font_size_lp  = 13.0,
 								text_centered = true,
 								text_color    = theme.ink if chevron_signal.hovered else theme.dim,
@@ -228,7 +228,7 @@ tree :: proc(
 						size  = {ui.size_grow(), ui.size_lp(row_height_lp)},
 						text  = row.label,
 						style = ui.Box_Style{
-							font_id        = .Sans_500 if (is_selected || .HasChildren in row.flags) else .Sans_400,
+							font_id        = k.fonts[.Strong] if (is_selected || .HasChildren in row.flags) else k.fonts[.Body],
 							font_size_lp   = theme.text_lp[.Control],
 							text_vcentered = true,
 							text_overflow  = .Ellipsis,

@@ -55,7 +55,7 @@ compute_summary :: proc(loads: []f32) -> Worker_Stats {
 DEMO_SAMPLE_PLAIN_TEXT :: `Plain Multi-Line Text Area Mode (tokenize_line = nil)
 
 This uses the exact same kit.code_editor widget with:
-- Normal text font (.Sans_400), proportional if the app gives one
+- Normal text font (k.fonts[.Body]), proportional if the app gives one
 - No line-number gutter
 - No syntax highlighter callback
 
@@ -471,7 +471,7 @@ demo_data_frame :: proc(host: ^app.App, state: ^Data_Demo_State, k: kit.Kit) {
 					editor,
 					{
 						flags         = code_flags,
-						font_id       = .Mono_400 if is_code else .Sans_400,
+						font_id       = k.fonts[.Mono] if is_code else k.fonts[.Body],
 						tokenize_line = demo_tokenize_odin_line if is_code else nil,
 						line_comment  = "//" if is_code else "",
 					},

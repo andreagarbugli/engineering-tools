@@ -81,7 +81,7 @@ dock_strip_button :: proc(
     if sig.hovered do tooltip_offer(k.ui, id, sig.prev_rect, tooltip)
     style, parts := control_style(k.theme, .Ghost, control_state(sig, selected, disabled))
     style.radii_lp      = base.radii_all(k.theme.radius_item_lp)
-    style.font_id       = .Icons
+    style.font_id       = font.ICONS
     style.font_size_lp  = icon_lp
     style.text_centered = true
     _ = ui.push_box(k.ui, {
@@ -102,7 +102,7 @@ dock_popup_item :: proc(k: Kit, id: base.Id, text: string, strong := false) -> u
     state := control_state(sig)
     if sig.focus_visible && state == .Rest do state = .Hover
     style, parts := control_style(k.theme, .Item, state)
-    style.font_id        = .Sans_500 if strong else .Sans_400
+    style.font_id        = k.fonts[.Strong] if strong else k.fonts[.Body]
     style.font_size_lp   = k.theme.text_lp[.Control]
     style.text_vcentered = true
     _ = ui.push_box(k.ui, {
@@ -309,7 +309,7 @@ dock_group :: proc(
                             size   = { ui.size_fit(), ui.size_lp(28) },
                             pad_lp = { 6, 0 },
                             style  = ui.Box_Style{
-                                font_id       = .Sans_400, // Same weight for all: picking a tab must not change its width
+                                font_id       = k.fonts[.Body], // Same weight for all: picking a tab must not change its width
                                 font_size_lp  = theme.text_lp[.Body],
                                 text_centered = true,
                                 text_color    = tab_text_color,
@@ -322,7 +322,7 @@ dock_group :: proc(
                                 id    = ui.id_from_string(ctx, "__tab_n"),
                                 flags = { .Draw_Text },
                                 size  = { ui.size_fit(), ui.size_lp(28) },
-                                style = ui.Box_Style{ font_id = .Mono_400, font_size_lp = theme.text_lp[.Small], text_centered = true, text_color = theme.dim },
+                                style = ui.Box_Style{ font_id = k.fonts[.Mono], font_size_lp = theme.text_lp[.Small], text_centered = true, text_color = theme.dim },
                                 text  = fmt.tprintf("%d", info.badge_count),
                             })
                         }
@@ -461,7 +461,7 @@ dock_group :: proc(
                 if active_info != nil {
                     heading(k, active_info.title)
                     meta := k
-                    meta.font         = .Mono_400
+                    meta.font         = .Mono
                     meta.font_size_lp = theme.text_lp[.Small]
                     paragraph_f(
                         meta,
@@ -576,7 +576,7 @@ dock_tab_slot :: proc(k: Kit, dock: ^Dock_State) {
             border_color  = theme.lime_line,
             borders_px    = base.borders_all(1),
             radii_lp      = base.radii_all(theme.radius_key_lp),
-            font_id       = .Sans_500,
+            font_id       = k.fonts[.Strong],
             font_size_lp  = theme.text_lp[.Body],
             text_centered = true,
             text_color    = theme.ink,
@@ -910,7 +910,7 @@ dock_workspace :: proc(
                 info          := dock_find_view(dock, dock.drag.view_id)
                 ghost_title   := info.title if info != nil else dock.drag.view_id
                 ghost_font_lp := theme.text_lp[.Body]
-                text_sz_px    := ui.measure_text(ctx, ghost_font_lp * scale, ghost_title, .Sans_500)
+                text_sz_px    := ui.measure_text(ctx, ghost_font_lp * scale, ghost_title, k.fonts[.Strong])
                 if target.zone == .Tab_Insert || target.zone == .Center {
                     index := target.insert_index if target.zone == .Tab_Insert else tree.nodes[target.target_group].tab_count
                     if dock.drag.slot_group != target.target_group do dock.drag.slot_width_px = 0
@@ -967,7 +967,7 @@ dock_workspace :: proc(
                         shadow_color     = theme.pop_shadow,
                         shadow_offset_lp = { 0, 6 },
                         shadow_blur_lp   = 18,
-                        font_id          = .Sans_500,
+                        font_id          = k.fonts[.Strong],
                         font_size_lp     = ghost_font_lp,
                         text_centered    = true,
                         text_color       = theme.ink,

@@ -174,7 +174,7 @@
   - [x] P1.4 Images, Icons & Embedded Render-to-Texture Viewports: `gfx.Texture_Handle` + RGBA8 SRV +
         `Primitive_Kind.Image` using pure-Odin `core:image/png` & `core:image/qoi` (zero C/STB image dep;
         unlocks Pattern A offscreen viewports + frosted/liquid glass effects) + embedded public-domain
-        System UIcons TTF (`font.Id.Icons`, `kit.icon()`, `kit.icon_button`, The Unlicense).
+        System UIcons TTF (`font.ICONS`, `kit.icon()`, `kit.icon_button`, The Unlicense).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
         * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.

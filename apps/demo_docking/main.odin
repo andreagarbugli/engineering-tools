@@ -68,7 +68,7 @@ draw_layout_block :: proc(k: kit.Kit, label: string, width: ui.Size, height: ui.
 		border_color  = k.theme.edge2,
 		borders_px    = base.borders_all(1),
 		radii_lp      = base.radii_all(6),
-		font_id       = .Mono_500,
+		font_id       = k.fonts[.Mono],
 		font_size_lp  = 11.5,
 		text_centered = true,
 		text_color    = k.theme.on_lime if accent else k.theme.ink,

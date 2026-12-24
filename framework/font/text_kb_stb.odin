@@ -28,19 +28,30 @@ _Font :: struct {
 	shaper_arena: virtual.Arena,
 	tables_alloc: mem.Allocator, // kb_text_shape keeps a pointer to it, and to the next
 	shaper_alloc: mem.Allocator,
+	face:         c.int, // Which font of a TTC file
 }
 
-// Fills in the metrics. The font keeps reading from `blob`.
-@(private)
-font_load :: proc(font: ^Font, blob: []byte) {
-	tables_err := virtual.arena_init_static(&font.tables_arena, FONT_TABLES_RESERVE_BYTES, FONT_COMMIT_BYTES)
-	shaper_err := virtual.arena_init_static(&font.shaper_arena, SHAPER_RESERVE_BYTES, FONT_COMMIT_BYTES)
-	assert(tables_err == nil && shaper_err == nil)
-	font.tables_alloc = virtual.arena_allocator(&font.tables_arena)
-	font.shaper_alloc = virtual.arena_allocator(&font.shaper_arena)
+// Neither library checks where the tables are, so a file that was cut short would be read past its end.
+@(private = "file", require_results)
+tables_fit :: proc(blob: []byte, start: int) -> bool {
+	be16 :: proc(b: []byte) -> int { return int(b[0]) << 8 | int(b[1]) }
+	be32 :: proc(b: []byte) -> int { return be16(b) << 16 | be16(b[2:]) }
+	if start < 0 || start + 12 > len(blob) do return false
+	table_count := be16(blob[start + 4:])
+	if start + 12 + table_count * 16 > len(blob) do return false
+	for table_idx in 0 ..< table_count {
+		entry := blob[start + 12 + table_idx * 16:]
+		if be32(entry[8:]) + be32(entry[12:]) > len(blob) do return false
+	}
+	return true
+}
 
-	stb_ok := stbtt.InitFont(&font.stb, raw_data(blob), 0)
-	assert(stb_ok != false)
+// Fills in the metrics. The font keeps reading from `blob`. The shaper waits for the first text: it is the slow part.
+@(private, require_results)
+font_open :: proc(font: ^Font, blob: []byte, face: int) -> bool {
+	if face < 0 || len(blob) < 16 + face * 4 do return false // The face list of a TTC file
+	start := int(stbtt.GetFontOffsetForIndex(raw_data(blob), c.int(face)))
+	if !tables_fit(blob, start) || !stbtt.InitFont(&font.stb, raw_data(blob), c.int(start)) do return false
 
 	ascent, descent, line_gap: c.int
 	stbtt.GetFontVMetrics(&font.stb, &ascent, &descent, &line_gap)
@@ -48,21 +59,32 @@ font_load :: proc(font: ^Font, blob: []byte) {
 	font.descent      = f32(descent)
 	font.line_gap     = f32(line_gap)
 	font.units_per_em = math.round(1 / stbtt.ScaleForMappingEmToPixels(&font.stb, 1)) // It only offers the inverse
-	assert(font.units_per_em > 0)
-
-	font.kb = kbts.FontFromMemory(
-		blob, 0,
-		kbts.AllocatorFromOdinAllocator(&font.tables_alloc),
-	)
-	assert(kbts.FontIsValid(&font.kb) != false)
-
-	shaper_start_over(font)
+	if !(font.units_per_em > 0) do return false
+	font.blob = blob
+	font.face = c.int(face)
+	return true
 }
 
+@(private = "file")
+shaper_open :: proc(font: ^Font) {
+	tables_err := virtual.arena_init_static(&font.tables_arena, FONT_TABLES_RESERVE_BYTES, FONT_COMMIT_BYTES)
+	shaper_err := virtual.arena_init_static(&font.shaper_arena, SHAPER_RESERVE_BYTES, FONT_COMMIT_BYTES)
+	assert(tables_err == nil && shaper_err == nil)
+	font.tables_alloc = virtual.arena_allocator(&font.tables_arena)
+	font.shaper_alloc = virtual.arena_allocator(&font.shaper_arena)
+	font.kb           = kbts.FontFromMemory(font.blob, font.face, kbts.AllocatorFromOdinAllocator(&font.tables_alloc))
+	font.shaper_ready = true
+	if kbts.FontIsValid(&font.kb) do shaper_start_over(font) // Else its text stays empty
+}
+
+// Keeps what makes old ids invalid.
 @(private)
-font_unload :: proc(font: ^Font) {
-	virtual.arena_destroy(&font.tables_arena)
-	virtual.arena_destroy(&font.shaper_arena)
+font_close :: proc(font: ^Font) {
+	if font.shaper_ready {
+		virtual.arena_destroy(&font.tables_arena)
+		virtual.arena_destroy(&font.shaper_arena)
+	}
+	font^ = Font{ slot = font.slot, generation = font.generation }
 }
 
 @(private = "file")
@@ -84,6 +106,8 @@ font_shape :: proc(
 	glyph_bytes: []u32,
 ) -> (count: int, advance_fu: i32, ok: bool) {
 	assert(len(glyphs) == len(glyph_bytes))
+	if !font.shaper_ready do shaper_open(font)
+	if font.shape_ctx == nil do return 0, 0, false
 	kbts.ShapeBegin(font.shape_ctx, .KBTS_DIRECTION_LTR, .DONT_KNOW)
 	kbts.ShapeUtf8(font.shape_ctx, text, .SOURCE_INDEX)
 	kbts.ShapeEnd(font.shape_ctx)

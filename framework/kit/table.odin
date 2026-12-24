@@ -321,7 +321,7 @@ table :: proc(
 							flags = {.Draw_Text, .Clip_Children},
 							size  = {ui.size_grow(), ui.size_grow()},
 							style = ui.Box_Style{
-								font_id        = .Sans_600,
+								font_id        = k.fonts[.Heading],
 								font_size_lp   = theme.text_lp[.Small],
 								text_vcentered = true,
 								text_centered  = column.align == .Center,
@@ -465,7 +465,7 @@ table_cell :: proc(
 	column     := &state.columns[col_idx]
 	cell_flags := ui.Box_Flags{.Draw_Text, .Clip_Children}
 	cell_style := ui.Box_Style{
-		font_id        = .Mono_400 if mono else .Sans_400,
+		font_id        = k.fonts[.Mono] if mono else k.fonts[.Body],
 		font_size_lp   = k.theme.text_lp[.Small if mono else .Control],
 		text_color     = tone_color(k.theme, tone),
 		text_vcentered = true,

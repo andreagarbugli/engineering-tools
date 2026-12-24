@@ -263,7 +263,7 @@ devtools_system :: proc(k: kit.Kit, host: ^App) {
 @(private)
 devtools :: proc(host: ^App) {
     dt, ctx, theme := &host.devtools, &host.ui, &host.devtools.theme
-    k              := kit.create(ctx, theme)
+    k              := kit.create(ctx, theme, host.fonts)
     scale          := ctx.dpi_scale
     app_size_px    := ctx.viewport_size_px
     top_px         := f32(platform.window_get(&host.os, host.window).title_bar_height_px)
