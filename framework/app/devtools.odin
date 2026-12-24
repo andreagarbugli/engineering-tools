@@ -352,16 +352,8 @@ devtools :: proc(host: ^App) {
         if kit.col(k, { id = "dt_tree_area", width = ui.size_grow(), height = ui.size_grow() }) {
             // kit.tree()'s scroll box, needed before it exists to know which rows show.
             scroll_id := ui.id_from_string(ctx, "dt_tree")
-            row_h_px  := DEVTOOLS_ROW_H_LP * scale
             if dt.reveal && selected_row != ui.INDEX_NONE {
-                _, content_px, view_px, _ := ui.scroll_info(ctx, scroll_id)
-                if view_px.y > 0 {
-                    ui.scroll_set_content(ctx, scroll_id, { content_px.x, f32(row_count) * row_h_px })
-                    ui.scroll_show_range(ctx, scroll_id,
-                        f32(max(selected_row - DEVTOOLS_REVEAL_ROWS, 0)) * row_h_px,
-                        f32(min(selected_row + 1 + DEVTOOLS_REVEAL_ROWS, row_count)) * row_h_px)
-                    dt.reveal = false
-                }
+                dt.reveal = !kit.list_show_row(ctx, scroll_id, selected_row, row_count, DEVTOOLS_ROW_H_LP, DEVTOOLS_REVEAL_ROWS)
             }
             visible := kit.list_range(ctx, scroll_id, row_count, DEVTOOLS_ROW_H_LP)
             for row_idx in visible.first_row ..< visible.last_row {

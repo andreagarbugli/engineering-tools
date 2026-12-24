@@ -11,6 +11,9 @@ import "../ui"
 
 TREE_PAD_X_LP      :: f32(4)
 TREE_GAP_LP        :: f32(4)
+TREE_ROW_H_LP      :: f32(22)
+TREE_STEP_LP       :: f32(14)
+TREE_ICON_LP       :: f32(14)
 TREE_CHEVRON_W_LP  :: f32(16)
 TREE_BADGE_ROOM_LP :: f32(180) // In a narrower tree the labels get the room of the badges
 
@@ -21,11 +24,13 @@ Tree_Row_Flag :: enum u8 {
 Tree_Row_Flags :: bit_set[Tree_Row_Flag;u8]
 
 Tree_Row :: struct {
-	id:    u64,
-	label: string,
-	badge: string,
-	depth: u16,
-	flags: Tree_Row_Flags,
+	id:         u64,
+	label:      string,
+	badge:      string,
+	depth:      u16,
+	flags:      Tree_Row_Flags,
+	icon:       font.Icon,  // {} = none
+	icon_color: base.Color, // 0 = like the label. A theme color: set it every frame, the theme can change
 }
 
 Tree_Flag :: enum u8 {
@@ -36,8 +41,8 @@ Tree_Flags :: bit_set[Tree_Flag; u8]
 
 Tree_Desc :: struct {
 	flags:          Tree_Flags,
-	row_height_lp:  f32,    // 0 -> 22
-	indent_step_lp: f32,    // 0 -> 14
+	row_height_lp:  f32, // 0 -> TREE_ROW_H_LP
+	indent_step_lp: f32, // 0 -> TREE_STEP_LP
 }
 
 Tree_Result :: struct {
@@ -62,7 +67,7 @@ tree_guides_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) {
 	line_px := max(math.round(ctx.dpi_scale), 1)
 	for level in 0 ..< guides.level_count {
 		// Rounded like the layout rounds the chevron's box.
-		chevron_px := math.round(box.rect.x_px + (TREE_PAD_X_LP + f32(level) * guides.step_lp) * ctx.dpi_scale)
+		chevron_px := math.round(box.rect.x_px + f32(level) * guides.step_lp * ctx.dpi_scale)
 		ui.push_primitive(ctx, base.Primitive_Instance{
 			pos_px     = { math.round(chevron_px + (TREE_CHEVRON_W_LP * ctx.dpi_scale - line_px) * 0.5), box.rect.y_px },
 			size_px    = { line_px, box.rect.height_px },
@@ -88,6 +93,113 @@ tree_selected_group :: proc(rows: []Tree_Row, range: List_Range, selected_id: u6
 	return 0, 0, -1
 }
 
+// Indent, guide lines and arrow: what makes any row a tree row. The row needs a gap of TREE_GAP_LP.
+tree_indent :: proc(
+	k: Kit,
+	depth: u16,
+	flags: Tree_Row_Flags,
+	row_h_lp: f32,
+	step_lp := TREE_STEP_LP,
+	has_guides := true,
+	active_level: i32 = -1, // Guide line to highlight
+) -> (
+	toggled: bool,
+) {
+	theme := k.theme
+	ctx   := k.ui
+	if depth > 0 {
+		guides := new(Tree_Guides, context.temp_allocator)
+		guides^ = {
+			color        = base.color_with_alpha(theme.dim, 80), // Shows on the selected row too
+			active_color = base.color_with_alpha(theme.lime_line, 170),
+			step_lp      = step_lp,
+			level_count  = i32(depth) if has_guides else 0,
+			active_level = active_level,
+		}
+		// The row adds a gap after it.
+		_ = ui.push_box(
+			ctx,
+			{
+				id               = ui.id_from_string(ctx, "__indent"),
+				size             = {ui.size_lp(max(f32(depth) * step_lp - TREE_GAP_LP, 0)), ui.size_lp(row_h_lp)},
+				custom_draw      = tree_guides_draw,
+				custom_draw_data = guides,
+			},
+		)
+	}
+
+	// Leaves get the same width, so labels line up.
+	if .HasChildren not_in flags {
+		_ = ui.push_box(
+			ctx,
+			{
+				id   = ui.id_from_string(ctx, "__leaf_pad"),
+				size = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
+			},
+		)
+		return false
+	}
+
+	chevron_id     := ui.id_from_string(ctx, "__chevron")
+	chevron_signal := ui.interact(ctx, chevron_id, {.Clickable, .Draw_Text})
+	_ = ui.push_box(
+		ctx,
+		{
+			id    = chevron_id,
+			flags = {.Clickable, .Draw_Text},
+			size  = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
+			text  = font.icon_str(.Chevron_Down if .Expanded in flags else .Chevron_Right),
+			style = ui.Box_Style{
+				font_id       = font.ICONS,
+				font_size_lp  = 13.0,
+				text_centered = true,
+				text_color    = theme.ink if chevron_signal.hovered else theme.dim,
+			},
+		},
+	)
+	return chevron_signal.clicked
+}
+
+@(private = "file")
+tree_icon_and_label :: proc(k: Kit, row: Tree_Row, row_h_lp: f32, font_id: font.Id, color: base.Color) {
+	if row.icon != {} do icon_color(k, row.icon, TREE_ICON_LP, row.icon_color if row.icon_color != 0 else color)
+	_ = ui.push_box(
+		k.ui,
+		{
+			id    = ui.id_from_string(k.ui, "__label"),
+			flags = {.Draw_Text, .Clip_Children},
+			size  = {ui.size_grow(), ui.size_lp(row_h_lp)},
+			text  = row.label,
+			style = ui.Box_Style{
+				font_id        = font_id,
+				font_size_lp   = k.theme.text_lp[.Control],
+				text_vcentered = true,
+				text_overflow  = .Ellipsis,
+				text_color     = color,
+			},
+		},
+	)
+}
+
+// A tree in one column of a table. The keys come from tree_navigate, instead of table_navigate.
+tree_cell :: proc(
+	k: Kit,
+	state: ^Table_State,
+	col_idx: int,
+	row: Tree_Row,
+	tone: Tone = .Primary,
+	loc := #caller_location,
+) -> (
+	toggled: bool,
+) {
+	if table_cell_box(k, state, col_idx, loc) {
+		toggled = tree_indent(k, row.depth, row.flags, state.active_row_h_lp)
+		tree_icon_and_label(k, row, state.active_row_h_lp, k.fonts[.Body], tone_color(k.theme, tone))
+	}
+	if toggled do k.ui.focus_id = state.body_id
+	return toggled
+}
+
 tree :: proc(
 	k: Kit,
 	id_str: string,
@@ -101,8 +213,8 @@ tree :: proc(
 	theme          := k.theme
 	ctx            := k.ui
 	scale          := ctx.dpi_scale
-	row_height_lp  := desc.row_height_lp if desc.row_height_lp > 0 else 22.0
-	indent_step_lp := desc.indent_step_lp if desc.indent_step_lp > 0 else 14.0
+	row_height_lp  := desc.row_height_lp if desc.row_height_lp > 0 else TREE_ROW_H_LP
+	indent_step_lp := desc.indent_step_lp if desc.indent_step_lp > 0 else TREE_STEP_LP
 
 	if scroll_col(k, {id = id_str, width = ui.size_grow(), height = ui.size_grow()}, loc) {
 		scroll_id := ctx.boxes[ctx.parent_stack[ctx.parent_depth - 1]].id
@@ -111,7 +223,6 @@ tree :: proc(
 
 		_, _, tree_px, _ := ui.scroll_info(ctx, scroll_id)
 		has_badge_room   := tree_px.x == 0 || tree_px.x >= TREE_BADGE_ROOM_LP * scale
-		guides           := make([]Tree_Guides, visible_range.last_row - visible_range.first_row, context.temp_allocator)
 		group_first, group_last, group_level := tree_selected_group(rows, visible_range, selected_id)
 
 		if visible_range.top_spacer_lp > 0 {
@@ -152,90 +263,28 @@ tree :: proc(
 				row_style.fill_color = theme.hover
 			}
 
-			row_guides := &guides[row_idx - visible_range.first_row]
-			row_guides^ = Tree_Guides{
-				color        = base.color_with_alpha(theme.dim, 80), // Shows on the selected row too
-				active_color = base.color_with_alpha(theme.lime_line, 170),
-				step_lp      = indent_step_lp,
-				level_count  = 0 if .Hide_Guides in desc.flags else i32(row.depth),
-				active_level = group_level if row_idx >= group_first && row_idx < group_last else -1,
-			}
-
 			if ui.row(
 				ctx,
 				{
-					id_override      = row_id,
-					width            = ui.size_grow(),
-					height           = ui.size_lp(row_height_lp),
-					pad_lp           = {TREE_PAD_X_LP, 0},
-					gap_lp           = TREE_GAP_LP,
-					cross_align      = .Center,
-					flags            = {.Clickable, .Clip_Children},
-					style            = row_style,
-					custom_draw      = tree_guides_draw,
-					custom_draw_data = row_guides,
+					id_override = row_id,
+					width       = ui.size_grow(),
+					height      = ui.size_lp(row_height_lp),
+					pad_lp      = {TREE_PAD_X_LP, 0},
+					gap_lp      = TREE_GAP_LP,
+					cross_align = .Center,
+					flags       = {.Clickable, .Clip_Children},
+					style       = row_style,
 				},
 			) {
-				if row.depth > 0 {
-					// The row adds a gap after it.
-					_ = ui.push_box(
-						ctx,
-						{
-							id   = ui.id_from_string(ctx, "__indent"),
-							size = {ui.size_lp(max(f32(row.depth) * indent_step_lp - TREE_GAP_LP, 0)), ui.size_lp(1)},
-						},
-					)
+				active_level := group_level if row_idx >= group_first && row_idx < group_last else -1
+				if tree_indent(k, row.depth, row.flags, row_height_lp, indent_step_lp, .Hide_Guides not_in desc.flags, active_level) {
+					result.toggled_id = row.id
+					ctx.focus_id      = scroll_id
 				}
-
-				// Leaves get the same width, so labels line up.
-				if .HasChildren in row.flags {
-					chevron_id     := ui.id_from_string(ctx, "__chevron")
-					chevron_signal := ui.interact(ctx, chevron_id, {.Clickable, .Draw_Text})
-					if chevron_signal.clicked {
-						result.toggled_id = row.id
-						ctx.focus_id      = scroll_id
-					}
-					_ = ui.push_box(
-						ctx,
-						{
-							id    = chevron_id,
-							flags = {.Clickable, .Draw_Text},
-							size  = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
-							text  = font.icon_str(.Chevron_Down if .Expanded in row.flags else .Chevron_Right),
-							style = ui.Box_Style{
-								font_id       = font.ICONS,
-								font_size_lp  = 13.0,
-								text_centered = true,
-								text_color    = theme.ink if chevron_signal.hovered else theme.dim,
-							},
-						},
-					)
-				} else {
-					_ = ui.push_box(
-						ctx,
-						{
-							id   = ui.id_from_string(ctx, "__leaf_pad"),
-							size = {ui.size_lp(TREE_CHEVRON_W_LP), ui.size_lp(16)},
-						},
-					)
-				}
-
-				_ = ui.push_box(
-					ctx,
-					{
-						id    = ui.id_from_string(ctx, "__label"),
-						flags = {.Draw_Text, .Clip_Children},
-						size  = {ui.size_grow(), ui.size_lp(row_height_lp)},
-						text  = row.label,
-						style = ui.Box_Style{
-							font_id        = k.fonts[.Strong] if (is_selected || .HasChildren in row.flags) else k.fonts[.Body],
-							font_size_lp   = theme.text_lp[.Control],
-							text_vcentered = true,
-							text_overflow  = .Ellipsis,
-							text_color     = theme.lime_line if is_selected else (theme.ink if .HasChildren in row.flags else theme.ink2),
-						},
-					},
-				)
+				is_parent   := .HasChildren in row.flags
+				label_font  := k.fonts[.Strong] if is_selected || is_parent else k.fonts[.Body]
+				label_color := theme.lime_line if is_selected else (theme.ink if is_parent else theme.ink2)
+				tree_icon_and_label(k, row, row_height_lp, label_font, label_color)
 
 				if len(row.badge) > 0 && has_badge_room {
 					mono(k, row.badge, .Dim, theme.text_lp[.Caption])
@@ -263,64 +312,57 @@ tree :: proc(
 			)
 		}
 
-		if has_focus {
-			row_h_phys := row_height_lp * max(scale, 0.25)
-			_, _, view_px, _ := ui.scroll_info(ctx, scroll_id)
-			page_rows  := max(int(view_px.y / row_h_phys) - 1, 1)
-			cur_idx := -1
-			for scan_idx in 0 ..< len(rows) {
-				if rows[scan_idx].id == selected_id {
-					cur_idx = scan_idx
-					break
-				}
-			}
-
-			next_idx := -1
-			if base.input_consume_key_press(ctx.events, .Down, {}, true) {
-				next_idx = 0 if cur_idx < 0 else min(cur_idx + 1, len(rows) - 1)
-			} else if base.input_consume_key_press(ctx.events, .Up, {}, true) {
-				next_idx = 0 if cur_idx < 0 else max(cur_idx - 1, 0)
-			} else if base.input_consume_key_press(ctx.events, .Page_Down, {}, true) {
-				next_idx = min(max(cur_idx, 0) + page_rows, len(rows) - 1)
-			} else if base.input_consume_key_press(ctx.events, .Page_Up, {}, true) {
-				next_idx = max(cur_idx - page_rows, 0)
-			} else if base.input_consume_key_press(ctx.events, .Home) {
-				next_idx = 0
-			} else if base.input_consume_key_press(ctx.events, .End) {
-				next_idx = len(rows) - 1
-			} else if cur_idx >= 0 && base.input_consume_key_press(ctx.events, .Enter) {
-				if .HasChildren in rows[cur_idx].flags {
-					result.toggled_id = rows[cur_idx].id
-				} else {
-					result.clicked_id = rows[cur_idx].id
-				}
-			} else if cur_idx >= 0 && base.input_consume_key_press(ctx.events, .Right) {
-				cur_row := rows[cur_idx]
-				if .HasChildren in cur_row.flags && .Expanded not_in cur_row.flags {
-					result.toggled_id = cur_row.id
-				} else if cur_idx + 1 < len(rows) && rows[cur_idx + 1].depth > cur_row.depth {
-					next_idx = cur_idx + 1
-				}
-			} else if cur_idx >= 0 && base.input_consume_key_press(ctx.events, .Left) {
-				cur_row := rows[cur_idx]
-				if .HasChildren in cur_row.flags && .Expanded in cur_row.flags {
-					result.toggled_id = cur_row.id
-				} else if cur_row.depth > 0 {
-					for back_idx := cur_idx - 1; back_idx >= 0; back_idx -= 1 {
-						if rows[back_idx].depth < cur_row.depth {
-							next_idx = back_idx
-							break
-						}
-					}
-				}
-			}
-
-			if next_idx >= 0 && next_idx != cur_idx {
-				result.clicked_id = rows[next_idx].id
-				ui.scroll_show_range(ctx, scroll_id, f32(next_idx) * row_h_phys, f32(next_idx + 1) * row_h_phys)
-			}
-		}
+		if has_focus do tree_keys(ctx, scroll_id, rows, selected_id, row_height_lp, &result)
 	}
 
 	return result
+}
+
+// The keys of a tree in a table. `clicked_id` = the row to select, or Enter on a selected one without children.
+@(require_results)
+tree_navigate :: proc(k: Kit, state: ^Table_State, rows: []Tree_Row, selected_id: u64) -> (result: Tree_Result) {
+	if state.has_focus && len(rows) > 0 do tree_keys(k.ui, state.body_id, rows, selected_id, state.active_row_h_lp, &result)
+	return result
+}
+
+@(private = "file")
+tree_keys :: proc(ctx: ^ui.State, scroll_id: base.Id, rows: []Tree_Row, selected_id: u64, row_h_lp: f32, result: ^Tree_Result) {
+	cur_idx := ui.INDEX_NONE
+	for row, row_idx in rows {
+		if row.id == selected_id {
+			cur_idx = row_idx
+			break
+		}
+	}
+
+	next_idx := list_navigate(ctx, scroll_id, cur_idx, len(rows), row_h_lp)
+	if cur_idx >= 0 && next_idx == ui.INDEX_NONE {
+		cur_row     := rows[cur_idx]
+		is_parent   := .HasChildren in cur_row.flags
+		is_expanded := is_parent && .Expanded in cur_row.flags
+		if base.input_consume_key_press(ctx.events, .Enter) {
+			if is_parent do result.toggled_id = cur_row.id
+			else         do result.clicked_id = cur_row.id
+		} else if base.input_consume_key_press(ctx.events, .Right) {
+			if is_parent && !is_expanded {
+				result.toggled_id = cur_row.id
+			} else if cur_idx + 1 < len(rows) && rows[cur_idx + 1].depth > cur_row.depth {
+				next_idx = cur_idx + 1
+			}
+		} else if base.input_consume_key_press(ctx.events, .Left) {
+			if is_expanded {
+				result.toggled_id = cur_row.id
+			} else {
+				for back_idx := cur_idx - 1; back_idx >= 0; back_idx -= 1 {
+					if rows[back_idx].depth < cur_row.depth {
+						next_idx = back_idx
+						break
+					}
+				}
+			}
+		}
+		if next_idx != ui.INDEX_NONE do _ = list_show_row(ctx, scroll_id, next_idx, len(rows), row_h_lp)
+	}
+
+	if next_idx != ui.INDEX_NONE && next_idx != cur_idx do result.clicked_id = rows[next_idx].id
 }

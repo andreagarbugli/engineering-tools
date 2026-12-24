@@ -220,6 +220,14 @@ studio_draw_dock_view :: proc(
 		studio_sync_sorted_streams(state, force_resort = false)
 		active_count := int(state.model.active_count)
 
+		selected_row := ui.INDEX_NONE
+		for scan_idx in 0 ..< active_count {
+			if state.sorted_ids[scan_idx] == state.model.selected_stream {
+				selected_row = scan_idx
+				break
+			}
+		}
+
 		if kit.table(k, "streams_tbl", &state.streams_table, active_count) {
 			visible_range := state.streams_table.range
 			for row_idx in visible_range.first_row ..< visible_range.last_row {
@@ -227,7 +235,7 @@ studio_draw_dock_view :: proc(
 				stream := &state.model.streams[stream_id.index].data
 				is_selected := stream_id == state.model.selected_stream
 
-				if kit.table_row(k, &state.streams_table, row_idx, is_selected) {
+				if kit.table_row(k, &state.streams_table, row_idx, is_selected, studio_tree_id_from_stream(stream_id)) {
 					kit.table_cell(k, &state.streams_table, 0, base.text_buf_str(&stream.name))
 					kit.table_cell_f(
 						k,
@@ -272,14 +280,29 @@ studio_draw_dock_view :: proc(
 						STUDIO_SHAPER_NAMES[stream.shaper],
 						tone = .Dim,
 					)
-					kit.table_cell(
-						k,
-						&state.streams_table,
-						6,
-						"ON" if stream.enabled else "OFF",
-						tone = .Accent if stream.enabled else .Dim,
-						mono = true,
-					)
+					// A switch only where it is about to be used: a column full of them is loud.
+					if is_selected || state.streams_table.row_hovered {
+						if kit.table_cell_box(k, &state.streams_table, 6) {
+							edited := stream^
+							kit.spacer(k)
+							if kit.toggle(k, "##enabled", &edited.enabled).clicked {
+								cmd_push(&state.cmds, Cmd_Update_Stream{id = stream_id, before = stream^, after = edited})
+								changed = true
+								// This switch goes away with the mouse, and the focus must not.
+								if !is_selected do k.ui.focus_id = state.streams_table.body_id
+							}
+							kit.spacer(k)
+						}
+					} else {
+						kit.table_cell(
+							k,
+							&state.streams_table,
+							6,
+							"on" if stream.enabled else "OFF",
+							tone = .Dim if stream.enabled else .Primary,
+							mono = true,
+						)
+					}
 				}
 			}
 		}
@@ -294,12 +317,9 @@ studio_draw_dock_view :: proc(
 			)
 			changed = true
 		}
-		selected_row := -1
-		for scan_idx in 0 ..< active_count {
-			if state.sorted_ids[scan_idx] == state.model.selected_stream {
-				selected_row = scan_idx
-				break
-			}
+		if pressed_row := studio_stream_menu(state, k, selected_row, active_count); pressed_row != ui.INDEX_NONE {
+			cmd_push(&state.cmds, Cmd_Select_Stream{id = state.sorted_ids[pressed_row]})
+			changed = true
 		}
 		if next_row, nav_changed := kit.table_navigate(k, &state.streams_table, selected_row, active_count); nav_changed {
 			cmd_push(&state.cmds, Cmd_Select_Stream{id = state.sorted_ids[next_row]})
@@ -310,6 +330,15 @@ studio_draw_dock_view :: proc(
 	case "project":
 		studio_sync_project_tree(state)
 		selected_tree_id := studio_tree_id_from_stream(state.model.selected_stream)
+		if state.tree_scrolls_to {
+			state.tree_scrolls_to = false
+			for row, row_idx in state.tree_rows[:state.tree_row_count] {
+				if row.id != selected_tree_id do continue
+				scroll_id := ui.id_from_string(k.ui, "project_tree") // Of the tree below
+				state.tree_scrolls_to = !kit.list_show_row(k.ui, scroll_id, row_idx, state.tree_row_count, kit.TREE_ROW_H_LP, STUDIO_SHOW_MARGIN)
+				break
+			}
+		}
 		tree_result := kit.tree(
 			k,
 			"project_tree",
@@ -340,6 +369,9 @@ studio_draw_dock_view :: proc(
 			changed = true
 		}
 		return true, changed
+
+	case "ua":
+		return true, studio_ua_draw(&state.ua, k)
 
 	case "script":
 		if kit.code_editor(
@@ -376,6 +408,65 @@ studio_draw_dock_view :: proc(
 	}
 
 	return false, false
+}
+
+STUDIO_SHOW_MARGIN :: 3 // Rows kept visible around the one we go to
+
+Stream_Action :: enum u32 {
+	None,
+	Turn_On_Off,
+	Copy_Name,
+	Show_In_Project,
+	Delete,
+}
+
+// Right click on a row of the streams table. The items are about the selected stream.
+@(private = "file", require_results)
+studio_stream_menu :: proc(state: ^App_State, k: kit.Kit, selected_row, row_count: int) -> (pressed_row: int) {
+	stream_id := state.model.selected_stream
+	stream    := model_get_stream(&state.model, stream_id)
+	project_group, has_project := studio_find_tab(&state.dock, "project")
+	needs_stream := kit.Menu_Item_Flags{} if stream != nil else {.Disabled}
+	items := [?]kit.Menu_Item {
+		{id = u32(Stream_Action.Turn_On_Off), label = "Enabled", flags = needs_stream | ({.Checked} if stream != nil && stream.enabled else {})},
+		{},
+		{id = u32(Stream_Action.Copy_Name), label = "Copy name", icon = .Copy, flags = needs_stream},
+		{id = u32(Stream_Action.Show_In_Project), label = "Show in the project tree", icon = .Hierarchy, flags = needs_stream if has_project else {.Disabled}},
+		{},
+		{id = u32(Stream_Action.Delete), label = "Delete stream", icon = .Trash, flags = needs_stream | {.Danger}},
+	}
+
+	picked: u32
+	table := &state.streams_table
+	picked, pressed_row = kit.list_menu(k, table.body_id, table.active_row_h_lp, selected_row, row_count, items[:])
+	switch Stream_Action(picked) {
+	case .None:
+	case .Turn_On_Off:
+		edited := stream^
+		edited.enabled = !edited.enabled
+		cmd_push(&state.cmds, Cmd_Update_Stream{id = stream_id, before = stream^, after = edited})
+	case .Copy_Name:
+		_ = ui.clipboard_set(k.ui, base.text_buf_str(&stream.name))
+	case .Show_In_Project:
+		state.tree_expanded[0]                      = true
+		state.tree_expanded[1 + int(stream.shaper)] = true
+		state.tree_dirty      = true
+		state.tree_scrolls_to = kit.dock_add_tab(&state.dock.active_tree, project_group, "project")
+	case .Delete:
+		state.picked_action = .Delete_Stream
+	}
+	return pressed_row
+}
+
+// The group that has the view as a tab. Behind a maximized group it counts as not there.
+@(private = "file", require_results)
+studio_find_tab :: proc(dock: ^kit.Dock_State, view_id: string) -> (group_idx: i32, ok: bool) {
+	tree := &dock.active_tree
+	for &node, node_idx in tree.nodes {
+		if node.kind != .Group || (tree.maximized_group != kit.DOCK_NODE_NIL && tree.maximized_group != i32(node_idx)) do continue
+		if slice.contains(node.tabs[:node.tab_count], view_id) do return i32(node_idx), true
+	}
+	return kit.DOCK_NODE_NIL, false
 }
 
 studio_draw_editor_status :: proc(k: kit.Kit, editor: ^kit.Code_Editor_State) {
@@ -556,10 +647,11 @@ studio_views_init :: proc(state: ^App_State) {
 			title = "Period (us)",
 			width_lp = 95,
 			min_width_lp = 60,
+			align = .Right,
 			sortable = true,
 			resizable = true,
 		},
-		{title = "Frame (B)", width_lp = 85, min_width_lp = 55, sortable = true, resizable = true},
+		{title = "Frame (B)", width_lp = 85, min_width_lp = 55, align = .Right, sortable = true, resizable = true},
 		{
 			title = "PCP",
 			width_lp = 52,
@@ -572,6 +664,7 @@ studio_views_init :: proc(state: ^App_State) {
 			title = "Jitter (ms)",
 			width_lp = 95,
 			min_width_lp = 60,
+			align = .Right,
 			sortable = true,
 			resizable = true,
 		},
@@ -586,6 +679,7 @@ studio_views_init :: proc(state: ^App_State) {
 		},
 	}
 	kit.table_init(&state.streams_table, columns[:], row_height_lp = 24.0)
+	studio_ua_init(&state.ua)
 
 	capacity := len(state.model.streams)
 	state.sorted_ids = make([]Stream_Id, capacity)
@@ -807,6 +901,7 @@ studio_sync_project_tree :: proc(state: ^App_State) {
 		badge = base.text_buf_str(&state.tree_root_badge),
 		depth = 0,
 		flags = {.HasChildren},
+		icon  = .Hierarchy,
 	}
 	if state.tree_expanded[0] do state.tree_rows[row_count].flags += {.Expanded}
 	row_count += 1
@@ -821,6 +916,7 @@ studio_sync_project_tree :: proc(state: ^App_State) {
 				label = STUDIO_SHAPER_NAMES[shaper_kind],
 				badge = base.text_buf_str(&state.tree_shaper_badges[shaper_kind]),
 				depth = 1,
+				icon  = .Folder_Open if is_expanded else .Folder,
 			}
 			if shaper_counts[shaper_kind] > 0 do state.tree_rows[row_count].flags += {.HasChildren}
 			if is_expanded do state.tree_rows[row_count].flags += {.Expanded}
@@ -836,6 +932,7 @@ studio_sync_project_tree :: proc(state: ^App_State) {
 						id    = studio_tree_id_from_stream(stream_id),
 						label = base.text_buf_str(&stream.name),
 						depth = 2,
+						icon  = .Timeline,
 					}
 					row_count += 1
 				}

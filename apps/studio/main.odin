@@ -65,6 +65,7 @@
       actions.odin               Table of actions: menu bar, keys and the list of shortcuts come from it.
       bench.odin                 `--bench canvas`: whole frames with the load of a timeline and a node graph.
       studio.odin                Domain demo structs, theme sync, view dispatch, perf HUD.
+      address_space.odin         OPC UA nodes as a tree with values. Made-up data.
       dock_test.odin             On-demand `@(test)` 200-random-moves fuzzer (`odin test apps/studio`).
       assets/                    Studio-specific `views.json` and `workspaces.json`.
 
@@ -176,7 +177,7 @@
         unlocks Pattern A offscreen viewports + frosted/liquid glass effects) + embedded public-domain
         System UIcons TTF (`font.ICONS`, `kit.icon()`, `kit.icon_button`, The Unlicense).
   - [ ] Deferred Widget & Data-View Depth (on demand as P2/P3 views require them):
-        * Table/Tree: multi-selection (`core:container/bit_array`), right-click context menu, column
+        * Table/Tree: multi-selection (`core:container/bit_array`), column
           show/hide & drag-reorder, inline cell edit & TSV copy, frozen columns, Tree drag-reparent.
         * Controls: breadcrumbs, toast notifications, search input, standalone 2-pane splitter & tabs,
           range slider, color picker (HSV), native Win32 file picker (`IFileOpenDialog`).
@@ -292,6 +293,7 @@ App_State :: struct {
 	streams_table:  kit.Table_State,
 	script_editor:  kit.Code_Editor_State,
 	notes_editor:   kit.Code_Editor_State,
+	ua:             Ua_View,
 	sorted_ids:     []Stream_Id,
 	sorted_rev:     u64,
 	tree_expanded:      [5]bool, // Project root and one per TSN_Shaper_Kind
@@ -299,6 +301,7 @@ App_State :: struct {
 	tree_row_count:     int,
 	tree_rev:           u64,
 	tree_dirty:         bool,
+	tree_scrolls_to:    bool, // The selected stream
 	tree_root_badge:    base.Text_Buf(16),
 	tree_shaper_badges: [TSN_Shaper_Kind]base.Text_Buf(16),
 	theme_kind:     kit.Theme_Kind,

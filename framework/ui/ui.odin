@@ -195,6 +195,7 @@ Box_Style :: struct {
     text_overflow:    Text_Overflow,
     text_centered:    bool,
     text_vcentered:   bool, // For inputs
+    text_right:       bool, // With text_vcentered
     text_offset_x_lp: f32,  // Horizontal scroll
     text_offset_y_lp: f32,  // e.g. while pressed
 }
@@ -2119,6 +2120,7 @@ draw_boxes :: proc(ctx: ^State) {
                     pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
                 } else if style.text_vcentered {
                     pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
+                    if style.text_right do pos.x += max(rect.width_px - box.pad_lp.x * 2 * scale - box.text_size_px.x, 0)
                 }
                 pos.x += style.text_offset_x_lp * scale
                 pos.y += style.text_offset_y_lp * scale

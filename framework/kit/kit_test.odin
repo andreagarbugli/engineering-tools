@@ -408,3 +408,68 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
     }
     testing.expect(t, abs(scene.view.lp_per_unit.x - 0.1) < 1e-9)
 }
+
+// The switch shows only under the mouse, and the rows swap while it is held down.
+@(test)
+test_table_switch_stays_with_its_row :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    state: Table_State
+    table_init(&state, { { title = "On", width_lp = 100 } })
+    is_on: [3]bool
+    order := [3]int{ 0, 1, 2 }
+    row_px := [2]f32{ 18, TABLE_DEFAULT_HEADER_HEIGHT_LP + TABLE_DEFAULT_ROW_HEIGHT_LP * 1.5 }
+    for frame in 0 ..< 8 {
+        switch frame {
+        case 1: rig_move(rig, row_px)
+        case 3: rig_button(rig, row_px, true)
+        case 6:
+            rig_button(rig, row_px, false)
+            order = { 1, 0, 2 }
+        }
+        k := rig_begin(rig)
+        if table(k, "table", &state, len(order)) {
+            for item, row_idx in order {
+                if table_row(k, &state, row_idx, false, u64(item + 1)) {
+                    if !state.row_hovered do continue
+                    if table_cell_box(k, &state, 0) do toggle(k, "##on", &is_on[item])
+                }
+            }
+        }
+        rig_end(rig)
+    }
+    testing.expect_value(t, is_on, [3]bool{ false, true, false })
+}
+
+@(test)
+test_list_goes_to_a_new_row_and_finds_it_by_right_click :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+    state: Table_State
+    table_init(&state, { { title = "Name", width_lp = 100 } })
+    items := [?]Menu_Item{ { id = 1, label = "Open" } }
+    frame :: proc(rig: ^Test_Rig, state: ^Table_State, items: []Menu_Item, row_count: int, shows := ui.INDEX_NONE) -> (pressed_row: int) {
+        k := rig_begin(rig)
+        if shows != ui.INDEX_NONE do _ = list_show_row(k.ui, state.body_id, shows, row_count, state.active_row_h_lp)
+        if table(k, "table", state, row_count) {
+            for row_idx in state.range.first_row ..< state.range.last_row {
+                if table_row(k, state, row_idx, false) do table_cell_f(k, state, 0, "row %d", row_idx)
+            }
+        }
+        _, pressed_row = list_menu(k, state.body_id, state.active_row_h_lp, ui.INDEX_NONE, row_count, items)
+        rig_end(rig)
+        return pressed_row
+    }
+
+    for _ in 0 ..< 2 do _ = frame(rig, &state, items[:], 3)
+    rig_button(rig, { 50, 400 }, true, .Right) // Below the last row
+    testing.expect_value(t, frame(rig, &state, items[:], 3), ui.INDEX_NONE)
+    testing.expect(t, rig.ui.menu.id == base.ID_NIL)
+
+    _ = frame(rig, &state, items[:], 100, shows = 80)
+    row_px := rig_menu_row(rig, "row 80")
+    testing.expect(t, row_px.y > 0 && row_px.y < f32(TEST_H_PX))
+    rig_button(rig, row_px, true, .Right)
+    testing.expect_value(t, frame(rig, &state, items[:], 100), 80)
+    testing.expect(t, rig.ui.menu.id == state.body_id)
+}

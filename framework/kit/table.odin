@@ -73,6 +73,95 @@ list_range :: proc(
 	)
 }
 
+// Scrolls just enough to see the row and `margin_rows` around it, also when the list just got longer.
+// false = the list was not on screen yet: try again in the next frame.
+list_show_row :: proc(
+	ctx: ^ui.State,
+	scroll_id: base.Id,
+	row_idx: int,
+	row_count: int,
+	row_h_lp: f32,
+	margin_rows := 0,
+) -> (
+	shown: bool,
+) {
+	_, content_px, view_px, has_scroll := ui.scroll_info(ctx, scroll_id)
+	if !has_scroll || view_px.y <= 0 do return false
+
+	row_h_px := row_h_lp * max(ctx.dpi_scale, 0.25)
+	ui.scroll_set_content(ctx, scroll_id, {content_px.x, max(content_px.y, f32(row_count) * row_h_px)})
+	ui.scroll_show_range(
+		ctx,
+		scroll_id,
+		f32(max(row_idx - margin_rows, 0)) * row_h_px,
+		f32(min(row_idx + 1 + margin_rows, row_count)) * row_h_px,
+	)
+	return true
+}
+
+// Up, Down, Page Up, Page Down, Home and End, for the list with the focus. ui.INDEX_NONE = none of these keys.
+@(private, require_results)
+list_navigate :: proc(ctx: ^ui.State, scroll_id: base.Id, current_row, row_count: int, row_h_lp: f32) -> (new_row: int) {
+	_, _, view_px, _ := ui.scroll_info(ctx, scroll_id)
+	view_rows := int(view_px.y / (row_h_lp * max(ctx.dpi_scale, 0.25)))
+	page_rows := max(view_rows - 1, 1) if view_px.y > 0 else TABLE_FALLBACK_PAGE_ROWS
+
+	// Without a current row (-1), Up and Down go to the first one.
+	if base.input_consume_key_press(ctx.events, .Up, {}, true) {
+		new_row = current_row - 1
+	} else if base.input_consume_key_press(ctx.events, .Down, {}, true) {
+		new_row = current_row + 1
+	} else if base.input_consume_key_press(ctx.events, .Page_Up, {}, true) {
+		new_row = current_row - page_rows
+	} else if base.input_consume_key_press(ctx.events, .Page_Down, {}, true) {
+		new_row = max(current_row, 0) + page_rows
+	} else if base.input_consume_key_press(ctx.events, .Home) {
+		new_row = 0
+	} else if base.input_consume_key_press(ctx.events, .End) {
+		new_row = row_count - 1
+	} else {
+		return ui.INDEX_NONE
+	}
+
+	new_row = clamp(new_row, 0, row_count - 1)
+	_ = list_show_row(ctx, scroll_id, new_row, row_count, row_h_lp)
+	return new_row
+}
+
+// Right click on a row, or the menu key for the current one. Select `pressed_row` when it is not ui.INDEX_NONE:
+// the menu shows from the next frame on, so its items are about that row.
+@(require_results)
+list_menu :: proc(
+	k: Kit,
+	scroll_id: base.Id,
+	row_h_lp: f32,
+	current_row: int,
+	row_count: int,
+	items: []Menu_Item,
+) -> (
+	picked: u32,
+	pressed_row: int,
+) {
+	ctx := k.ui
+	anchor, by_mouse, ok := context_click(ctx, scroll_id)
+	if !ok do return menu(k, scroll_id, items), ui.INDEX_NONE
+
+	list_rect, _       := ui.prev_rect(ctx, scroll_id)
+	scroll_px, _, _, _ := ui.scroll_info(ctx, scroll_id)
+	row_h_px           := row_h_lp * max(ctx.dpi_scale, 0.25)
+	top_px             := list_rect.y_px - scroll_px.y
+	pressed_row = int((anchor.y_px - top_px) / row_h_px) if by_mouse else current_row
+	if pressed_row < 0 || pressed_row >= row_count do return 0, ui.INDEX_NONE // Below the last row
+
+	if !by_mouse {
+		row_y_px := clamp(top_px + f32(pressed_row) * row_h_px, list_rect.y_px, list_rect.y_px + list_rect.height_px - row_h_px)
+		anchor = {list_rect.x_px, row_y_px, list_rect.width_px, row_h_px}
+	}
+	ctx.focus_id = scroll_id
+	menu_open(ctx, scroll_id, anchor, by_mouse)
+	return 0, pressed_row
+}
+
 Sort_Direction :: enum u8 {
 	None,
 	Asc,
@@ -125,6 +214,9 @@ Table_State :: struct {
 	row_width_lp:        f32,
 	sort_changed:        bool,
 	clicked_row:         int, // -1 = none
+	has_focus:           bool,
+	hovered_id:          base.Id,
+	row_hovered:         bool, // Of the row being built, e.g. to show its buttons
 
 	resizing_column:     int, // -1 = none
 	resize_start_x_px:   f32,
@@ -210,6 +302,7 @@ table :: proc(
 	state.active_row_h_lp = row_h_lp
 	state.sort_changed    = false
 	state.clicked_row     = ui.INDEX_NONE
+	if ctx.active_id == base.ID_NIL do state.hovered_id = base.ID_NIL // Stays while a button in the row is held down
 
 	if state.resizing_column >= 0 {
 		if .Left not_in ctx.input.mouse_down {
@@ -251,6 +344,7 @@ table :: proc(
 	scroll_x_px := body_scroll_px.x if has_body_scroll else 0.0
 	body_view_width_lp := (body_view_px.x / max(scale, 0.25)) if (has_body_scroll && body_view_px.x > 0) else 0.0
 	state.row_width_lp = max(table_total_width_lp(state), body_view_width_lp)
+	state.has_focus    = row_count > 0 && ui.focusable(ctx, body_id) // Before the rows: Tab gets here first, then to their widgets
 
 	// 1. Header
 	if .Hide_Header not_in desc.flags {
@@ -325,6 +419,7 @@ table :: proc(
 								font_size_lp   = theme.text_lp[.Small],
 								text_vcentered = true,
 								text_centered  = column.align == .Center,
+								text_right     = column.align == .Right,
 								text_overflow  = .Ellipsis,
 								text_color     = text_color,
 							},
@@ -398,6 +493,7 @@ table_row_pop :: proc(
 	_: ^Table_State,
 	_: int,
 	_: bool,
+	_: u64,
 	_: runtime.Source_Code_Location,
 	entered: bool,
 ) {
@@ -410,11 +506,14 @@ table_row :: proc(
 	state: ^Table_State,
 	row_idx: int,
 	selected: bool,
+	id: u64 = 0, // Of the data, when rows can move: a pressed button stays with its row. 0 = row_idx
 	loc := #caller_location,
 ) -> bool {
 	theme  := k.theme
-	row_id := ui.id_from_int(k.ui, "__r", row_idx)
+	row_id := ui.id_from_int(k.ui, "__r", int(id) if id != 0 else row_idx)
 	signal := ui.interact(k.ui, row_id, {.Clickable})
+	if signal.hovered_within do state.hovered_id = row_id
+	state.row_hovered = state.hovered_id == row_id
 	if signal.clicked {
 		state.clicked_row = row_idx
 		k.ui.focus_id     = state.body_id
@@ -452,6 +551,37 @@ table_row :: proc(
 	)
 }
 
+@(private = "file")
+table_cell_box_pop :: proc(k: Kit, _: ^Table_State, _: int, _: runtime.Source_Code_Location, entered: bool) {
+	if entered do ui.pop_parent(k.ui)
+}
+
+// A cell with your own widgets.
+@(deferred_in_out = table_cell_box_pop)
+table_cell_box :: proc(k: Kit, state: ^Table_State, col_idx: int, loc := #caller_location) -> bool {
+	assert(col_idx >= 0 && col_idx < state.column_count)
+	cell_style := ui.Box_Style{}
+	if .Col_Borders in state.active_flags {
+		cell_style.borders_px   = {0, 1, 0, 0}
+		cell_style.border_color = k.theme.hair
+	}
+	return ui.push_container(
+		k.ui,
+		.Row,
+		{
+			id_override = ui.id_from_int(k.ui, "__c", col_idx),
+			width       = ui.size_lp(state.columns[col_idx].width_lp),
+			height      = ui.size_lp(state.active_row_h_lp),
+			pad_lp      = {8, 0},
+			gap_lp      = TREE_GAP_LP,
+			cross_align = .Center,
+			flags       = {.Clip_Children},
+			style       = cell_style,
+		},
+		loc,
+	)
+}
+
 table_cell :: proc(
 	k: Kit,
 	state: ^Table_State,
@@ -470,6 +600,7 @@ table_cell :: proc(
 		text_color     = tone_color(k.theme, tone),
 		text_vcentered = true,
 		text_centered  = column.align == .Center,
+		text_right     = column.align == .Right,
 		text_overflow  = .Ellipsis,
 	}
 	if .Col_Borders in state.active_flags {
@@ -519,41 +650,10 @@ table_navigate :: proc(
 	current_row: int,
 	row_count: int,
 ) -> (new_row: int, changed: bool) {
-	new_row = current_row
-	ctx := k.ui
-	if state == nil || row_count <= 0 || state.body_id == base.ID_NIL do return new_row, false
-	if !ui.focusable(ctx, state.body_id) do return new_row, false
-
-	row_h_phys := max(state.active_row_h_lp, 16.0) * max(ctx.dpi_scale, 0.25)
-	_, _, view_px, has_scroll := ui.scroll_info(ctx, state.body_id)
-	page_rows := max(int(view_px.y / row_h_phys) - 1, 1) if (has_scroll && view_px.y > 0) else TABLE_FALLBACK_PAGE_ROWS
-
-	target := current_row
-	if target < 0 do target = 0
-
-	if base.input_consume_key_press(ctx.events, .Up, {}, true) {
-		target = max(target - 1, 0)
-	} else if base.input_consume_key_press(ctx.events, .Down, {}, true) {
-		target = min(target + 1, row_count - 1)
-	} else if base.input_consume_key_press(ctx.events, .Page_Up, {}, true) {
-		target = max(target - page_rows, 0)
-	} else if base.input_consume_key_press(ctx.events, .Page_Down, {}, true) {
-		target = min(target + page_rows, row_count - 1)
-	} else if base.input_consume_key_press(ctx.events, .Home) {
-		target = 0
-	} else if base.input_consume_key_press(ctx.events, .End) {
-		target = row_count - 1
-	} else {
-		return new_row, false
-	}
-
-	if target != current_row {
-		new_row = target
-		changed = true
-	}
-
-	ui.scroll_show_range(ctx, state.body_id, f32(target) * row_h_phys, f32(target + 1) * row_h_phys)
-	return new_row, changed
+	if state == nil || row_count <= 0 || !state.has_focus do return current_row, false
+	new_row = list_navigate(k.ui, state.body_id, current_row, row_count, state.active_row_h_lp)
+	if new_row == ui.INDEX_NONE do return current_row, false
+	return new_row, new_row != current_row
 }
 
 @(test)
