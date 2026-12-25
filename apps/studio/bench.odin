@@ -48,9 +48,9 @@ Bench_Canvas :: struct {
 
 @(rodata)
 BENCH_CANVAS_DESCS := [Bench_Scene]ui.Canvas_Desc {
-	.Timeline_Merged  = {zoom_axes = {.Row}, zoom_min = 1e-9, zoom_max = 1, wheel_scrolls = true},
-	.Timeline_Columns = {zoom_axes = {.Row}, zoom_min = 1e-9, zoom_max = 1, wheel_scrolls = true},
-	.Node_Graph       = {zoom_min = 0.1, zoom_max = 4},
+	.Timeline_Merged  = {zoom_axes = {.Row}, lp_per_unit_min = 1e-9, lp_per_unit_max = 1, wheel_pans = true},
+	.Timeline_Columns = {zoom_axes = {.Row}, lp_per_unit_min = 1e-9, lp_per_unit_max = 1, wheel_pans = true},
+	.Node_Graph       = {lp_per_unit_min = 0.1, lp_per_unit_max = 4},
 }
 
 @(require_results)
@@ -61,15 +61,15 @@ bench_percentile :: proc(sorted: []f64, p: f64) -> f64 {
 
 @(private = "file")
 bench_draw_timeline :: proc(ctx: ^ui.State, box: ^ui.Box, bench: ^Bench_Canvas) {
-	m        := ui.canvas_map(bench.view, box.rect, ctx.dpi_scale)
-	clip_px  := ui.canvas_clip_px(box)
-	bar_w_px := f32(1) if bench.scene == .Timeline_Columns else 8
-	colors   := [4]base.Color{bench.theme.lime, bench.theme.face2, bench.theme.amber, bench.theme.lit}
+	transform := ui.canvas_transform_make(bench.view, box.rect, ctx.dpi_scale)
+	clip_px   := ui.canvas_clip_px(box)
+	bar_w_px  := f32(1) if bench.scene == .Timeline_Columns else 8
+	colors    := [4]base.Color{bench.theme.lime, bench.theme.face2, bench.theme.amber, bench.theme.lit}
 	for lane in 0 ..< BENCH_LANE_COUNT {
-		top_px, bottom_px, in_view := ui.canvas_span_px(m, .Col, f64(lane) * BENCH_LANE_H_LP + 2, f64(lane + 1) * BENCH_LANE_H_LP - 2)
+		top_px, bottom_px, in_view := ui.canvas_clamped_span_px_from_world(transform, .Col, f64(lane) * BENCH_LANE_H_LP + 2, f64(lane + 1) * BENCH_LANE_H_LP - 2)
 		if !in_view do continue
 		for x_px := box.rect.x_px; x_px < box.rect.x_px + box.rect.width_px; x_px += bar_w_px {
-			from := ui.canvas_to_world(m, {x_px, top_px}).x // Stands in for a lookup by time
+			from := ui.canvas_world_from_px(transform, {x_px, top_px}).x // Stands in for a lookup by time
 			ui.push_primitive(ctx, {
 				pos_px     = {x_px, top_px},
 				size_px    = {bar_w_px, bottom_px - top_px},
@@ -88,16 +88,16 @@ bench_node_pos :: proc(node_idx: int) -> [2]f64 {
 
 @(private = "file")
 bench_draw_nodes :: proc(ctx: ^ui.State, box: ^ui.Box, bench: ^Bench_Canvas) {
-	m       := ui.canvas_map(bench.view, box.rect, ctx.dpi_scale)
-	clip_px := ui.canvas_clip_px(box)
-	theme   := &bench.theme
-	zoom    := f32(m.px_per_unit.x)
+	transform := ui.canvas_transform_make(bench.view, box.rect, ctx.dpi_scale)
+	clip_px   := ui.canvas_clip_px(box)
+	theme     := &bench.theme
+	zoom      := f32(transform.px_per_unit.x)
 
 	for wire_idx in 0 ..< BENCH_WIRE_COUNT {
 		from_node := (wire_idx * 37) % BENCH_NODE_COUNT
 		to_node   := (from_node + 1 + (wire_idx % 3) * BENCH_NODE_COLUMNS + wire_idx % 7) % BENCH_NODE_COUNT
-		a := ui.canvas_to_px(m, bench_node_pos(from_node) + {BENCH_NODE_SIZE.x, 40})
-		d := ui.canvas_to_px(m, bench_node_pos(to_node) + {0, 60})
+		a := ui.canvas_px_from_world(transform, bench_node_pos(from_node) + {BENCH_NODE_SIZE.x, 40})
+		d := ui.canvas_px_from_world(transform, bench_node_pos(to_node) + {0, 60})
 		reach_px := max(abs(d.x - a.x) * 0.5, 40 * zoom)
 		if max(a.x, d.x) + reach_px < clip_px.x || min(a.x, d.x) - reach_px > clip_px.z do continue
 		if max(a.y, d.y) < clip_px.y || min(a.y, d.y) > clip_px.w do continue
@@ -116,7 +116,7 @@ bench_draw_nodes :: proc(ctx: ^ui.State, box: ^ui.Box, bench: ^Bench_Canvas) {
 	// In steps: a new size every frame would fill the glyph atlas.
 	font_px := 12 * math.pow(f32(2), math.round(math.log2(zoom) * 4) / 4)
 	for node_idx in 0 ..< BENCH_NODE_COUNT {
-		pos_px  := ui.canvas_to_px(m, bench_node_pos(node_idx))
+		pos_px  := ui.canvas_px_from_world(transform, bench_node_pos(node_idx))
 		size_px := [2]f32{f32(BENCH_NODE_SIZE.x), f32(BENCH_NODE_SIZE.y)} * zoom
 		if pos_px.x + size_px.x < clip_px.x || pos_px.x > clip_px.z || pos_px.y + size_px.y < clip_px.y || pos_px.y > clip_px.w do continue
 		ui.push_primitive(ctx, {
@@ -169,7 +169,7 @@ studio_run_bench_canvas :: proc() {
 	defer {alloc_counter.in_frame = false}
 	for scene in Bench_Scene {
 		bench.scene = scene
-		bench.view  = {origin = {0, 0}, lp_per_unit = {1e-4, 1}} if scene != .Node_Graph else {lp_per_unit = 0.4}
+		bench.view  = {origin_world = {0, 0}, lp_per_unit = {1e-4, 1}} if scene != .Node_Graph else {lp_per_unit = 0.4}
 		canvas_desc := BENCH_CANVAS_DESCS[scene]
 		gpu_count, prims_max, dropped, frame_allocs := 0, 0, 0, 0
 		zoom_lo, zoom_hi := max(f64), f64(0)
@@ -218,7 +218,7 @@ studio_run_bench_canvas :: proc() {
 			zoom_hi       = max(zoom_hi, bench.view.lp_per_unit.x)
 		}
 		alloc_counter.in_frame = false
-		assert(zoom_hi > zoom_lo && bench.view.panning, "the scripted input did not reach the canvas")
+		assert(zoom_hi > zoom_lo && bench.view.is_panning, "the scripted input did not reach the canvas")
 
 		slice.sort(cpu_ms[:])
 		slice.sort(gpu_ms[:gpu_count])

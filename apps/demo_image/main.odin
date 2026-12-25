@@ -24,7 +24,7 @@ Image_Viewer_State :: struct {
 	device_generation: u32,
 }
 
-VIEWER_CANVAS       :: ui.Canvas_Desc{ zoom_min = 0.1, zoom_max = 32, left_pans = true }
+VIEWER_CANVAS       :: ui.Canvas_Desc{ lp_per_unit_min = 0.1, lp_per_unit_max = 32, left_pans = true }
 VIEWER_FIT_ZOOM_MAX :: f64(2)  // A tiny image does not fill the window
 VIEWER_KEEP_LP      :: f64(48) // Always in view, or a long drag loses the image
 
@@ -69,9 +69,9 @@ viewport_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr) 
 	clip := ui.canvas_clip_px(box)
 	if clip.z <= clip.x || clip.w <= clip.y do return
 
-	m      := ui.canvas_map(draw_ctx.view, box.rect, ctx.dpi_scale)
-	min_px := ui.canvas_to_px(m, {})
-	max_px := ui.canvas_to_px(m, draw_ctx.size_texels)
+	transform := ui.canvas_transform_make(draw_ctx.view, box.rect, ctx.dpi_scale)
+	min_px    := ui.canvas_px_from_world(transform, {})
+	max_px    := ui.canvas_px_from_world(transform, draw_ctx.size_texels)
 	img_rect := base.Rect{ // Whole pixels, so 1:1 is exact
 		x_px      = math.round(min_px.x),
 		y_px      = math.round(min_px.y),
@@ -135,11 +135,11 @@ viewer_load_textures :: proc(rhi: ^gfx.State, state: ^Image_Viewer_State) {
 // `px_per_texel` counts screen pixels. The middle of the view stays in place.
 viewer_zoom_to :: proc(view: ^ui.Canvas_View, rect: base.Rect, dpi_scale: f32, px_per_texel: f64) {
 	if rect.width_px <= 0 || rect.height_px <= 0 do return
-	middle_px := [2]f32{ rect.x_px + rect.width_px * 0.5, rect.y_px + rect.height_px * 0.5 }
-	middle    := ui.canvas_to_world(ui.canvas_map(view^, rect, dpi_scale), middle_px)
-	view.lp_per_unit = px_per_texel / f64(dpi_scale)
-	view.moved       = true
-	ui.canvas_hold(view, rect, dpi_scale, middle, middle_px)
+	middle_px    := [2]f32{ rect.x_px + rect.width_px * 0.5, rect.y_px + rect.height_px * 0.5 }
+	middle_world := ui.canvas_world_from_px(ui.canvas_transform_make(view^, rect, dpi_scale), middle_px)
+	view.lp_per_unit    = px_per_texel / f64(dpi_scale)
+	view.has_user_moved = true
+	ui.canvas_anchor_world_at_px(view, rect, dpi_scale, middle_world, middle_px)
 }
 
 viewer_frame :: proc(host: ^app.App, state: ^Image_Viewer_State, k: kit.Kit) {
@@ -150,8 +150,8 @@ viewer_frame :: proc(host: ^app.App, state: ^Image_Viewer_State, k: kit.Kit) {
 
 	ctx := k.ui
 	if state.active_idx != state.prev_idx {
-		state.prev_idx   = state.active_idx
-		state.view.moved = false // Fit the new image
+		state.prev_idx            = state.active_idx
+		state.view.has_user_moved = false // Fit the new image
 	}
 
 	tex := state.textures[state.active_idx]
@@ -167,7 +167,7 @@ viewer_frame :: proc(host: ^app.App, state: ^Image_Viewer_State, k: kit.Kit) {
 			kit.heading(k, "Image Viewer", 14.0)
 			_ = kit.segmented(k, "img_pick", state.names[:], &state.active_idx)
 			if kit.button(k, "Fit", { size = .Sm }).clicked {
-				state.view.moved = false
+				state.view.has_user_moved = false
 			}
 			if kit.button(k, "1:1", { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 1)
 			if kit.button(k, "4x",  { size = .Sm }).clicked do viewer_zoom_to(&state.view, view_rect, ctx.dpi_scale, 4)
@@ -183,21 +183,21 @@ viewer_frame :: proc(host: ^app.App, state: ^Image_Viewer_State, k: kit.Kit) {
 		view_sig := ui.canvas_input(ctx, view_id, &state.view, VIEWER_CANVAS)
 		is_ready := has_tex && view_sig.prev_rect.width_px > 0 && view_sig.prev_rect.height_px > 0
 		if is_ready {
-			if !state.view.moved {
-				fit_desc         := VIEWER_CANVAS
-				fit_desc.zoom_max = VIEWER_FIT_ZOOM_MAX
-				ui.canvas_fit(&state.view, view_sig.prev_rect, ctx.dpi_scale, fit_desc, {}, size_texels)
+			if !state.view.has_user_moved {
+				fit_desc                := VIEWER_CANVAS
+				fit_desc.lp_per_unit_max = VIEWER_FIT_ZOOM_MAX
+				ui.canvas_fit_world_bounds(&state.view, view_sig.prev_rect, ctx.dpi_scale, fit_desc, {}, size_texels)
 			}
-			m := ui.canvas_map(state.view, view_sig.prev_rect, ctx.dpi_scale)
+			transform := ui.canvas_transform_make(state.view, view_sig.prev_rect, ctx.dpi_scale)
 			for axis in 0 ..< 2 {
 				keep := VIEWER_KEEP_LP / state.view.lp_per_unit[axis]
-				state.view.origin[axis] = clamp(state.view.origin[axis], keep - f64(m.size_px[axis]) / m.px_per_unit[axis], size_texels[axis] - keep)
+				state.view.origin_world[axis] = clamp(state.view.origin_world[axis], keep - f64(transform.size_px[axis]) / transform.px_per_unit[axis], size_texels[axis] - keep)
 			}
-			m.origin = state.view.origin
+			transform.origin_world = state.view.origin_world
 
-			at := ui.canvas_to_world(m, host.input.mouse_pos_px)
-			if view_sig.hovered && at.x >= 0 && at.y >= 0 && at.x < size_texels.x && at.y < size_texels.y {
-				cursor_texel = { i32(at.x), i32(at.y) }
+			at_world := ui.canvas_world_from_px(transform, host.input.mouse_pos_px)
+			if view_sig.hovered && at_world.x >= 0 && at_world.y >= 0 && at_world.x < size_texels.x && at_world.y < size_texels.y {
+				cursor_texel = { i32(at_world.x), i32(at_world.y) }
 			}
 		}
 		px_per_texel := state.view.lp_per_unit.x * f64(ctx.dpi_scale)

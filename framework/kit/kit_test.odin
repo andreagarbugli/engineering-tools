@@ -374,12 +374,12 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
     frame :: proc(rig: ^Test_Rig, scene: ^Scene) {
         ctx := rig_begin(rig).ui
         id := ui.id_from_string(ctx, "canvas")
-        scene.sig = ui.canvas_input(ctx, id, &scene.view, { zoom_min = 0.1, zoom_max = 8 })
+        scene.sig = ui.canvas_input(ctx, id, &scene.view, { lp_per_unit_min = 0.1, lp_per_unit_max = 8 })
         _ = ui.push_box(ctx, { id = id, flags = ui.CANVAS_FLAGS, size = { ui.size_lp(600), ui.size_lp(400) } })
         rig_end(rig)
     }
     holds :: proc(scene: Scene, world: [2]f64, pos_px: [2]f32) -> bool {
-        off := ui.canvas_to_world(ui.canvas_map(scene.view, scene.sig.prev_rect, 1), pos_px) - world
+        off := ui.canvas_world_from_px(ui.canvas_transform_make(scene.view, scene.sig.prev_rect, 1), pos_px) - world
         return abs(off.x) < 1e-6 && abs(off.y) < 1e-6
     }
     rig := rig_make()
@@ -388,7 +388,7 @@ test_canvas_holds_the_point_under_the_pointer :: proc(t: ^testing.T) {
     from, to := [2]f32{ 300, 250 }, [2]f32{ 410, 180 }
     rig_move(rig, from)
     for _ in 0 ..< 2 do frame(rig, &scene)
-    held := ui.canvas_to_world(ui.canvas_map(scene.view, scene.sig.prev_rect, 1), from)
+    held := ui.canvas_world_from_px(ui.canvas_transform_make(scene.view, scene.sig.prev_rect, 1), from)
 
     // Pan, and zoom while panning
     rig_button(rig, from, true, .Middle)
