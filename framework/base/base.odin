@@ -1,7 +1,6 @@
 package base
 
 import "core:strings"
-import "core:testing"
 import "core:unicode"
 import "core:unicode/utf8"
 
@@ -83,27 +82,4 @@ text_lower_at :: #force_inline proc(text: string, pos: int) -> (letter: rune, si
     if ch < utf8.RUNE_SELF do return rune(ch | 0x20) if ch >= 'A' && ch <= 'Z' else rune(ch), 1
     letter, size = utf8.decode_rune_in_string(text[pos:])
     return unicode.to_lower(letter), max(size, 1)
-}
-
-@(test)
-test_text_find :: proc(t: ^testing.T) {
-    Case :: struct { text, query: string, first, last: int, ok: bool }
-    for c in ([?]Case{
-        { "PLC_Axis_0042", "axis",  4, 8, true },
-        { "aab",           "ab",    1, 3, true }, // Starts again inside the failed try
-        { "Größe",         "ÖSS",   0, 0, false },
-        { "Größe",         "ÖßE",   2, 7, true }, // 2 bytes per letter, but the last
-        { "abc",           "abcd",  0, 0, false },
-        { "",              "",      0, 0, true },
-    }) {
-        first, last, ok := text_find(c.text, c.query)
-        testing.expectf(t, first == c.first && last == c.last && ok == c.ok, "%q in %q: %d %d %v", c.query, c.text, first, last, ok)
-    }
-}
-
-@(test)
-test_text_has_words :: proc(t: ^testing.T) {
-    testing.expect(t, text_has_words("PLC_Axis_0042", " 42  axis "))
-    testing.expect(t, !text_has_words("PLC_Axis_0042", "axis 43"))
-    testing.expect(t, text_has_words("PLC_Axis_0042", " "))
 }

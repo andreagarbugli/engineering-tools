@@ -151,6 +151,7 @@ dock_group :: proc(
     on_draw_view: Dock_View_Draw_Proc = nil,
     user_data:    rawptr              = nil,
     desc:         Dock_UI_Desc        = {},
+    total_tabs:   int                 = -1,
 ) -> (changed: bool) {
     theme := k.theme
     ctx   := k.ui
@@ -158,12 +159,14 @@ dock_group :: proc(
     group := &tree.nodes[group_idx]
     if group.kind != .Group || group.rect.width_px <= 0 || group.rect.height_px <= 0 do return false
 
-    active_view_id := group.tabs[group.active_tab] if group.tab_count > 0 else ""
-    active_info    := dock_find_view(dock, active_view_id)
-    is_doc         := active_info != nil && active_info.is_doc
-    is_focused     := tree.focused_group == group_idx
-    is_maximized   := tree.maximized_group == group_idx
-    can_close      := dock_total_tab_count(tree) > 1 && desc.tab_close_mode != .Never
+    active_view_idx := group.tabs[group.active_tab] if group.tab_count > 0 else DOCK_VIEW_NIL
+    active_info     := dock_view_by_index(dock, active_view_idx)
+    active_view_id  := active_info.id if active_info != nil else ""
+    is_doc          := active_info != nil && active_info.is_doc
+    is_focused      := tree.focused_group == group_idx
+    is_maximized    := tree.maximized_group == group_idx
+    tabs_in_tree    := total_tabs if total_tabs >= 0 else dock_total_tab_count(tree)
+    can_close       := tabs_in_tree > 1 && desc.tab_close_mode != .Never
 
     // A press inside focuses the pane, without taking the click from its content.
     if !is_focused && !dock.drag.active && ui.pointer_allowed(ctx) {
@@ -218,8 +221,9 @@ dock_group :: proc(
             // Left: the tabs, scrolled
             if ui.scroll_row(ctx, { id = "tabs_scroll", width = ui.size_grow(), height = ui.size_lp(DOCK_STRIP_H_LP), gap_lp = 2, cross_align = .Center }) {
                 for tab_idx in 0 ..< group.tab_count {
-                    view_id   := group.tabs[tab_idx]
-                    info      := dock_find_view(dock, view_id)
+                    view_idx  := group.tabs[tab_idx]
+                    info      := dock_view_by_index(dock, view_idx)
+                    view_id   := info.id if info != nil else ""
                     title     := info.title if info != nil else view_id
                     is_active := tab_idx == group.active_tab
 
@@ -252,14 +256,15 @@ dock_group :: proc(
                     if dock.drag.slot_group == group_idx && dock.drag.slot_index == tab_idx do dock_tab_slot(k, dock)
 
                     // Label and close button side by side, so their clicks never overlap.
+                    tab_paint := dock_tab_paint_make(theme, desc.tab_style, pane_style.fill_color, is_active, is_focused, tab_row_hovered && !dock.drag.active)
                     if ui.row(ctx, {
                         id_override      = tab_row_id,
                         height           = ui.size_lp(DOCK_STRIP_H_LP),
                         pad_lp           = { 2, 0 },
                         gap_lp           = 0,
                         cross_align      = .Center,
-                        custom_draw      = dock_tab_paint_draw,
-                        custom_draw_data = dock_tab_paint_make(theme, desc.tab_style, pane_style.fill_color, is_active, is_focused, tab_row_hovered && !dock.drag.active),
+                        custom_draw      = dock_tab_paint_draw if tab_paint != nil else nil,
+                        custom_draw_data = tab_paint,
                     }) {
                         tab_flags := ui.Box_Flags{ .Clickable, .Draggable, .Draw_Text }
                         tab_id    := ui.id_from_string(ctx, "__tab_lbl")
@@ -277,13 +282,15 @@ dock_group :: proc(
                                 close_tab_idx = tab_idx
                             }
                         }
-                        is_alone := group.tab_count <= 1
-                        #partial switch dock_tab_menu(k, tab_row_id, can_close, is_alone, is_maximized, desc) {
-                        case .Close:        close_tab_idx = tab_idx
-                        case .Close_Others: keep_tab_idx = tab_idx
-                        case .Split_Right:  split_tab_idx, split_zone = tab_idx, .Right
-                        case .Split_Down:   split_tab_idx, split_zone = tab_idx, .Bottom
-                        case .Maximize:     group.active_tab, toggle_max = tab_idx, true
+                        if tab_row_hovered || ctx.menu.id == tab_row_id || ctx.focus_id == tab_row_id {
+                            is_alone := group.tab_count <= 1
+                            #partial switch dock_tab_menu(k, tab_row_id, can_close, is_alone, is_maximized, desc) {
+                            case .Close:        close_tab_idx = tab_idx
+                            case .Close_Others: keep_tab_idx = tab_idx
+                            case .Split_Right:  split_tab_idx, split_zone = tab_idx, .Right
+                            case .Split_Down:   split_tab_idx, split_zone = tab_idx, .Bottom
+                            case .Maximize:     group.active_tab, toggle_max = tab_idx, true
+                            }
                         }
                         if tab_sig.dragging && !dock.drag.active {
                             threshold_px := ui.metric_drag_threshold_lp(theme.metrics) * ctx.dpi_scale
@@ -396,10 +403,10 @@ dock_group :: proc(
                     if ctx.menu.id == ovf_id {
                         items := make([]Menu_Item, group.tab_count, context.temp_allocator)
                         for &item, tab_idx in items {
-                            info := dock_find_view(dock, group.tabs[tab_idx])
+                            info := dock_view_by_index(dock, group.tabs[tab_idx])
                             item  = {
                                 id    = u32(tab_idx + 1),
-                                label = info.title if info != nil else group.tabs[tab_idx],
+                                label = info.title if info != nil else "",
                                 flags = { .Checked } if tab_idx == group.active_tab else {},
                             }
                         }
@@ -445,7 +452,7 @@ dock_group :: proc(
         }
 
         // The id carries the view, so each tab keeps its scroll position and widget state.
-        body_desc := ui.Box_Desc{ id = fmt.tprintf("body_%s", active_view_id), width = ui.size_grow(), height = ui.size_grow() }
+        body_desc := ui.Box_Desc{ id_override = ui.id_from_int(ctx, "__body", int(active_view_idx)), width = ui.size_grow(), height = ui.size_grow() }
         if active_info == nil || !active_info.edge_to_edge {
             body_desc.pad_lp = { 12, 10 }
             body_desc.gap_lp = 8
@@ -510,11 +517,12 @@ Dock_Tab_Paint :: struct {
 
 @(private = "file", require_results)
 dock_tab_paint_make :: proc(theme: ^Theme, tab_style: Dock_Tab_Style, pane_color: base.Color, is_active, is_focused, is_hovered: bool) -> ^Dock_Tab_Paint {
+    if !is_active && !is_hovered do return nil
     paint := new(Dock_Tab_Paint, context.temp_allocator)
     paint.frame.radii_lp = base.radii_all(theme.radius_key_lp)
     paint.frame_inset_y  = 3
     if !is_active {
-        if is_hovered do paint.frame.fill_color = base.color_with_alpha(theme.controls[.Ghost][.Hover].fill, DOCK_TAB_HOVER_ALPHA)
+        paint.frame.fill_color = base.color_with_alpha(theme.controls[.Ghost][.Hover].fill, DOCK_TAB_HOVER_ALPHA)
         return paint
     }
     switch tab_style {
@@ -705,9 +713,10 @@ dock_workspace :: proc(
     }
 
     // 2. Groups
+    total_tabs := dock_total_tab_count(tree)
     for node_idx := i32(1); int(node_idx) < DOCK_NODE_CAPACITY; node_idx += 1 {
         if tree.nodes[node_idx].kind == .Group {
-            if dock_group(k, dock, node_idx, on_draw_view, user_data, desc) {
+            if dock_group(k, dock, node_idx, on_draw_view, user_data, desc, total_tabs) {
                 changed = true
             }
         }
@@ -1011,7 +1020,7 @@ dock_workspace :: proc(
                             for view_idx in start ..< end {
                                 view_info := &dock.views[view_idx]
                                 if dock_popup_item(k, ui.id_from_int(ctx, "add_v", view_idx), view_info.title, strong = view_info.is_doc).clicked {
-                                    if dock_add_tab(tree, dock.add_popup_group, view_info.id) {
+                                    if dock_add_tab_index(tree, dock.add_popup_group, i16(view_idx)) {
                                         dock.pending_reveal_group = dock.add_popup_group
                                         changed = true
                                     }
@@ -1037,7 +1046,7 @@ dock_workspace :: proc(
         tab_rect: base.Rect
         if dock_valid_node(settings_group) && tree.nodes[settings_group].kind == .Group && tree.nodes[settings_group].tab_count > 0 {
             active_tab := tree.nodes[settings_group].active_tab
-            info        = dock_find_view(dock, tree.nodes[settings_group].tabs[active_tab])
+            info        = dock_view_by_index(dock, tree.nodes[settings_group].tabs[active_tab])
             tab_rect    = dock.active_tab_rects[settings_group][active_tab]
         }
         if info == nil || !info.has_settings || on_draw_settings == nil || dock.drag.active {

@@ -1,7 +1,5 @@
 package platform
 
-import "core:fmt"
-import core_os "core:os"
 import "../base"
 
 // =================================================================================================
@@ -58,6 +56,7 @@ Window :: struct {
     client_width_px:             i32,
     client_height_px:            i32,
     dpi_scale:                   f32,
+    safe_insets_px:              [4]f32, // Top, right, bottom, left (notches, home bar, soft keyboard)
     min_size_lp:                 [2]f32,
     is_minimized:                bool,
     close_requested:             bool,
@@ -111,19 +110,4 @@ window_get :: proc(os: ^State, handle: base.Window_Handle) -> ^Window {
 @(require_results)
 should_quit :: proc(os: ^State) -> bool {
     return os.should_quit
-}
-
-// The old file stays until the new one is complete and on the disk, also in a crash or a power cut.
-@(require_results)
-replace_file :: proc(path: string, data: []u8) -> core_os.Error {
-    temp_path := fmt.tprintf("%s.new", path)
-    file, open_err := core_os.create(temp_path)
-    if open_err != nil do return open_err
-
-    _, err := core_os.write(file, data)
-    if err == nil do err = core_os.sync(file)
-    if close_err := core_os.close(file); err == nil do err = close_err
-    if err == nil do err = core_os.rename(temp_path, path)
-    if err != nil do _ = core_os.remove(temp_path)
-    return err
 }

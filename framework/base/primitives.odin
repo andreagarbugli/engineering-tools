@@ -13,6 +13,7 @@ PRIM_COUNT_INTERACTIVE_MAX :: 16_384
 // Of the glyph atlas, one byte per pixel. Doubles when the text on screen does not fit.
 GLYPH_ATLAS_SIZE_START_PX :: u16(1024)
 GLYPH_ATLAS_SIZE_MAX_PX   :: u16(2048)
+LAYER_PASS_MAX            :: 32 // Max offscreen opacity/rounded-clip layer groups per frame
 
 Primitive_Kind :: enum u8 {
     Rect    = 0,
@@ -68,11 +69,26 @@ Image :: struct {
     flags:     Primitive_Flags,
 }
 
+// An offscreen pass rendered into a pooled render target and composited back into its parent pass.
+Layer_Pass :: struct {
+	first_prim:    u32,    // Contiguous slice in Prim_Buffer.items
+	prim_count:    u32,
+	rect_px:       Rect,   // Integer-snapped screen bounds of this offscreen layer
+	radii_px:      [4]f32, // Optional rounded-rect clip on composite
+	clip_px:       [4]f32, // Parent clip rect
+	opacity:       f32,    // 0..1
+	composite_idx: u32,    // Placeholder PRIM_KIND_IMAGE slot inside the parent pass
+	parent_pass:   i16,    // -1 = root pass
+}
+
 Prim_Buffer :: struct {
-	allocator:     mem.Allocator,
-	items:         []Primitive_Instance,
-	count:         u32,
-	dropped_count: u32, // Past the capacity this frame
+	allocator:        mem.Allocator,
+	items:            []Primitive_Instance,
+	count:            u32,
+	dropped_count:    u32, // Past the capacity this frame
+	root_count:       u32, // End of root-pass primitives when layer_pass_count > 0
+	layer_passes:     [LAYER_PASS_MAX]Layer_Pass,
+	layer_pass_count: u32,
 }
 
 prim_init :: proc(
@@ -97,14 +113,29 @@ prim_shutdown :: proc(buffer: ^Prim_Buffer) {
 
 prim_reset :: proc(buffer: ^Prim_Buffer) {
 	assert(buffer != nil)
-	buffer.count         = 0
-	buffer.dropped_count = 0
+	buffer.count            = 0
+	buffer.dropped_count    = 0
+	buffer.root_count       = 0
+	buffer.layer_pass_count = 0
 }
 
 @(require_results)
 prim_slice :: proc(buffer: ^Prim_Buffer) -> []Primitive_Instance {
 	assert(buffer != nil)
 	return buffer.items[:buffer.count]
+}
+
+@(require_results)
+prim_root_slice :: proc(buffer: ^Prim_Buffer) -> []Primitive_Instance {
+	assert(buffer != nil)
+	if buffer.layer_pass_count == 0 do return buffer.items[:buffer.count]
+	return buffer.items[:buffer.root_count]
+}
+
+@(require_results)
+prim_layer_passes :: proc(buffer: ^Prim_Buffer) -> []Layer_Pass {
+	assert(buffer != nil)
+	return buffer.layer_passes[:buffer.layer_pass_count]
 }
 
 // NOTE(garbu): how much is on screen depends on the user's data, so a full buffer is not a bug: drop and count.

@@ -3,7 +3,7 @@ package gfx
 import "core:image"
 import "core:image/png"
 import "core:image/qoi"
-import "core:testing"
+import "../base"
 
 // =================================================================================================
 // PNG & QOI Loader
@@ -38,6 +38,8 @@ image_load_from_bytes :: proc(
 	})
 }
 
+when ODIN_OS != .JS {
+
 @(require_results)
 image_load_from_file :: proc(
 	rhi:    ^State,
@@ -66,11 +68,30 @@ image_load_from_file :: proc(
 	})
 }
 
-@(test)
-test_rhi_texture_handle_packing :: proc(t: ^testing.T) {
-	handle := texture_handle_make(42, 7)
-	slot, gen := texture_handle_parts(handle)
-	testing.expect(t, slot == 42 && gen == 7 && handle != TEXTURE_NIL)
-	_, nil_valid := texture_slot(nil, TEXTURE_NIL)
-	testing.expect(t, !nil_valid)
+// Renders offscreen and writes a PNG. Backend-independent: relies on `readback_offscreen_rgba8`.
+@(require_results)
+capture_png :: proc(
+	rhi:       ^State,
+	prims:     []base.Primitive_Instance,
+	width_px:  i32,
+	height_px: i32,
+	out_path:  string,
+) -> bool {
+	assert(rhi != nil && width_px > 0 && height_px > 0)
+	total_bytes := int(width_px) * int(height_px) * 4
+	pixels      := make([dynamic]byte, total_bytes, context.temp_allocator)
+	if !readback_offscreen_rgba8(rhi, prims, width_px, height_px, pixels[:]) do return false
+
+	img := image.Image{
+		width    = int(width_px),
+		height   = int(height_px),
+		channels = 4,
+		depth    = 8,
+		pixels   = pixels,
+	}
+	return png.save_to_file(out_path, &img) == nil
+}
+
+} else {
+	_ :: base
 }

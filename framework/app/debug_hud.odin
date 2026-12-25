@@ -33,6 +33,7 @@ Debug_Hud_State :: struct {
 	frame_count:        u64,
 
 	app_box_count:      int,
+	app_box_limit:      int, // ctx.box_count before DevTools/HUD adds its boxes
 	app_wrapped_lines:  int,
 	app_max_layer:      u8,
 	last_draw_calls:    u32,
@@ -110,11 +111,20 @@ debug_hud_sparkline_draw :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawptr
 }
 
 @(private)
-debug_hud_record_frame :: proc(hud: ^Debug_Hud_State, cpu_ms: f32, gpu_ms: f32, draw_calls: u32, instances: u32) {
+debug_hud_record_frame :: proc(host: ^App, cpu_ms: f32, gpu_ms: f32, draw_calls: u32, instances: u32) {
+	hud, ctx := &host.debug_hud, &host.ui
 	hud.frame_count    += 1
 	hud.last_draw_calls = draw_calls
 	hud.last_instances  = instances
 	if !hud.open do return
+
+	// Count wrapped lines produced by layout_solve for app boxes only (excluding DevTools/HUD).
+	wrapped := 0
+	limit   := min(hud.app_box_limit, ctx.box_count)
+	for box_idx in int(ui.BOX_ROOT) + 1 ..< limit {
+		wrapped += int(ctx.box_draws[box_idx].line_count)
+	}
+	hud.app_wrapped_lines = wrapped
 
 	hud.cpu_ms_history[hud.history_cursor] = cpu_ms
 	hud.gpu_ms_history[hud.history_cursor] = gpu_ms
@@ -128,9 +138,9 @@ debug_hud_record_frame :: proc(hud: ^Debug_Hud_State, cpu_ms: f32, gpu_ms: f32, 
 @(private)
 debug_hud_snapshot :: proc(host: ^App) {
 	hud, ctx := &host.debug_hud, &host.ui
-	hud.app_box_count     = max(ctx.box_count - 2, 0)
-	hud.app_wrapped_lines = ctx.wrapped_line_count
-	hud.app_max_layer     = ctx.max_layer_used
+	hud.app_box_limit = ctx.box_count
+	hud.app_box_count = max(ctx.box_count - 2, 0)
+	hud.app_max_layer = ctx.max_layer_used
 	if hud.force_redraw do ui.request_redraw(ctx)
 }
 

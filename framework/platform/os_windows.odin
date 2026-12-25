@@ -18,6 +18,12 @@ _Window :: struct {
     hwnd:            w32.HWND,
     saved_placement: w32.WINDOWPLACEMENT,
     default_imc:     HIMC, // Taken off the window while no caret is active
+    capture_buttons: base.Mouse_Button_Set,
+    high_surrogate:  u16,
+    ime_caret_x:     i32,
+    ime_caret_y:     i32,
+    ime_caret_h:     i32,
+    ime_caret_valid: bool,
     mouse_tracked:   bool, // WM_MOUSELEAVE is armed; Windows disarms it after each one
 }
 
@@ -25,8 +31,6 @@ _State :: struct {
     saved_context:    runtime.Context,
     prog_instance:    w32.HINSTANCE,
     cursors:          [base.Cursor]w32.HCURSOR,
-    capture_buttons:  base.Mouse_Button_Set,
-    high_surrogate:   u16,
     class_registered: bool,
 }
 
@@ -145,7 +149,7 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             if dpi == 0 do dpi = 96
             border_x := max(i32(w32.GetSystemMetricsForDpi(W32_SM_CXFRAME, dpi) + w32.GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
             border_y := max(i32(w32.GetSystemMetricsForDpi(W32_SM_CYFRAME, dpi) + w32.GetSystemMetricsForDpi(W32_SM_CXPADDEDBORDER, dpi)), 6)
-            top_grip := min(border_y, 5) // Slim, so title bar buttons stay easy to click
+            top_grip := min(border_y, max(i32((5 * dpi + 48) / 96), 5)) // Slim, DPI-scaled so title bar buttons stay easy to click
 
             maximized := w32.IsZoomed(hwnd) != w32.FALSE
             if !maximized {
@@ -262,13 +266,13 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         is_down := msg == w32.WM_LBUTTONDOWN || msg == w32.WM_RBUTTONDOWN || msg == w32.WM_MBUTTONDOWN
 
         if is_down {
-            if os.capture_buttons == {} {
+            if win.capture_buttons == {} {
                 w32.SetCapture(hwnd)
             }
-            os.capture_buttons += { button }
+            win.capture_buttons += { button }
         } else {
-            os.capture_buttons -= { button }
-            if os.capture_buttons == {} {
+            win.capture_buttons -= { button }
+            if win.capture_buttons == {} {
                 w32.ReleaseCapture()
             }
         }
@@ -342,10 +346,10 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
     case w32.WM_CHAR:
         code_unit := u16(wparam)
         if code_unit >= 0xD800 && code_unit <= 0xDBFF {
-            os.high_surrogate = code_unit
+            win.high_surrogate = code_unit
         } else if code_unit >= 0xDC00 && code_unit <= 0xDFFF {
-            if os.high_surrogate != 0 {
-                high := u32(os.high_surrogate - 0xD800)
+            if win.high_surrogate != 0 {
+                high := u32(win.high_surrogate - 0xD800)
                 low  := u32(code_unit - 0xDC00)
                 base.event_push(&os.events, base.Event{
                     kind      = .Text_Char,
@@ -353,11 +357,11 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
                     modifiers = w32_current_modifiers(),
                     codepoint = rune(0x10000 + (high << 10) + low),
                 })
-                os.high_surrogate = 0
-                os.needs_redraw   = true
+                win.high_surrogate = 0
+                os.needs_redraw    = true
             }
         } else {
-            os.high_surrogate = 0
+            win.high_surrogate = 0
             if code_unit >= 0x20 && code_unit != 0x7F {
                 base.event_push(&os.events, base.Event{
                     kind      = .Text_Char,
@@ -369,12 +373,16 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             }
         }
 
+    case w32.WM_CAPTURECHANGED:
+        win.capture_buttons = {}
+        result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
     case w32.WM_KILLFOCUS:
-        if os.capture_buttons != {} {
-            os.capture_buttons = {}
+        if win.capture_buttons != {} {
+            win.capture_buttons = {}
             w32.ReleaseCapture()
         }
-        os.high_surrogate = 0
+        win.high_surrogate = 0
         base.event_push(&os.events, base.Event{
             kind   = .Focus_Lost,
             window = handle,
@@ -660,20 +668,30 @@ window_set_text_input :: proc(os: ^State, handle: base.Window_Handle, active: bo
         ImmAssociateContext(win.hwnd, win.default_imc if active else nil)
         if active do win.flags += { .Text_Input }
         else      do win.flags -= { .Text_Input }
+        win.ime_caret_valid = false
     }
     if !active do return
+
+    x := i32(caret_px.x)
+    y := i32(caret_px.y)
+    h := i32(caret_height_px)
+    if win.ime_caret_valid && win.ime_caret_x == x && win.ime_caret_y == y && win.ime_caret_h == h {
+        return
+    }
+    win.ime_caret_x     = x
+    win.ime_caret_y     = y
+    win.ime_caret_h     = h
+    win.ime_caret_valid = true
 
     imc := ImmGetContext(win.hwnd)
     if imc == nil do return
     defer ImmReleaseContext(win.hwnd, imc)
 
-    x := i32(caret_px.x)
-    y := i32(caret_px.y)
     composition := W32_COMPOSITIONFORM{ dwStyle = W32_CFS_POINT, ptCurrentPos = { x, y } }
     candidate   := W32_CANDIDATEFORM{
         dwStyle      = W32_CFS_EXCLUDE,
         ptCurrentPos = { x, y },
-        rcArea       = { x, y, x + 1, y + i32(caret_height_px) },
+        rcArea       = { x, y, x + 1, y + h },
     }
     ImmSetCompositionWindow(imc, &composition)
     ImmSetCandidateWindow(imc, &candidate)

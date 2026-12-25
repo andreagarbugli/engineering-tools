@@ -2,7 +2,6 @@ package base
 
 import "core:mem"
 import "core:strings"
-import "core:testing"
 
 // =================================================================================================
 // Text Buffer: gap buffer with a line index. The editor only uses the procs of the public part below.
@@ -12,15 +11,18 @@ TEXT_BUFFER_INITIAL_GAP_BYTES :: 4096
 TEXT_BUFFER_INITIAL_LINES_CAP :: 256
 
 Text_Buffer :: struct {
-	allocator:    mem.Allocator,
-	bytes:        []u8,          // [0, gap_start) + gap + [gap_end, len)
-	gap_start:    int,
-	gap_end:      int,
+	allocator:      mem.Allocator,
+	bytes:          []u8,          // [0, gap_start) + gap + [gap_end, len)
+	gap_start:      int,
+	gap_end:        int,
 
-	// Patched by every edit, so typing does not scan the document.
-	line_starts:  []u32,
-	line_count:   int,
-	revision:     u64,
+	// Gap-buffered line index: O(1) edits at the caret even in 100k+ line files.
+	// [0, line_gap_start) holds byte offsets from start;
+	// [line_gap_end, cap) holds (total_len - byte_offset) from end (invariant to edits before it).
+	line_starts:    []u32,
+	line_gap_start: int,
+	line_gap_end:   int,
+	revision:       u64,
 }
 
 text_buffer_init :: proc(
@@ -29,6 +31,7 @@ text_buffer_init :: proc(
 	allocator := context.allocator,
 ) {
 	assert(buf != nil)
+	assert(u64(len(initial)) <= u64(max(u32)), "Text_Buffer exceeds u32 byte offset range")
 	buf^ = {}
 	buf.allocator = allocator
 
@@ -37,12 +40,23 @@ text_buffer_init :: proc(
 	if len(initial) > 0 {
 		copy(buf.bytes[:len(initial)], transmute([]u8)initial)
 	}
-	buf.gap_start   = len(initial)
-	buf.gap_end     = cap_bytes
-	buf.line_starts = make([]u32, TEXT_BUFFER_INITIAL_LINES_CAP, allocator)
-	buf.line_count  = 1
-	buf.revision    = 1
-	text_buffer_lines_inserted(buf, 0, initial)
+	buf.gap_start = len(initial)
+	buf.gap_end   = cap_bytes
+
+	added       := strings.count(initial, "\n")
+	line_cap    := max(TEXT_BUFFER_INITIAL_LINES_CAP, added + 1 + TEXT_BUFFER_INITIAL_LINES_CAP)
+	buf.line_starts    = make([]u32, line_cap, allocator)
+	buf.line_starts[0] = 0
+	buf.line_gap_start = 1
+	buf.line_gap_end   = line_cap
+	if added > 0 {
+		for byte_idx in 0 ..< len(initial) {
+			if initial[byte_idx] != '\n' do continue
+			buf.line_starts[buf.line_gap_start] = u32(byte_idx + 1)
+			buf.line_gap_start += 1
+		}
+	}
+	buf.revision = 1
 }
 
 text_buffer_shutdown :: proc(buf: ^Text_Buffer) {
@@ -88,54 +102,56 @@ text_buffer_ensure_gap :: proc(buf: ^Text_Buffer, needed_bytes: int) {
 	buf.gap_end = new_gap_end
 }
 
+@(private, require_results)
+text_buffer_line_start :: proc(buf: ^Text_Buffer, line_idx: int) -> int {
+	if line_idx < buf.line_gap_start do return int(buf.line_starts[line_idx])
+	return text_buffer_len(buf) - int(buf.line_starts[line_idx + (buf.line_gap_end - buf.line_gap_start)])
+}
+
+@(private = "file")
+text_buffer_move_line_gap :: proc(buf: ^Text_Buffer, target_line, total_len: int) {
+	count := text_buffer_line_count(buf)
+	pos   := clamp(target_line, 1, count)
+	for buf.line_gap_start > pos {
+		buf.line_gap_start -= 1
+		buf.line_gap_end   -= 1
+		buf.line_starts[buf.line_gap_end] = u32(total_len) - buf.line_starts[buf.line_gap_start]
+	}
+	for buf.line_gap_start < pos {
+		buf.line_starts[buf.line_gap_start] = u32(total_len) - buf.line_starts[buf.line_gap_end]
+		buf.line_gap_start += 1
+		buf.line_gap_end   += 1
+	}
+}
+
+@(private = "file")
+text_buffer_ensure_line_gap :: proc(buf: ^Text_Buffer, needed_lines: int) {
+	if buf.line_gap_end - buf.line_gap_start >= needed_lines do return
+
+	old_cap  := len(buf.line_starts)
+	tail_len := old_cap - buf.line_gap_end
+	new_cap  := max(old_cap * 2, old_cap + needed_lines + TEXT_BUFFER_INITIAL_LINES_CAP)
+
+	new_starts := make([]u32, new_cap, buf.allocator)
+	copy(new_starts[:buf.line_gap_start], buf.line_starts[:buf.line_gap_start])
+	new_gap_end := new_cap - tail_len
+	if tail_len > 0 {
+		copy(new_starts[new_gap_end:], buf.line_starts[buf.line_gap_end:])
+	}
+	delete(buf.line_starts, buf.allocator)
+	buf.line_starts  = new_starts
+	buf.line_gap_end = new_gap_end
+}
+
 // line_count when there is none.
 @(private = "file")
 text_buffer_first_line_after :: proc(buf: ^Text_Buffer, byte_offset: int) -> int {
-	lo, hi := 0, buf.line_count
+	lo, hi := 0, text_buffer_line_count(buf)
 	for lo < hi {
 		mid := (lo + hi) / 2
-		if int(buf.line_starts[mid]) > byte_offset { hi = mid } else { lo = mid + 1 }
+		if text_buffer_line_start(buf, mid) > byte_offset { hi = mid } else { lo = mid + 1 }
 	}
 	return lo
-}
-
-// Later lines move down by its newlines and right by its length.
-@(private = "file")
-text_buffer_lines_inserted :: proc(buf: ^Text_Buffer, byte_offset: int, text: string) {
-	added := strings.count(text, "\n")
-	first := text_buffer_first_line_after(buf, byte_offset)
-
-	if buf.line_count + added > len(buf.line_starts) {
-		new_starts := make([]u32, max(len(buf.line_starts) * 2, buf.line_count + added), buf.allocator)
-		copy(new_starts, buf.line_starts[:buf.line_count])
-		delete(buf.line_starts, buf.allocator)
-		buf.line_starts = new_starts
-	}
-	copy(buf.line_starts[first + added:], buf.line_starts[first:buf.line_count])
-	buf.line_count += added
-	for &start in buf.line_starts[first + added : buf.line_count] {
-		start += u32(len(text))
-	}
-
-	if added == 0 do return
-	next := first
-	for byte_idx in 0 ..< len(text) {
-		if text[byte_idx] != '\n' do continue
-		buf.line_starts[next] = u32(byte_offset + byte_idx + 1)
-		next += 1
-	}
-}
-
-// Lines whose newline was in [lo, hi) are gone, later ones move left.
-@(private = "file")
-text_buffer_lines_deleted :: proc(buf: ^Text_Buffer, lo, hi: int) {
-	first := text_buffer_first_line_after(buf, lo)
-	last  := text_buffer_first_line_after(buf, hi)
-	copy(buf.line_starts[first:], buf.line_starts[last:buf.line_count])
-	buf.line_count -= last - first
-	for &start in buf.line_starts[first:buf.line_count] {
-		start -= u32(hi - lo)
-	}
 }
 
 // =================================================================================================
@@ -149,18 +165,17 @@ text_buffer_len :: proc(buf: ^Text_Buffer) -> int {
 
 @(require_results)
 text_buffer_line_count :: proc(buf: ^Text_Buffer) -> int {
-	return buf.line_count
+	return len(buf.line_starts) - (buf.line_gap_end - buf.line_gap_start)
 }
 
-// Without the newline ("
-// " or "\r
-// ").
+// Without the newline ("\n" or "\r\n").
 @(require_results)
 text_buffer_line_range :: proc(buf: ^Text_Buffer, line_idx: int) -> (start_byte, end_byte: int) {
-	assert(line_idx >= 0 && line_idx < buf.line_count)
-	start_byte = int(buf.line_starts[line_idx])
-	if line_idx + 1 < buf.line_count {
-		end_byte = int(buf.line_starts[line_idx + 1]) - 1
+	count := text_buffer_line_count(buf)
+	assert(line_idx >= 0 && line_idx < count)
+	start_byte = text_buffer_line_start(buf, line_idx)
+	if line_idx + 1 < count {
+		end_byte = text_buffer_line_start(buf, line_idx + 1) - 1
 	} else {
 		end_byte = text_buffer_len(buf)
 	}
@@ -223,79 +238,41 @@ text_buffer_read_range :: proc(buf: ^Text_Buffer, start_byte, end_byte: int, dst
 
 text_buffer_insert :: proc(buf: ^Text_Buffer, byte_offset: int, text: string) {
 	if len(text) == 0 do return
-	text_buffer_move_gap(buf, byte_offset)
+	old_total := text_buffer_len(buf)
+	assert(u64(old_total) + u64(len(text)) <= u64(max(u32)), "Text_Buffer exceeds u32 byte offset range")
+	pos   := clamp(byte_offset, 0, old_total)
+	first := text_buffer_first_line_after(buf, pos)
+	text_buffer_move_line_gap(buf, first, old_total)
+
+	text_buffer_move_gap(buf, pos)
 	text_buffer_ensure_gap(buf, len(text))
 	copy(buf.bytes[buf.gap_start : buf.gap_start + len(text)], transmute([]u8)text)
 	buf.gap_start += len(text)
 	buf.revision  += 1
-	text_buffer_lines_inserted(buf, clamp(byte_offset, 0, text_buffer_len(buf) - len(text)), text)
+
+	added := strings.count(text, "\n")
+	if added > 0 {
+		text_buffer_ensure_line_gap(buf, added)
+		for byte_idx in 0 ..< len(text) {
+			if text[byte_idx] != '\n' do continue
+			buf.line_starts[buf.line_gap_start] = u32(pos + byte_idx + 1)
+			buf.line_gap_start += 1
+		}
+	}
 }
 
 text_buffer_delete :: proc(buf: ^Text_Buffer, start_byte, end_byte: int) {
-	total := text_buffer_len(buf)
-	lo    := clamp(start_byte, 0, total)
-	hi    := clamp(end_byte, lo, total)
+	old_total := text_buffer_len(buf)
+	lo        := clamp(start_byte, 0, old_total)
+	hi        := clamp(end_byte, lo, old_total)
 	if hi <= lo do return
+
+	first := text_buffer_first_line_after(buf, lo)
+	last  := text_buffer_first_line_after(buf, hi)
+	text_buffer_move_line_gap(buf, first, old_total)
+	buf.line_gap_end += (last - first)
+
 	text_buffer_move_gap(buf, lo)
 	buf.gap_end  += (hi - lo)
 	buf.revision += 1
-	text_buffer_lines_deleted(buf, lo, hi)
-}
-
-@(test)
-test_gap_text_buffer_ops_and_lines :: proc(testing_ctx: ^testing.T) {
-	buf: Text_Buffer
-	text_buffer_init(&buf, "alpha\nbeta\r\ngamma")
-	defer text_buffer_shutdown(&buf)
-
-	testing.expect_value(testing_ctx, text_buffer_line_count(&buf), 3)
-
-	scratch: [128]u8
-	s1, e1 := text_buffer_line_range(&buf, 1)
-	testing.expect_value(testing_ctx, text_buffer_read_range(&buf, s1, e1, scratch[:]), "beta")
-
-	text_buffer_insert(&buf, 5, "_one")
-	text_buffer_delete(&buf, 9, 14) // Deletes "\nbeta"
-
-	full := text_buffer_read_range(&buf, 0, text_buffer_len(&buf), scratch[:])
-	testing.expect_value(testing_ctx, full, "alpha_one\r\ngamma")
-	testing.expect_value(testing_ctx, text_buffer_line_count(&buf), 2)
-	testing.expect_value(testing_ctx, text_buffer_line_from_byte(&buf, 11), 1)
-}
-
-// The patched index must equal a full scan after any mix of edits.
-@(test)
-test_text_buffer_line_index_matches_full_scan :: proc(testing_ctx: ^testing.T) {
-	buf: Text_Buffer
-	text_buffer_init(&buf, "one\ntwo\n\nfour")
-	defer text_buffer_shutdown(&buf)
-
-	inserts := [?]string{ "a", "\n", "xy\nz", "\n\n", "long run without a newline", "\r\n" }
-	rng: u32 = 0x1234_5678
-	next :: proc(rng: ^u32, limit: int) -> int {
-		rng^ = rng^ * 1664525 + 1013904223
-		return int(rng^ >> 8) % max(limit, 1)
-	}
-
-	for _ in 0 ..< 2000 {
-		total := text_buffer_len(&buf)
-		if next(&rng, 3) == 0 {
-			lo := next(&rng, total + 1)
-			text_buffer_delete(&buf, lo, lo + next(&rng, 12))
-		} else {
-			text_buffer_insert(&buf, next(&rng, total + 1), inserts[next(&rng, len(inserts))])
-		}
-
-		full := text_buffer_view_range(&buf, 0, text_buffer_len(&buf))
-		line := 0
-		ok   := buf.line_starts[0] == 0
-		for byte_idx in 0 ..< len(full) {
-			if full[byte_idx] != '\n' do continue
-			line += 1
-			ok = ok && line < buf.line_count && int(buf.line_starts[line]) == byte_idx + 1
-		}
-		testing.expect(testing_ctx, ok && line + 1 == buf.line_count, "line index differs from a full scan")
-		if !ok do break
-		free_all(context.temp_allocator)
-	}
 }

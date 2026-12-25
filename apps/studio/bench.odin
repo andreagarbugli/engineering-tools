@@ -200,6 +200,7 @@ studio_run_bench_canvas :: proc() {
 				},
 			}) {}
 			_ = ui.end_frame(ctx)
+			font.flush_atlas(&host.text)
 			gfx.submit_offscreen(&host.rhi, base.prim_slice(&host.prims), BENCH_CANVAS_W, BENCH_CANVAS_H)
 			elapsed := time.tick_since(start)
 			base.input_end_frame(&host.os.events)

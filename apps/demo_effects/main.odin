@@ -22,6 +22,8 @@ Effects_Demo_State :: struct {
 	glass_tint_a:    f32, // 0..0.75
 	specular_a:      f32, // 0..1
 	corner_radius:   f32, // Logical px
+	layer_opacity:   f32, // 0..1 offscreen layer group opacity
+	layer_clip_rad:  f32, // Logical px rounded clip radius
 	dark_glass:      bool,
 	prev_dark_glass: bool,
 
@@ -29,6 +31,7 @@ Effects_Demo_State :: struct {
 	pos_initialized: bool,
 	ctrl_pos_px:     [2]f32,
 	lens_pos_px:     [2]f32,
+	layer_pos_px:    [2]f32,
 	pill_pos_px:     [2]f32,
 
 	tex_photo:       gfx.Texture_Handle,
@@ -254,15 +257,18 @@ effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 		custom_draw_data = backdrop_ctx,
 	})
 
-	ctrl_w := 330.0 * scale
-	ctrl_h := 426.0 * scale
-	lens_w := 240.0 * scale
-	lens_h := 240.0 * scale
-	pill_w := 340.0 * scale
-	pill_h := 64.0  * scale
+	ctrl_w  := 330.0 * scale
+	ctrl_h  := 512.0 * scale
+	lens_w  := 240.0 * scale
+	lens_h  := 240.0 * scale
+	layer_w := 270.0 * scale
+	layer_h := 178.0 * scale
+	pill_w  := 340.0 * scale
+	pill_h  := 64.0  * scale
 	if !state.pos_initialized {
 		state.ctrl_pos_px     = { 28.0 * scale, 28.0 * scale }
-		state.lens_pos_px     = { max(host.ui.viewport_size_px.x * 0.56, 390.0 * scale), 90.0 * scale }
+		state.lens_pos_px     = { max(host.ui.viewport_size_px.x * 0.52, 390.0 * scale), 60.0 * scale }
+		state.layer_pos_px    = { max(host.ui.viewport_size_px.x * 0.56, 410.0 * scale), 336.0 * scale }
 		state.pill_pos_px     = { max((host.ui.viewport_size_px.x - pill_w) * 0.5, 24.0 * scale), max(host.ui.viewport_size_px.y - pill_h - 32.0 * scale, 40.0 * scale) }
 		state.pos_initialized = true
 	}
@@ -273,6 +279,7 @@ effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 	}
 	clamp_pos(&state.ctrl_pos_px, ctrl_w, ctrl_h, host.ui.viewport_size_px)
 	clamp_pos(&state.lens_pos_px, lens_w, lens_h, host.ui.viewport_size_px)
+	clamp_pos(&state.layer_pos_px, layer_w, layer_h, host.ui.viewport_size_px)
 	clamp_pos(&state.pill_pos_px, pill_w, pill_h, host.ui.viewport_size_px)
 
 	glass_tint := base.rgba8(14, 16, 24, u8(state.glass_tint_a * 255.0)) if state.dark_glass else base.rgba8(245, 248, 255, u8(state.glass_tint_a * 255.0))
@@ -316,6 +323,12 @@ effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 		kit.label(k, "Corner Radius", .Secondary)
 		_ = kit.slider(k, "s_rad", &state.corner_radius, f32(4.0), f32(36.0), "%.0f px")
 
+		kit.label(k, "Layer Group Opacity", .Secondary)
+		_ = kit.slider(k, "s_layer_op", &state.layer_opacity, f32(0.0), f32(1.0), "%.2f")
+
+		kit.label(k, "Layer Group Rounded Clip", .Secondary)
+		_ = kit.slider(k, "s_layer_rad", &state.layer_clip_rad, f32(0.0), f32(36.0), "%.0f px")
+
 		if kit.row(k, { id = "toggles", width = ui.size_grow(), gap_lp = 10, cross_align = .Center, flags = { .Wrap_Children } }) {
 			kit.toggle(k, "Dark Glass", &state.dark_glass)
 			kit.toggle(k, "Animate BG", &state.animate_bg)
@@ -348,7 +361,55 @@ effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 		kit.spacer(k)
 	}
 
-	// 3. Bottom bar
+	// 3. Offscreen Layer Group card (group opacity + rounded-rect clip + nested sub-group)
+	layer_rect := base.Rect{ math.round(state.layer_pos_px.x), math.round(state.layer_pos_px.y), math.round(layer_w), math.round(layer_h) }
+	layer_id   := ui.id_from_string(&host.ui, "layer_group_card")
+	layer_sig  := ui.interact(&host.ui, layer_id, { .Clickable, .Draggable })
+	if layer_sig.dragging {
+		state.layer_pos_px += layer_sig.drag_delta_px
+		host.ui.desired_cursor = .Hand
+	} else if layer_sig.hovered {
+		host.ui.desired_cursor = .Hand
+	}
+	if ui.floating_col(&host.ui, layer_rect, { id_override = layer_id, flags = { .Clickable, .Draggable } }) {
+		if ui.layer_group(&host.ui, state.layer_opacity, base.radii_all(state.layer_clip_rad), .Col, {
+			id     = "layer_outer",
+			width  = ui.size_grow(),
+			height = ui.size_grow(),
+			style  = { fill_color = k.theme.isle, borders_px = base.borders_all(1), border_color = k.theme.edge },
+		}) {
+			// Full-bleed header banner (clipped smoothly to the outer layer's rounded corners!)
+			if ui.row(&host.ui, {
+				id          = "layer_banner",
+				width       = ui.size_grow(),
+				pad_lp      = { 14, 10 },
+				gap_lp      = 8,
+				cross_align = .Center,
+				style       = { fill_color = k.theme.lime },
+			}) {
+				kit.heading(k, "Offscreen Layer Group", 12.5)
+				kit.spacer(k)
+				kit.badge(k, "CLIP", .Accent)
+			}
+			if ui.col(&host.ui, { id = "layer_body", width = ui.size_grow(), height = ui.size_grow(), pad_lp = { 14, 10 }, gap_lp = 8 }) {
+				kit.mono(k, fmt.tprintf("alpha %.0f%%  clip %.0f lp", state.layer_opacity * 100.0, state.layer_clip_rad), .Secondary, 11.0)
+				// Nested child layer group fading independently inside the outer layer.
+				if ui.layer_group(&host.ui, 0.72, base.radii_all(10), .Row, {
+					id          = "layer_inner",
+					width       = ui.size_grow(),
+					pad_lp      = { 10, 8 },
+					gap_lp      = 8,
+					cross_align = .Center,
+					style       = { fill_color = k.theme.over, borders_px = base.borders_all(1), border_color = k.theme.edge },
+				}) {
+					kit.badge(k, "NESTED 72%", .Accent)
+					kit.label(k, "No overlap seams", .Secondary)
+				}
+			}
+		}
+	}
+
+	// 4. Bottom bar
 	pill_rect := base.Rect{ math.round(state.pill_pos_px.x), math.round(state.pill_pos_px.y), math.round(pill_w), math.round(pill_h) }
 	pill_id   := ui.id_from_string(&host.ui, "liquid_dock")
 	pill_sig  := ui.interact(&host.ui, pill_id, { .Clickable, .Draggable })
@@ -377,25 +438,36 @@ effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 }
 
 main :: proc() {
-	host: app.App
-	if !app.init(&host, { width = ui.size_lp(1200), height = ui.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
+	host := new(app.App)
+	if !app.init(host, { width = ui.size_lp(1200), height = ui.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
 		fmt.eprintln("demo_effects: app.init failed")
 		return
 	}
-	defer app.shutdown(&host)
+	when ODIN_OS != .JS {
+		defer {
+			app.shutdown(host)
+			free(host)
+		}
+	}
 
-	state := Effects_Demo_State{
-		backdrop_mode  = 0,
-		animate_bg     = true,
-		frost_blur_lp  = 11.0,
-		liquid_refract = 1.15,
-		glass_tint_a   = 0.32,
-		specular_a     = 0.72,
+	state := new(Effects_Demo_State)
+	when ODIN_OS != .JS {
+		defer free(state)
+	}
+	state^ = Effects_Demo_State{
+		backdrop_mode   = 0,
+		animate_bg      = true,
+		frost_blur_lp   = 11.0,
+		liquid_refract  = 1.15,
+		glass_tint_a    = 0.32,
+		specular_a      = 0.72,
 		corner_radius   = 18.0,
+		layer_opacity   = 0.82,
+		layer_clip_rad  = 22.0,
 		dark_glass      = true,
 		prev_dark_glass = true,
 	}
 	state.tex_photo, _ = gfx.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 
-	app.run(&host, &state, { frame = effects_frame })
+	app.run(host, state, { frame = effects_frame })
 }

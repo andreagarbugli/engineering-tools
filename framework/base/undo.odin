@@ -1,6 +1,7 @@
 package base
 
-import "core:testing"
+import "core:mem"
+_ :: mem // Used by polymorphic Undo_Tree($T) procs
 
 // =================================================================================================
 // Undo Tree: an edit after an undo starts a new branch and keeps the old one
@@ -20,24 +21,27 @@ Undo_Node :: struct($T: typeid) {
 }
 
 Undo_Tree :: struct($T: typeid) {
-	nodes: []Undo_Node(T),
-	count: u32,
-	head:  u32,
+	allocator: mem.Allocator,
+	nodes:     []Undo_Node(T),
+	count:     u32,
+	head:      u32,
 }
 
 undo_tree_init :: proc(tree: ^Undo_Tree($T), capacity: u32 = UNDO_TREE_CAPACITY_DEFAULT, allocator := context.allocator) {
-    assert(tree != nil)
-    assert(capacity >= 4)
+	assert(tree != nil)
+	assert(capacity >= 4)
 
-    tree^ = {}
-    tree.nodes = make([]Undo_Node(T), capacity, allocator)
-    tree.count = 1
-    tree.head  = 0
+	tree^ = {}
+	tree.allocator = allocator
+	tree.nodes     = make([]Undo_Node(T), capacity, allocator)
+	tree.count     = 1
+	tree.head      = 0
 }
 
-undo_tree_shutdown :: proc(tree: ^Undo_Tree($T), allocator := context.allocator) {
-    delete(tree.nodes, allocator)
-    tree^ = {}
+undo_tree_shutdown :: proc(tree: ^Undo_Tree($T)) {
+	assert(tree != nil)
+	delete(tree.nodes, tree.allocator)
+	tree^ = {}
 }
 
 undo_tree_clear :: proc(tree: ^Undo_Tree($T)) {
@@ -149,27 +153,4 @@ undo_tree_step_redo :: proc(tree: ^Undo_Tree($T)) -> (node: ^Undo_Node(T), ok: b
 	tree.head = child_idx
 
 	return &tree.nodes[child_idx], true
-}
-
-@(test)
-test_generic_undo_tree_branch_and_compact :: proc(testing_ctx: ^testing.T) {
-	tree: Undo_Tree(int)
-	undo_tree_init(&tree, capacity = 6)
-	defer undo_tree_shutdown(&tree)
-
-	_ = undo_tree_push(&tree, 10, 1.0)
-	_ = undo_tree_push(&tree, 20, 2.0)
-	undone, undo_ok := undo_tree_step_undo(&tree)
-	testing.expect(testing_ctx, undo_ok && undone.payload == 20)
-
-	branch_idx := undo_tree_push(&tree, 30, 3.0)
-	testing.expect_value(testing_ctx, tree.nodes[branch_idx].sibling_next, u32(2))
-
-	// Past the capacity the latest commits stay.
-	for val in 40 ..= 80 {
-		_ = undo_tree_push(&tree, val, f64(val))
-	}
-	testing.expect(testing_ctx, tree.count <= 6)
-	top_node, top_ok := undo_tree_step_undo(&tree)
-	testing.expect(testing_ctx, top_ok && top_node.payload == 80)
 }

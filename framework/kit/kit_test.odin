@@ -1,3 +1,4 @@
+#+build !js
 package kit
 
 import "core:fmt"
@@ -538,9 +539,118 @@ test_search_keeps_every_key :: proc(t: ^testing.T) {
 
 @(test)
 test_text_marks_do_not_overlap :: proc(t: ^testing.T) {
-    ranges, count := text_mark_ranges("Axis_0042", "42 0 004 axis")
+    ranges, count, matched := text_mark_ranges("Axis_0042", "42 0 004 axis")
+    testing.expect(t, matched)
     testing.expect_value(t, count, 3)
     testing.expect_value(t, ranges[0], [2]int{ 0, 4 })
     testing.expect_value(t, ranges[1], [2]int{ 5, 8 }) // 004, with the 0 inside it
     testing.expect_value(t, ranges[2], [2]int{ 8, 9 }) // What is left of 42
+}
+
+@(test)
+test_ui_layer_group_nested_passes_and_zero_opacity_culling :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+
+    prims: base.Prim_Buffer
+    base.prim_init(&prims, 64)
+    defer base.prim_shutdown(&prims)
+    rig.ui.prims = &prims
+
+    k := rig_begin(rig)
+    ctx := k.ui
+    if ui.layer_group(ctx, 0.5, base.radii_all(8), .Col, { id = "outer", width = ui.size_lp(200), height = ui.size_lp(120), style = { fill_color = k.theme.isle } }) {
+        if ui.layer_group(ctx, 0.25, {}, .Col, { id = "inner", width = ui.size_lp(80), height = ui.size_lp(40), style = { fill_color = k.theme.lime } }) {
+            if ui.box(ctx, .Col, { id = "nested_leaf", width = ui.size_lp(40), height = ui.size_lp(20), style = { fill_color = k.theme.over } }) {}
+        }
+    }
+    if ui.layer_group(ctx, 0.0, {}, .Col, { id = "hidden", width = ui.size_lp(100), height = ui.size_lp(40), style = { fill_color = k.theme.over } }) {
+        if ui.box(ctx, .Col, { id = "culled_leaf", width = ui.size_lp(40), height = ui.size_lp(20), style = { fill_color = k.theme.over } }) {}
+    }
+    _ = rig_end(rig)
+
+    passes := base.prim_layer_passes(&prims)
+    testing.expect_value(t, len(passes), 2)
+    // Pass 0 is outer (parent -1), Pass 1 is inner (parent 0). Hidden 0% group creates no pass.
+    testing.expect_value(t, passes[0].parent_pass, i16(-1))
+    testing.expect_value(t, passes[1].parent_pass, i16(0))
+    testing.expect(t, abs(passes[0].opacity - 0.5) < 0.01 && passes[0].radii_px == base.radii_all(8))
+    testing.expect(t, abs(passes[1].opacity - 0.25) < 0.01)
+    // Root has 1 composite placeholder for outer; outer has its rect + 1 composite placeholder for inner.
+    testing.expect_value(t, len(base.prim_root_slice(&prims)), 1)
+    testing.expect_value(t, passes[0].prim_count, u32(2))
+    testing.expect_value(t, passes[1].prim_count, u32(2)) // Inner background + nested_leaf
+}
+
+@(test)
+test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
+    state: Code_Editor_State
+    code_editor_init(&state, "")
+    defer code_editor_shutdown(&state)
+
+    // Fast typing is one step. A space or a pause starts the next one.
+    Typed :: struct { text: string, now_ms: f64 }
+    for typed, byte_idx in ([?]Typed{ { "h", 100 }, { "i", 140 }, { " ", 180 }, { "y", 1200 }, { "o", 1250 } }) {
+        code_apply_edit(&state, byte_idx, byte_idx, typed.text, coalesce = true, now_ms = typed.now_ms)
+    }
+    for expected in ([?]string{ "hi ", "hi", "" }) {
+        testing.expect(t, code_undo_step(&state, false))
+        testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), expected)
+    }
+    testing.expect(t, code_undo_step(&state, true))
+    testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), "hi")
+}
+
+@(test)
+test_code_editor_undo_stops_at_overwritten_text :: proc(t: ^testing.T) {
+    state: Code_Editor_State
+    code_editor_init(&state, "ABCDEFGHIJ")
+    defer code_editor_shutdown(&state)
+    delete(state.undo_slab, state.allocator)
+    state.undo_slab = make([]u8, 24, state.allocator)
+
+    code_apply_edit(&state, 0, 10, "")
+    code_apply_edit(&state, 0, 0, "0123456789")
+    code_apply_edit(&state, 10, 10, "XXXXXXXXXXXX") // Wraps around, over the first edit's text
+
+    for expected in ([?]string{ "0123456789", "" }) {
+        testing.expect(t, code_undo_step(&state, false))
+        testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), expected)
+    }
+    head := state.undo.head
+    testing.expect(t, !code_undo_step(&state, false))
+    testing.expect(t, state.undo.head == head && base.text_buffer_len(&state.buf) == 0)
+}
+
+@(test)
+test_kit_list_range :: proc(testing_ctx: ^testing.T) {
+    empty_range := list_range_compute(0, 400, 0, 24)
+    testing.expect_value(testing_ctx, empty_range.first_row, 0)
+    testing.expect_value(testing_ctx, empty_range.last_row, 0)
+
+    // 120,000 px / 24 px = row 5000
+    mid_range := list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
+    testing.expect_value(testing_ctx, mid_range.first_row, 4998)
+    testing.expect_value(testing_ctx, mid_range.last_row, 5013)
+    testing.expect_value(testing_ctx, mid_range.top_spacer_lp, f32(4998 * 24))
+    testing.expect_value(testing_ctx, mid_range.bot_spacer_lp, f32((10_000 - 5013) * 24))
+}
+
+// WCAG AA for every enabled control.
+@(test)
+test_theme_control_text_contrast :: proc(testing_ctx: ^testing.T) {
+    themes := [2]Theme{ theme_make_dark(), theme_make_light() }
+    for &theme in themes {
+        for states, role in theme.controls {
+            for surface, state in states {
+                if state == .Disabled do continue
+                fills := [3]base.Color{ surface.fill, surface.fill_mid, surface.fill_end }
+                for fill in fills {
+                    behind := fill if base.color_alpha(fill) > 0 else (theme.menu if role == .Item else theme.isle)
+                    ratio  := base.color_contrast(surface.text, behind)
+                    testing.expectf(testing_ctx, ratio >= THEME_TEXT_CONTRAST_MIN, "%v / %v: text contrast is only %.2f", role, state, ratio)
+                }
+            }
+        }
+    }
 }

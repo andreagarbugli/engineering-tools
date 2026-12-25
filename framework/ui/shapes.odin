@@ -12,8 +12,19 @@ Quad_Edges :: bit_set[Quad_Edge; u16]
 LINE_DASH_COUNT_MAX :: 2048
 LINE_MITER_MAX      :: f32(4) // Sharper corners of a line are cut off
 
+@(private = "file", require_results)
+quad_visible :: proc(a, b, c, d: [2]f32, clip_px: [4]f32) -> bool {
+    if clip_px.z <= clip_px.x || clip_px.w <= clip_px.y do return true
+    min_x := min(min(a.x, b.x), min(c.x, d.x)) - base.QUAD_CORNER_REACH_PX
+    max_x := max(max(a.x, b.x), max(c.x, d.x)) + base.QUAD_CORNER_REACH_PX
+    min_y := min(min(a.y, b.y), min(c.y, d.y)) - base.QUAD_CORNER_REACH_PX
+    max_y := max(max(a.y, b.y), max(c.y, d.y)) + base.QUAD_CORNER_REACH_PX
+    return max_x > clip_px.x && min_x < clip_px.z && max_y > clip_px.y && min_y < clip_px.w
+}
+
 // Corners in order around the shape, c == d for a triangle. An edge that a neighbour shares goes in `joined`: it stays hard.
 draw_quad :: proc(ctx: ^State, a, b, c, d: [2]f32, color: base.Color, clip_px: [4]f32 = {}, joined: Quad_Edges = {}) {
+    if !quad_visible(a, b, c, d, clip_px) do return
     push_primitive(ctx, base.Primitive_Instance{
         pos_px     = a,
         size_px    = b,
@@ -32,8 +43,11 @@ draw_line :: proc(ctx: ^State, a, b: [2]f32, width_px: f32, color: base.Color, c
     along := (b - a) / length_px
     side  := [2]f32{ -along.y, along.x } * width_px * 0.5
 
-    period_px := dash_px + gap_px if dash_px > 0 else length_px
-    piece_px  := dash_px          if dash_px > 0 else length_px
+    if !quad_visible(a - side, b - side, b + side, a + side, clip_px) do return
+
+    period_px := dash_px + max(gap_px, 0) if dash_px > 0 else length_px
+    if period_px <= 0 do return
+    piece_px  := dash_px if dash_px > 0 else length_px
     count     := min(int(math.ceil(length_px / period_px)), LINE_DASH_COUNT_MAX)
     for idx in 0 ..< count {
         from := a + along * (f32(idx) * period_px)

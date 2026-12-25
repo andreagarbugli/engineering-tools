@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:math"
 import "core:strconv"
 import "core:strings"
+_ :: strconv; _ :: strings // Used by polymorphic slider/field procs
 import "core:time"
 import "../base"
 import "../font"
@@ -198,9 +199,9 @@ control_style :: proc(
 @(private = "file")
 pop_container :: proc(k: Kit, _: ui.Box_Desc, _: runtime.Source_Code_Location, entered: bool) {
     if !entered do return
-    box_idx := k.ui.parent_stack[k.ui.parent_depth - 1]
-    box_id  := k.ui.boxes[box_idx].id
-    flags   := k.ui.boxes[box_idx].flags
+    box    := ui.current_box(k.ui)
+    box_id := box.id
+    flags  := box.flags
     ui.pop_parent(k.ui)
 
     if (.Scroll_Y in flags || .Scroll_X in flags) && .Hide_Scrollbars not_in flags {
@@ -665,8 +666,10 @@ int_field :: proc(
 ) -> (changed: bool) where intrinsics.type_is_integer(T) {
     assert(value != nil)
     // i128 holds every integer type, so "-1" or 20 digits are out of range instead of wrapping.
+    val_buf: [NUMBER_TEXT_MAX]u8
+    display := fmt.bprintf(val_buf[:], "%d", value^)
     committed, parsed := number_field_raw(
-        k, id_str, fmt.tprintf("%d", value^), "0", unit, width, loc, i128(min_val), i128(max_val),
+        k, id_str, display, "0", unit, width, loc, i128(min_val), i128(max_val),
         proc(text: string) -> (i128, bool) { return strconv.parse_i128(text) },
     )
     if committed && T(parsed) != value^ {
@@ -714,7 +717,8 @@ number_field_raw :: proc(
     min_val, max_val: $W,
     parse:            proc(text: string) -> (W, bool),
 ) -> (committed: bool, value: W) {
-    if ui.row(k.ui, { id = fmt.tprintf("%s_row", id_str), width = width, gap_lp = 6, cross_align = .Center }, loc) {
+    row_id := ui.id_from_int(k.ui, id_str, 0x4E46, loc) if len(id_str) > 0 else ui.id_from_string(k.ui, "", loc)
+    if ui.row(k.ui, { id_override = row_id, width = width, gap_lp = 6, cross_align = .Center }, loc) {
         res, _ := text_field_raw(k, id_str, display, placeholder, k.fonts[.Mono], ui.size_grow(), false, NUMBER_TEXT_MAX, loc)
         if res.editing || res.committed {
             parsed, ok := parse(strings.trim_space(res.text))
@@ -1209,7 +1213,8 @@ slider :: proc(
     min_f := f64(min_val)
     max_f := f64(max_val)
 
-    if ui.row(ctx, { id = fmt.tprintf("%s_row", id_str), width = width, height = ui.size_lp(22), gap_lp = 8, cross_align = .Center }, loc) {
+    row_id := ui.id_from_int(ctx, id_str, 0x511D, loc) if len(id_str) > 0 else ui.id_from_string(ctx, "", loc)
+    if ui.row(ctx, { id_override = row_id, width = width, height = ui.size_lp(22), gap_lp = 8, cross_align = .Center }, loc) {
         // The whole row takes the mouse, not only the 6 px line.
         flags := ui.Box_Flags{ .Clickable, .Draggable, .Focusable }
         id    := ui.id_from_string(ctx, id_str, loc)
@@ -1253,17 +1258,32 @@ slider :: proc(
         })
         default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
         active_fmt  := format if len(format) > 0 else default_fmt
-        // Fixed: a longer number must not move the track under the mouse.
-        font_px    := theme.text_lp[.Small] * scale
-        value_w_px := max(
-            value_w_lp * scale,
-            ui.measure_text(ctx, font_px, fmt.tprintf(active_fmt, min_val), k.fonts[.Mono]).x,
-            ui.measure_text(ctx, font_px, fmt.tprintf(active_fmt, max_val), k.fonts[.Mono]).x,
-        )
-        if ui.row(ctx, { id = "__svalue", width = ui.size_lp(math.ceil(value_w_px) / scale) }) {
-            ui.spacer(ctx)
-            mono_f(k, active_fmt, value^, tone = .Primary if sig.active else .Secondary)
+        val_buf: [NUMBER_TEXT_MAX]u8
+        val_str     := fmt.bprintf(val_buf[:], active_fmt, value^)
+        font_lp     := theme.text_lp[.Small]
+        val_width_lp := value_w_lp
+        if val_width_lp <= 0 {
+            min_buf, max_buf: [NUMBER_TEXT_MAX]u8
+            font_px := font_lp * scale
+            w_px    := max(
+                ui.measure_text(ctx, font_px, fmt.bprintf(min_buf[:], active_fmt, min_val), k.fonts[.Mono]).x,
+                ui.measure_text(ctx, font_px, fmt.bprintf(max_buf[:], active_fmt, max_val), k.fonts[.Mono]).x,
+            )
+            val_width_lp = math.ceil(w_px) / scale
         }
+        _ = ui.push_box(ctx, {
+            id    = ui.id_from_string(ctx, "__svalue"),
+            flags = { .Draw_Text },
+            size  = { ui.size_lp(val_width_lp), ui.size_lp(22) },
+            text  = val_str,
+            style = ui.Box_Style{
+                font_id        = k.fonts[.Mono],
+                font_size_lp   = font_lp,
+                text_vcentered = true,
+                text_right     = true,
+                text_color     = tone_color(theme, .Primary if sig.active else .Secondary),
+            },
+        })
     }
     return changed
 }
@@ -1316,14 +1336,16 @@ drag :: proc(
 
     default_fmt := "%d" when intrinsics.type_is_integer(T) else "%.2f"
     active_fmt  := format if len(format) > 0 else default_fmt
-    formatted   := fmt.tprintf(active_fmt, value^)
+    val_buf, full_buf: [NUMBER_TEXT_MAX]u8
+    formatted   := fmt.bprintf(val_buf[:], active_fmt, value^)
+    display_str := formatted if len(unit) == 0 else fmt.bprintf(full_buf[:], "%s %s", formatted, unit)
     _ = ui.push_box(ctx, {
         id     = id,
         flags  = flags | { .Draw_Background, .Draw_Border, .Draw_Text, .Clip_Children } | ({ .Focus_Ring } if sig.focus_visible else {}),
         size   = { width, ui.size_lp(theme.control_h_lp[.Md]) },
         pad_lp = { 8, 0 },
         style  = style,
-        text   = formatted if len(unit) == 0 else fmt.tprintf("%s %s", formatted, unit),
+        text   = display_str,
     })
     return changed
 }
@@ -1441,16 +1463,19 @@ tooltip_show :: proc(k: Kit) {
     if is_cut do tooltip_offer(ctx, tip.cut_id, tip.cut_rect, base.text_buf_str(&tip.cut_text))
 
     if tip.id != tip.timed_id {
-        is_warm     := time.duration_milliseconds(time.tick_since(tip.shown_at)) < TOOLTIP_WARM_MS
-        tip.timed_id  = tip.id
-        tip.wait_s    = TOOLTIP_DELAY_S if is_warm else 0
-        tip.muted     = false
+        is_warm       := time.duration_milliseconds(time.tick_since(tip.shown_at)) < TOOLTIP_WARM_MS
+        tip.timed_id   = tip.id
+        tip.wait_s     = TOOLTIP_DELAY_S if is_warm else 0
+        tip.wait_start = time.tick_now()
+        tip.muted      = false
     }
     if ctx.active_id != base.ID_NIL do tip.muted = true // Also while something is dragged over it
     if tip.id == base.ID_NIL || tip.muted do return
     tip.wait_s += ctx.dt_s
-    if tip.wait_s < TOOLTIP_DELAY_S {
-        ctx.animating = true
+    elapsed_s  := max(tip.wait_s, f32(time.duration_seconds(time.tick_since(tip.wait_start))))
+    if elapsed_s < TOOLTIP_DELAY_S {
+        remain_ms := u32(math.ceil((TOOLTIP_DELAY_S - elapsed_s) * 1000.0))
+        ui.request_wakeup_ms(ctx, max(remain_ms, 1))
         return
     }
     tip.shown_at = time.tick_now()
@@ -1498,8 +1523,9 @@ icon :: proc(
     icon:         font.Icon,
     icon_size_lp: f32  = 15.0,
     tone:         Tone = .Secondary,
+    loc           := #caller_location,
 ) {
-    icon_color(k, icon, icon_size_lp, tone_color(k.theme, tone))
+    icon_color(k, icon, icon_size_lp, tone_color(k.theme, tone), loc)
 }
 
 icon_color :: proc(
@@ -1507,10 +1533,11 @@ icon_color :: proc(
     icon:         font.Icon,
     icon_size_lp: f32,
     color:        base.Color,
+    loc           := #caller_location,
 ) {
     box_size := max(icon_size_lp, 12.0)
     _ = ui.push_box(k.ui, {
-        id    = ui.id_from_int(k.ui, "__ico", int(icon)),
+        id    = ui.id_from_string(k.ui, "", loc),
         flags = { .Draw_Text },
         size  = { ui.size_lp(box_size), ui.size_lp(box_size) },
         text  = font.icon_str(icon),

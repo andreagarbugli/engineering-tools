@@ -109,13 +109,16 @@ tree_indent :: proc(
 	theme := k.theme
 	ctx   := k.ui
 	if depth > 0 {
-		guides := new(Tree_Guides, context.temp_allocator)
-		guides^ = {
-			color        = base.color_with_alpha(theme.dim, 80), // Shows on the selected row too
-			active_color = base.color_with_alpha(theme.lime_line, 170),
-			step_lp      = step_lp,
-			level_count  = i32(depth) if has_guides else 0,
-			active_level = active_level,
+		guides: ^Tree_Guides
+		if has_guides {
+			guides = new(Tree_Guides, context.temp_allocator)
+			guides^ = {
+				color        = base.color_with_alpha(theme.dim, 80), // Shows on the selected row too
+				active_color = base.color_with_alpha(theme.lime_line, 170),
+				step_lp      = step_lp,
+				level_count  = i32(depth),
+				active_level = active_level,
+			}
 		}
 		// The row adds a gap after it.
 		_ = ui.push_box(
@@ -123,7 +126,7 @@ tree_indent :: proc(
 			{
 				id               = ui.id_from_string(ctx, "__indent"),
 				size             = {ui.size_lp(max(f32(depth) * step_lp - TREE_GAP_LP, 0)), ui.size_lp(row_h_lp)},
-				custom_draw      = tree_guides_draw,
+				custom_draw      = tree_guides_draw if guides != nil else nil,
 				custom_draw_data = guides,
 			},
 		)
@@ -201,7 +204,7 @@ tree_cell :: proc(
 		toggled = tree_indent(k, row.depth, row.flags, state.active_row_h_lp)
 		tree_icon_and_label(k, row, state.active_row_h_lp, k.fonts[.Body], tone_color(k.theme, tone), find)
 	}
-	if toggled do k.ui.focus_id = state.body_id
+	if toggled do ui.set_focus(k.ui, state.body_id)
 	return toggled
 }
 
@@ -252,7 +255,7 @@ tree :: proc(
 	indent_step_lp := desc.indent_step_lp if desc.indent_step_lp > 0 else TREE_STEP_LP
 
 	if scroll_col(k, {id = id_str, width = ui.size_grow(), height = ui.size_grow()}, loc) {
-		scroll_id := ctx.boxes[ctx.parent_stack[ctx.parent_depth - 1]].id
+		scroll_id := ui.current_box_id(ctx)
 		visible_range := list_range(ctx, scroll_id, len(rows), row_height_lp)
 		has_focus     := len(rows) > 0 && ui.focusable(ctx, scroll_id)
 
@@ -277,7 +280,7 @@ tree :: proc(
 			row_signal  := ui.interact(ctx, row_id, {.Clickable})
 			if row_signal.clicked {
 				result.clicked_id = row.id
-				ctx.focus_id      = scroll_id
+				ui.set_focus(ctx, scroll_id)
 				if .Full_Row_Toggle in desc.flags && .HasChildren in row.flags {
 					result.toggled_id = row.id
 				}
@@ -314,7 +317,7 @@ tree :: proc(
 				active_level := group_level if row_idx >= group_first && row_idx < group_last else -1
 				if tree_indent(k, row.depth, row.flags, row_height_lp, indent_step_lp, .Hide_Guides not_in desc.flags, active_level) {
 					result.toggled_id = row.id
-					ctx.focus_id      = scroll_id
+					ui.set_focus(ctx, scroll_id)
 				}
 				is_parent   := .HasChildren in row.flags
 				label_font  := k.fonts[.Strong] if is_selected || is_parent else k.fonts[.Body]
@@ -323,16 +326,16 @@ tree :: proc(
 
 				if len(row.badge) > 0 && has_badge_room {
 					mono(k, row.badge, .Dim, theme.text_lp[.Caption])
-				}
-				// Room for the scrollbar, or it covers the badges.
-				if ctx.scrollbar_mode != .Gutter {
-					_ = ui.push_box(
-						ctx,
-						{
-							id   = ui.id_from_string(ctx, "__scroll_pad"),
-							size = {ui.size_lp(ui.metric_scrollbar_gutter_lp(theme.metrics)), ui.size_lp(1)},
-						},
-					)
+					// Room for the scrollbar, or it covers the badges.
+					if ctx.scrollbar_mode != .Gutter {
+						_ = ui.push_box(
+							ctx,
+							{
+								id   = ui.id_from_string(ctx, "__scroll_pad"),
+								size = {ui.size_lp(ui.metric_scrollbar_gutter_lp(theme.metrics)), ui.size_lp(1)},
+							},
+						)
+					}
 				}
 			}
 		}
@@ -361,7 +364,21 @@ tree_navigate :: proc(k: Kit, state: ^Table_State, rows: []Tree_Row, selected_id
 }
 
 @(private = "file")
+tree_has_key_press :: proc(events: ^base.Event_Queue) -> bool {
+	if events == nil || events.head == events.tail do return false
+	mask := u32(base.EVENT_CAPACITY - 1)
+	for event_idx := events.head; event_idx != events.tail; event_idx += 1 {
+		ev := &events.items[event_idx & mask]
+		if !ev.consumed && ev.kind == .Key && ev.is_down do return true
+	}
+	return false
+}
+
+@(private = "file")
 tree_keys :: proc(ctx: ^ui.State, scroll_id: base.Id, rows: []Tree_Row, selected_id: u64, row_h_lp: f32, result: ^Tree_Result) {
+	// Fast O(1) idle exit: do not scan 100k rows on every mouse move / animation frame.
+	if !tree_has_key_press(ctx.events) do return
+
 	cur_idx := ui.INDEX_NONE
 	for row, row_idx in rows {
 		if row.id == selected_id {

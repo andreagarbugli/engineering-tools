@@ -1,8 +1,7 @@
+#+build windows
 package gfx
 
 import "core:fmt"
-import "core:image"
-import "core:image/png"
 import "core:math"
 import "core:mem"
 import w32 "core:sys/windows"
@@ -16,18 +15,35 @@ import "../platform"
 // D3D11 Backend
 // =================================================================================================
 
+when GFX_BACKEND == "d3d11" {
+
 @(private = "file")
-PRIM_VS_BYTECODE :: #load("../../build/prim_vs.cso")
+PRIM_VS_BYTECODE          :: #load("../../build/prim_vs.cso")
 @(private = "file")
-PRIM_PS_BYTECODE :: #load("../../build/prim_ps.cso")
-GPU_TIMER_SLOTS  :: 3
-RELEASE_WAIT_MS  :: 20
+PRIM_PS_BYTECODE          :: #load("../../build/prim_ps.cso")
+@(private = "file")
+PRIM_GLASS_PS_BYTECODE    :: #load("../../build/prim_glass_ps.cso")
+@(private = "file")
+PRIM_FS_VS_BYTECODE       :: #load("../../build/prim_fs_vs.cso")
+@(private = "file")
+PRIM_KAWASE_DOWN_BYTECODE :: #load("../../build/prim_kawase_down_ps.cso")
+@(private = "file")
+PRIM_KAWASE_UP_BYTECODE   :: #load("../../build/prim_kawase_up_ps.cso")
+GPU_TIMER_SLOTS           :: 3
+RELEASE_WAIT_MS           :: 20
+SCENE_TEX_BUCKET_PX       :: i32(256)
+LAYER_POOL_CAPACITY       :: 8
+LAYER_TEX_BUCKET_PX       :: i32(256)
+LAYER_SLOT_BASE           :: u16(TEXTURE_CAPACITY) // Reserved internal slots [256..263] for pooled offscreen layers
+#assert(int(LAYER_SLOT_BASE) + LAYER_POOL_CAPACITY < int(TEXTURE_SLOT_SCENE))
 
 @(private = "file")
 Frame_Constants :: struct {
-    viewport_size_px: [2]f32,
-    text_gamma:       f32,
-    instance_offset:  u32,
+    viewport_size_px:   [2]f32,
+    text_gamma:         f32,
+    instance_offset:    u32,
+    scene_size_px:      [2]f32,
+    viewport_origin_px: [2]f32,
 }
 #assert(size_of(Frame_Constants) % 16 == 0)
 
@@ -37,6 +53,16 @@ D3D11_Timer_Slot :: struct {
     start:     ^d3d11.IQuery,
     end:       ^d3d11.IQuery,
     in_flight: bool,
+}
+
+@(private = "file")
+D3D11_Layer_Target :: struct {
+    texture:   ^d3d11.ITexture2D,
+    srv:       ^d3d11.IShaderResourceView,
+    rtv:       ^d3d11.IRenderTargetView,
+    width_px:  i32,
+    height_px: i32,
+    in_use:    bool,
 }
 
 @(private = "file")
@@ -63,6 +89,10 @@ _State :: struct {
 
     prim_vertex_shader:      ^d3d11.IVertexShader,
     prim_pixel_shader:       ^d3d11.IPixelShader,
+    prim_glass_pixel_shader: ^d3d11.IPixelShader,
+    fs_vertex_shader:        ^d3d11.IVertexShader,
+    kawase_down_ps:          ^d3d11.IPixelShader,
+    kawase_up_ps:            ^d3d11.IPixelShader,
     primitives_buffer:       ^d3d11.IBuffer,
     primitives_shader_view:  ^d3d11.IShaderResourceView,
     primitives_room:         u32, // What fits now, up to primitives_capacity
@@ -86,13 +116,19 @@ _State :: struct {
     offscreen_w_px:          i32,
     offscreen_h_px:          i32,
 
-    // Made by the first frame with glass
+    // Made by the first frame with glass (plus half-res Dual Kawase ping-pong targets)
     scene_tex:               ^d3d11.ITexture2D,
     scene_srv:               ^d3d11.IShaderResourceView,
     scene_w_px:              i32,
     scene_h_px:              i32,
+    blur_tex:                [2]^d3d11.ITexture2D,
+    blur_srv:                [2]^d3d11.IShaderResourceView,
+    blur_rtv:                [2]^d3d11.IRenderTargetView,
+    blur_w_px:               i32,
+    blur_h_px:               i32,
 
     textures:                [TEXTURE_CAPACITY]D3D11_Texture_Slot,
+    layer_pool:              [LAYER_POOL_CAPACITY]D3D11_Layer_Target,
     linear_sampler:          ^d3d11.ISamplerState,
 }
 
@@ -154,10 +190,14 @@ ensure_offscreen :: proc(rhi: ^State, width_px, height_px: i32) {
         BindFlags  = { .RENDER_TARGET },
     }
     hr := rhi.device->CreateTexture2D(&tex_desc, nil, &rhi.offscreen_tex)
-    assert(hr >= 0)
-
-    hr = rhi.device->CreateRenderTargetView(rhi.offscreen_tex, nil, &rhi.offscreen_rtv)
-    assert(hr >= 0)
+    if hr >= 0 do hr = rhi.device->CreateRenderTargetView(rhi.offscreen_tex, nil, &rhi.offscreen_rtv)
+    if !check(rhi, hr) {
+        if rhi.offscreen_rtv != nil do rhi.offscreen_rtv->Release()
+        if rhi.offscreen_tex != nil do rhi.offscreen_tex->Release()
+        rhi.offscreen_rtv, rhi.offscreen_tex = nil, nil
+        assert(rhi.device_lost, "offscreen render target creation failed")
+        return
+    }
 
     rhi.offscreen_w_px = width_px
     rhi.offscreen_h_px = height_px
@@ -165,21 +205,224 @@ ensure_offscreen :: proc(rhi: ^State, width_px, height_px: i32) {
 
 @(private = "file")
 release_scene_copy :: proc(rhi: ^State) {
+    for i in 0 ..< 2 {
+        if rhi.blur_rtv[i] != nil do rhi.blur_rtv[i]->Release()
+        if rhi.blur_srv[i] != nil do rhi.blur_srv[i]->Release()
+        if rhi.blur_tex[i] != nil do rhi.blur_tex[i]->Release()
+        rhi.blur_rtv[i], rhi.blur_srv[i], rhi.blur_tex[i] = nil, nil, nil
+    }
+    rhi.blur_w_px, rhi.blur_h_px = 0, 0
     if rhi.scene_srv != nil do rhi.scene_srv->Release()
     if rhi.scene_tex != nil do rhi.scene_tex->Release()
     rhi.scene_srv, rhi.scene_tex   = nil, nil
     rhi.scene_w_px, rhi.scene_h_px = 0, 0
 }
 
-// Copies `region_px` of `rtv` into the scene copy.
 @(private = "file")
-copy_scene :: proc(rhi: ^State, rtv: ^d3d11.IRenderTargetView, region_px: [4]f32, width_px, height_px: i32) {
-    if rhi.scene_tex == nil || rhi.scene_w_px != width_px || rhi.scene_h_px != height_px {
+release_layer_pool :: proc(rhi: ^State) {
+    for &slot in rhi.layer_pool {
+        if slot.rtv != nil     do slot.rtv->Release()
+        if slot.srv != nil     do slot.srv->Release()
+        if slot.texture != nil do slot.texture->Release()
+        slot = {}
+    }
+}
+
+@(private = "file", require_results)
+acquire_layer_target :: proc(rhi: ^State, min_w_px, min_h_px: i32) -> (pool_idx: int, ok: bool) {
+    want_w := max(((min_w_px + LAYER_TEX_BUCKET_PX - 1) / LAYER_TEX_BUCKET_PX) * LAYER_TEX_BUCKET_PX, LAYER_TEX_BUCKET_PX)
+    want_h := max(((min_h_px + LAYER_TEX_BUCKET_PX - 1) / LAYER_TEX_BUCKET_PX) * LAYER_TEX_BUCKET_PX, LAYER_TEX_BUCKET_PX)
+
+    // Prefer an existing free target that already fits to avoid GPU reallocation.
+    best_idx := -1
+    for &slot, idx in rhi.layer_pool {
+        if slot.in_use do continue
+        if slot.texture != nil && slot.width_px >= min_w_px && slot.height_px >= min_h_px {
+            slot.in_use = true
+            return idx, true
+        }
+        if best_idx < 0 do best_idx = idx
+    }
+    if best_idx < 0 do return -1, false
+
+    slot := &rhi.layer_pool[best_idx]
+    if slot.rtv != nil     do slot.rtv->Release()
+    if slot.srv != nil     do slot.srv->Release()
+    if slot.texture != nil do slot.texture->Release()
+    slot^ = {}
+
+    tex_desc := d3d11.TEXTURE2D_DESC{
+        Width      = u32(want_w),
+        Height     = u32(want_h),
+        MipLevels  = 1,
+        ArraySize  = 1,
+        Format     = .R8G8B8A8_UNORM,
+        SampleDesc = { Count = 1 },
+        Usage      = .DEFAULT,
+        BindFlags  = { .SHADER_RESOURCE, .RENDER_TARGET },
+    }
+    hr := rhi.device->CreateTexture2D(&tex_desc, nil, &slot.texture)
+    if hr >= 0 do hr = rhi.device->CreateShaderResourceView(slot.texture, nil, &slot.srv)
+    if hr >= 0 do hr = rhi.device->CreateRenderTargetView(slot.texture, nil, &slot.rtv)
+    if !check(rhi, hr) {
+        if slot.rtv != nil     do slot.rtv->Release()
+        if slot.srv != nil     do slot.srv->Release()
+        if slot.texture != nil do slot.texture->Release()
+        slot^ = {}
+        return -1, false
+    }
+    slot.width_px  = want_w
+    slot.height_px = want_h
+    slot.in_use    = true
+    return best_idx, true
+}
+
+// Runs 2-pass half-res Dual Kawase blur on `scene_tex` over `region_px`, leaving blurred output in `blur_srv[1]`.
+@(private = "file")
+kawase_blur_scene :: proc(
+    rhi:            ^State,
+    caller_rtv:     ^d3d11.IRenderTargetView,
+    x0, y0, x1, y1: i32,
+    width_px:       i32,
+    height_px:      i32,
+    blur_radius_px: f32,
+) {
+    want_w := max(rhi.scene_w_px / 2, 1)
+    want_h := max(rhi.scene_h_px / 2, 1)
+    if rhi.blur_tex[0] == nil || rhi.blur_w_px != want_w || rhi.blur_h_px != want_h {
+        for i in 0 ..< 2 {
+            if rhi.blur_rtv[i] != nil do rhi.blur_rtv[i]->Release()
+            if rhi.blur_srv[i] != nil do rhi.blur_srv[i]->Release()
+            if rhi.blur_tex[i] != nil do rhi.blur_tex[i]->Release()
+            rhi.blur_rtv[i], rhi.blur_srv[i], rhi.blur_tex[i] = nil, nil, nil
+
+            tex_desc := d3d11.TEXTURE2D_DESC{
+                Width      = u32(want_w),
+                Height     = u32(want_h),
+                MipLevels  = 1,
+                ArraySize  = 1,
+                Format     = .R8G8B8A8_UNORM,
+                SampleDesc = { Count = 1 },
+                Usage      = .DEFAULT,
+                BindFlags  = { .SHADER_RESOURCE, .RENDER_TARGET },
+            }
+            hr := rhi.device->CreateTexture2D(&tex_desc, nil, &rhi.blur_tex[i])
+            if hr >= 0 do hr = rhi.device->CreateShaderResourceView(rhi.blur_tex[i], nil, &rhi.blur_srv[i])
+            if hr >= 0 do hr = rhi.device->CreateRenderTargetView(rhi.blur_tex[i], nil, &rhi.blur_rtv[i])
+            if !check(rhi, hr) {
+                assert(rhi.device_lost, "kawase blur target creation failed")
+                return
+            }
+        }
+        rhi.blur_w_px = want_w
+        rhi.blur_h_px = want_h
+    }
+
+    // Unbind t2/t3 before writing to blur_rtv[0..1].
+    null_srvs := [2]^d3d11.IShaderResourceView{ nil, nil }
+    rhi.device_context->PSSetShaderResources(2, 2, &null_srvs[0])
+
+    kawase_offset := max(blur_radius_px * 0.25, 1.0)
+    uv_max_scene  := [2]f32{ (f32(width_px) - 0.5) / f32(rhi.scene_w_px), (f32(height_px) - 0.5) / f32(rhi.scene_h_px) }
+
+    blur_vp := d3d11.VIEWPORT{
+        TopLeftX = 0, TopLeftY = 0,
+        Width = f32(want_w), Height = f32(want_h),
+        MinDepth = 0, MaxDepth = 1,
+    }
+    pad_half_up   := i32(math.ceil(blur_radius_px * 0.5)) + 4
+    pad_half_down := pad_half_up + i32(math.ceil(kawase_offset)) + 2
+    blur_scissor_down := d3d11.RECT{
+        left   = clamp(x0 / 2 - pad_half_down, 0, want_w),
+        top    = clamp(y0 / 2 - pad_half_down, 0, want_h),
+        right  = clamp((x1 + 1) / 2 + pad_half_down, 0, want_w),
+        bottom = clamp((y1 + 1) / 2 + pad_half_down, 0, want_h),
+    }
+    blur_scissor_up := d3d11.RECT{
+        left   = clamp(x0 / 2 - pad_half_up, 0, want_w),
+        top    = clamp(y0 / 2 - pad_half_up, 0, want_h),
+        right  = clamp((x1 + 1) / 2 + pad_half_up, 0, want_w),
+        bottom = clamp((y1 + 1) / 2 + pad_half_up, 0, want_h),
+    }
+
+    rhi.device_context->OMSetBlendState(nil, nil, 0xFFFFFFFF)
+    rhi.device_context->IASetPrimitiveTopology(.TRIANGLELIST)
+    rhi.device_context->VSSetShader(rhi.fs_vertex_shader, nil, 0)
+    rhi.device_context->RSSetViewports(1, &blur_vp)
+    rhi.device_context->RSSetScissorRects(1, &blur_scissor_down)
+
+    // Pass 1: Downsample scene_tex -> blur_rtv[0]
+    mapped: d3d11.MAPPED_SUBRESOURCE
+    if check(rhi, rhi.device_context->Map(rhi.frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)) {
+        fc := Frame_Constants{
+            viewport_size_px = { f32(rhi.scene_w_px), f32(rhi.scene_h_px) },
+            text_gamma       = kawase_offset,
+            scene_size_px    = uv_max_scene,
+        }
+        mem.copy(mapped.pData, &fc, size_of(fc))
+        rhi.device_context->Unmap(rhi.frame_cbuffer, 0)
+    }
+    rtv0 := rhi.blur_rtv[0]
+    rhi.device_context->OMSetRenderTargets(1, &rtv0, nil)
+    rhi.device_context->PSSetShader(rhi.kawase_down_ps, nil, 0)
+    rhi.device_context->PSSetShaderResources(2, 1, &rhi.scene_srv)
+    rhi.device_context->Draw(3, 0)
+
+    // Pass 2: Upsample blur_srv[0] -> blur_rtv[1]
+    rhi.device_context->PSSetShaderResources(2, 1, &null_srvs[0])
+    rhi.device_context->RSSetScissorRects(1, &blur_scissor_up)
+    if check(rhi, rhi.device_context->Map(rhi.frame_cbuffer, 0, .WRITE_DISCARD, {}, &mapped)) {
+        fc := Frame_Constants{
+            viewport_size_px = { f32(want_w), f32(want_h) },
+            text_gamma       = kawase_offset,
+            scene_size_px    = uv_max_scene,
+        }
+        mem.copy(mapped.pData, &fc, size_of(fc))
+        rhi.device_context->Unmap(rhi.frame_cbuffer, 0)
+    }
+    rtv1 := rhi.blur_rtv[1]
+    rhi.device_context->OMSetRenderTargets(1, &rtv1, nil)
+    rhi.device_context->PSSetShader(rhi.kawase_up_ps, nil, 0)
+    rhi.device_context->PSSetShaderResources(2, 1, &rhi.blur_srv[0])
+    rhi.device_context->Draw(3, 0)
+
+    // Restore primitive pipeline state and bind blur_srv[1] to t3.
+    rhi.device_context->PSSetShaderResources(2, 1, &null_srvs[0])
+    main_rtv := caller_rtv
+    rhi.device_context->OMSetRenderTargets(1, &main_rtv, nil)
+    main_vp := d3d11.VIEWPORT{
+        TopLeftX = 0, TopLeftY = 0,
+        Width = f32(width_px), Height = f32(height_px),
+        MinDepth = 0, MaxDepth = 1,
+    }
+    main_scissor := d3d11.RECT{ 0, 0, width_px, height_px }
+    rhi.device_context->RSSetViewports(1, &main_vp)
+    rhi.device_context->RSSetScissorRects(1, &main_scissor)
+    rhi.device_context->OMSetBlendState(rhi.blend_state, nil, 0xFFFFFFFF)
+    rhi.device_context->IASetPrimitiveTopology(.TRIANGLESTRIP)
+    rhi.device_context->VSSetShader(rhi.prim_vertex_shader, nil, 0)
+    rhi.device_context->PSSetShaderResources(3, 1, &rhi.blur_srv[1])
+}
+
+// Copies `region_px` of `rtv` into the scene copy, and runs Dual Kawase blur when `blur_radius_px > 0.25`.
+@(private = "file")
+copy_scene :: proc(
+    rhi:            ^State,
+    rtv:            ^d3d11.IRenderTargetView,
+    region_px:      [4]f32,
+    width_px:       i32,
+    height_px:      i32,
+    blur_radius_px: f32,
+) {
+    // Round up to 256 px buckets so live drag-resize does not reallocate on every pixel change.
+    want_w_px := ((width_px  + SCENE_TEX_BUCKET_PX - 1) / SCENE_TEX_BUCKET_PX) * SCENE_TEX_BUCKET_PX
+    want_h_px := ((height_px + SCENE_TEX_BUCKET_PX - 1) / SCENE_TEX_BUCKET_PX) * SCENE_TEX_BUCKET_PX
+    if rhi.scene_tex == nil || rhi.scene_w_px < width_px || rhi.scene_h_px < height_px {
         release_scene_copy(rhi)
 
         tex_desc := d3d11.TEXTURE2D_DESC{
-            Width      = u32(width_px),
-            Height     = u32(height_px),
+            Width      = u32(want_w_px),
+            Height     = u32(want_h_px),
             MipLevels  = 1,
             ArraySize  = 1,
             Format     = .R8G8B8A8_UNORM, // CopySubresourceRegion does not convert
@@ -193,22 +436,32 @@ copy_scene :: proc(rhi: ^State, rtv: ^d3d11.IRenderTargetView, region_px: [4]f32
             assert(rhi.device_lost, "scene copy texture failed")
             return
         }
-        rhi.scene_w_px = width_px
-        rhi.scene_h_px = height_px
+        rhi.scene_w_px = want_w_px
+        rhi.scene_h_px = want_h_px
     }
+
+    x0 := clamp(i32(math.floor(region_px.x)), 0, width_px)
+    y0 := clamp(i32(math.floor(region_px.y)), 0, height_px)
+    x1 := clamp(i32(math.ceil(region_px.z)),  0, width_px)
+    y1 := clamp(i32(math.ceil(region_px.w)),  0, height_px)
+    if x1 <= x0 || y1 <= y0 do return
 
     target: ^d3d11.IResource
     rtv->GetResource(&target)
     defer target->Release()
 
     box := d3d11.BOX{
-        left   = u32(math.floor(region_px.x)),
-        top    = u32(math.floor(region_px.y)),
-        right  = u32(math.ceil(region_px.z)),
-        bottom = u32(math.ceil(region_px.w)),
+        left   = u32(x0),
+        top    = u32(y0),
+        right  = u32(x1),
+        bottom = u32(y1),
         back   = 1,
     }
     rhi.device_context->CopySubresourceRegion(rhi.scene_tex, 0, box.left, box.top, 0, target, 0, &box)
+
+    if blur_radius_px > 0.25 {
+        kawase_blur_scene(rhi, rtv, x0, y0, x1, y1, width_px, height_px, blur_radius_px)
+    }
 }
 
 @(private = "file")
@@ -372,6 +625,30 @@ init :: proc(
     )
     assert(hr >= 0)
 
+    hr = rhi.device->CreatePixelShader(
+        raw_data(PRIM_GLASS_PS_BYTECODE), len(PRIM_GLASS_PS_BYTECODE),
+        nil, &rhi.prim_glass_pixel_shader,
+    )
+    assert(hr >= 0)
+
+    hr = rhi.device->CreateVertexShader(
+        raw_data(PRIM_FS_VS_BYTECODE), len(PRIM_FS_VS_BYTECODE),
+        nil, &rhi.fs_vertex_shader,
+    )
+    assert(hr >= 0)
+
+    hr = rhi.device->CreatePixelShader(
+        raw_data(PRIM_KAWASE_DOWN_BYTECODE), len(PRIM_KAWASE_DOWN_BYTECODE),
+        nil, &rhi.kawase_down_ps,
+    )
+    assert(hr >= 0)
+
+    hr = rhi.device->CreatePixelShader(
+        raw_data(PRIM_KAWASE_UP_BYTECODE), len(PRIM_KAWASE_UP_BYTECODE),
+        nil, &rhi.kawase_up_ps,
+    )
+    assert(hr >= 0)
+
     if !prims_set_room(rhi, prims_room(0, primitives_capacity)) do return false
 
     cbuffer_desc := d3d11.BUFFER_DESC{
@@ -480,6 +757,7 @@ shutdown :: proc(rhi: ^State) {
         if tex_slot.srv != nil     do tex_slot.srv->Release()
         if tex_slot.texture != nil do tex_slot.texture->Release()
     }
+    release_layer_pool(rhi)
     release_scene_copy(rhi)
     if rhi.offscreen_rtv != nil           do rhi.offscreen_rtv->Release()
     if rhi.offscreen_tex != nil           do rhi.offscreen_tex->Release()
@@ -492,6 +770,10 @@ shutdown :: proc(rhi: ^State) {
     if rhi.blend_state != nil             do rhi.blend_state->Release()
     if rhi.rasterizer_state != nil        do rhi.rasterizer_state->Release()
     if rhi.frame_cbuffer != nil           do rhi.frame_cbuffer->Release()
+    if rhi.kawase_up_ps != nil            do rhi.kawase_up_ps->Release()
+    if rhi.kawase_down_ps != nil          do rhi.kawase_down_ps->Release()
+    if rhi.fs_vertex_shader != nil        do rhi.fs_vertex_shader->Release()
+    if rhi.prim_glass_pixel_shader != nil do rhi.prim_glass_pixel_shader->Release()
     if rhi.prim_pixel_shader != nil       do rhi.prim_pixel_shader->Release()
     if rhi.prim_vertex_shader != nil      do rhi.prim_vertex_shader->Release()
     if rhi.swapchain_rtv != nil           do rhi.swapchain_rtv->Release()
@@ -503,7 +785,8 @@ shutdown :: proc(rhi: ^State) {
     rhi^ = {}
 }
 
-resize :: proc(rhi: ^State, width_px, height_px: i32) {
+@(private)
+backend_resize :: proc(rhi: ^State, width_px, height_px: i32) {
     assert(rhi != nil && rhi.device_context != nil && rhi.dxgi_swapchain != nil)
     assert(width_px > 0 && height_px > 0)
 
@@ -531,6 +814,7 @@ release_unused_memory :: proc(rhi: ^State) {
     rhi.device_context->ClearState()
 
     // Also if still in use: it is as large as the window, and quick to make.
+    release_layer_pool(rhi)
     release_scene_copy(rhi)
     room := prims_room(rhi.frame_instance_count, rhi.primitives_capacity)
     if room < rhi.primitives_room do _ = prims_set_room(rhi, room) // Failed: the old one still works
@@ -558,9 +842,12 @@ info :: proc(rhi: ^State) -> (info: Info) {
     info.prims_room  = rhi.primitives_room
     info.prims_bytes = u64(rhi.primitives_room) * size_of(base.Primitive_Instance)
     info.atlas_bytes = u64(rhi.glyph_atlas_size_px) * u64(rhi.glyph_atlas_size_px)
-    info.glass_bytes = u64(rhi.scene_w_px) * u64(rhi.scene_h_px) * 4
+    info.glass_bytes = u64(rhi.scene_w_px) * u64(rhi.scene_h_px) * 4 + u64(rhi.blur_w_px) * u64(rhi.blur_h_px) * 8
     for &slot in rhi.textures {
         if slot.in_use do info.images_bytes += u64(slot.width_px) * u64(slot.height_px) * 4
+    }
+    for &slot in rhi.layer_pool {
+        if slot.texture != nil do info.glass_bytes += u64(slot.width_px) * u64(slot.height_px) * 4
     }
     swapchain_desc: dxgi.SWAP_CHAIN_DESC1
     if rhi.dxgi_swapchain->GetDesc1(&swapchain_desc) >= 0 {
@@ -686,12 +973,14 @@ prims_set_room :: proc(rhi: ^State, room: u32) -> bool {
 
 @(private = "file")
 render_to_rtv :: proc(
-    rhi:          ^State,
-    rtv:          ^d3d11.IRenderTargetView,
-    prims_wanted: []base.Primitive_Instance,
-    width_px:     i32,
-    height_px:    i32,
-    record_timer: bool = true,
+    rhi:                ^State,
+    rtv:                ^d3d11.IRenderTargetView,
+    prims_wanted:       []base.Primitive_Instance,
+    width_px:           i32,
+    height_px:          i32,
+    record_timer:       bool   = true,
+    viewport_origin_px: [2]f32 = {},
+    clear_override:     Maybe([4]f32) = nil,
 ) {
     assert(rhi != nil && rhi.device_context != nil && rtv != nil)
     assert(width_px > 0 && height_px > 0)
@@ -710,13 +999,14 @@ render_to_rtv :: proc(
         }
     }
 
-    // A texture drawn to must not be bound for reading.
-    null_srv: ^d3d11.IShaderResourceView = nil
-    rhi.device_context->PSSetShaderResources(2, 1, &null_srv)
+    // Textures drawn to must not be bound for reading.
+    null_srvs := [2]^d3d11.IShaderResourceView{ nil, nil }
+    rhi.device_context->PSSetShaderResources(2, 2, &null_srvs[0])
 
     rtv_target := rtv
     rhi.device_context->OMSetRenderTargets(1, &rtv_target, nil)
-    rhi.device_context->ClearRenderTargetView(rtv, &rhi.clear_color)
+    clear_rgba := clear_override.? or_else rhi.clear_color
+    rhi.device_context->ClearRenderTargetView(rtv, &clear_rgba)
 
     mapped: d3d11.MAPPED_SUBRESOURCE
     {
@@ -727,9 +1017,13 @@ render_to_rtv :: proc(
         }
         defer rhi.device_context->Unmap(rhi.frame_cbuffer, 0)
 
+        scene_w := f32(rhi.scene_w_px) if rhi.scene_w_px > 0 else f32(width_px)
+        scene_h := f32(rhi.scene_h_px) if rhi.scene_h_px > 0 else f32(height_px)
         frame_constants := Frame_Constants{
-            viewport_size_px = { f32(width_px), f32(height_px) },
-            text_gamma       = rhi.text_gamma,
+            viewport_size_px   = { f32(width_px), f32(height_px) },
+            text_gamma         = rhi.text_gamma,
+            scene_size_px      = { scene_w, scene_h },
+            viewport_origin_px = viewport_origin_px,
         }
         mem.copy(mapped.pData, &frame_constants, size_of(frame_constants))
     }
@@ -782,17 +1076,19 @@ render_to_rtv :: proc(
         rhi.device_context->RSSetScissorRects(1, &scissor)
         rhi.device_context->OMSetBlendState(rhi.blend_state, nil, 0xFFFFFFFF)
 
-        // One draw per run of primitives with the same texture.
+        // One draw per run of primitives with the same texture and pixel shader.
         // NOTE(garbu): SV_InstanceID always starts at 0 in D3D11, so the offset goes through Frame_Constants.
         flush_batch :: proc(
-            rhi:         ^State,
-            width_px:    i32,
-            height_px:   i32,
-            batch_start: u32,
-            batch_count: u32,
+            rhi:                ^State,
+            width_px:           i32,
+            height_px:          i32,
+            viewport_origin_px: [2]f32,
+            batch_start:        u32,
+            batch_count:        u32,
+            cbuffer_dirty:      bool,
         ) {
             if batch_count == 0 do return
-            if batch_start > 0 {
+            if batch_start > 0 || cbuffer_dirty {
                 batch_mapped: d3d11.MAPPED_SUBRESOURCE
                 hr := rhi.device_context->Map(rhi.frame_cbuffer, 0, .WRITE_DISCARD, {}, &batch_mapped)
                 if !check(rhi, hr) {
@@ -801,25 +1097,46 @@ render_to_rtv :: proc(
                 }
                 defer rhi.device_context->Unmap(rhi.frame_cbuffer, 0)
 
+                scene_w := f32(rhi.scene_w_px) if rhi.scene_w_px > 0 else f32(width_px)
+                scene_h := f32(rhi.scene_h_px) if rhi.scene_h_px > 0 else f32(height_px)
                 frame_constants := Frame_Constants{
-                    viewport_size_px = { f32(width_px), f32(height_px) },
-                    text_gamma       = rhi.text_gamma,
-                    instance_offset  = batch_start,
+                    viewport_size_px   = { f32(width_px), f32(height_px) },
+                    text_gamma         = rhi.text_gamma,
+                    instance_offset    = batch_start,
+                    scene_size_px      = { scene_w, scene_h },
+                    viewport_origin_px = viewport_origin_px,
                 }
                 mem.copy(batch_mapped.pData, &frame_constants, size_of(frame_constants))
             }
             rhi.device_context->DrawInstanced(4, batch_count, 0, 0)
         }
 
-        batch_start := u32(0)
-        bound_slot  := u16(0)
-        prim_count  := u32(len(prims))
-        draw_calls  := u32(0)
+        batch_start   := u32(0)
+        bound_slot    := u16(0)
+        bound_glass   := false
+        cbuffer_dirty := false
+        prim_count    := u32(len(prims))
+        draw_calls    := u32(0)
         scene_plan: Scene_Copy_Plan
 
         for prim_idx in u32(0) ..< prim_count {
-            if prims[prim_idx].kind != .Image do continue
-            want_slot := prims[prim_idx].tex_slot
+            prim := &prims[prim_idx]
+            if prim.kind != .Image {
+                if bound_glass {
+                    if prim_idx > batch_start {
+                        flush_batch(rhi, width_px, height_px, viewport_origin_px, batch_start, prim_idx - batch_start, cbuffer_dirty)
+                        draw_calls   += 1
+                        batch_start   = prim_idx
+                        cbuffer_dirty = false
+                    }
+                    rhi.device_context->PSSetShader(rhi.prim_pixel_shader, nil, 0)
+                    bound_glass = false
+                }
+                continue
+            }
+
+            want_slot  := prim.tex_slot
+            want_glass := (.Glass in prim.flags) && want_slot != 0
 
             copy_px:     [4]f32
             copy_needed: bool
@@ -827,29 +1144,52 @@ render_to_rtv :: proc(
                 assert(record_timer, "glass over the scene works in the window pass, not in submit_to_texture")
                 copy_px, copy_needed = scene_copy_before_glass(&scene_plan, prims, prim_idx, { f32(width_px), f32(height_px) })
             }
-            if want_slot == 0 || (want_slot == bound_slot && !copy_needed) do continue
 
-            // The copy needs everything drawn before it.
-            if (bound_slot != 0 || copy_needed) && prim_idx > batch_start {
-                flush_batch(rhi, width_px, height_px, batch_start, prim_idx - batch_start)
-                draw_calls += 1
-                batch_start = prim_idx
+            slot_changed  := want_slot != 0 && want_slot != bound_slot
+            glass_changed := want_glass != bound_glass
+            if !slot_changed && !glass_changed && !copy_needed do continue
+
+            // Flush everything drawn before changing texture, pixel shader, or refreshing the scene copy.
+            if (bound_slot != 0 || bound_glass || copy_needed || glass_changed) && prim_idx > batch_start {
+                flush_batch(rhi, width_px, height_px, viewport_origin_px, batch_start, prim_idx - batch_start, cbuffer_dirty)
+                draw_calls   += 1
+                batch_start   = prim_idx
+                cbuffer_dirty = false
             }
 
-            if copy_needed do copy_scene(rhi, rtv, copy_px, width_px, height_px)
-
-            bound_slot = want_slot
-            tex_srv: ^d3d11.IShaderResourceView = nil
-            if want_slot == TEXTURE_SLOT_SCENE {
-                tex_srv = rhi.scene_srv
-            } else if int(want_slot) > 0 && int(want_slot) < TEXTURE_CAPACITY && rhi.textures[want_slot].in_use {
-                tex_srv = rhi.textures[want_slot].srv
+            if copy_needed {
+                blur_px := prim.inset_px
+                for &later in prims[prim_idx:] {
+                    if later.kind == .Image && (.Glass in later.flags) && later.tex_slot == TEXTURE_SLOT_SCENE {
+                        blur_px = max(blur_px, later.inset_px)
+                    }
+                }
+                copy_scene(rhi, rtv, copy_px, width_px, height_px, blur_px)
+                cbuffer_dirty = true // Kawase pass rewrites frame_cbuffer and scene_w_px/h_px may have changed
+                // Rebind pixel shader after Kawase pass replaced it.
+                rhi.device_context->PSSetShader(rhi.prim_glass_pixel_shader if want_glass else rhi.prim_pixel_shader, nil, 0)
+                bound_glass = want_glass
+            } else if glass_changed {
+                rhi.device_context->PSSetShader(rhi.prim_glass_pixel_shader if want_glass else rhi.prim_pixel_shader, nil, 0)
+                bound_glass = want_glass
             }
-            rhi.device_context->PSSetShaderResources(2, 1, &tex_srv)
+
+            if slot_changed || copy_needed {
+                bound_slot = want_slot
+                tex_srv: ^d3d11.IShaderResourceView = nil
+                if want_slot == TEXTURE_SLOT_SCENE {
+                    tex_srv = rhi.scene_srv
+                } else if want_slot >= LAYER_SLOT_BASE && int(want_slot - LAYER_SLOT_BASE) < LAYER_POOL_CAPACITY {
+                    tex_srv = rhi.layer_pool[want_slot - LAYER_SLOT_BASE].srv
+                } else if int(want_slot) > 0 && int(want_slot) < TEXTURE_CAPACITY && rhi.textures[want_slot].in_use {
+                    tex_srv = rhi.textures[want_slot].srv
+                }
+                rhi.device_context->PSSetShaderResources(2, 1, &tex_srv)
+            }
         }
 
         if prim_count > batch_start {
-            flush_batch(rhi, width_px, height_px, batch_start, prim_count - batch_start)
+            flush_batch(rhi, width_px, height_px, viewport_origin_px, batch_start, prim_count - batch_start, cbuffer_dirty)
             draw_calls += 1
         }
         if record_timer {
@@ -868,13 +1208,79 @@ render_to_rtv :: proc(
     }
 }
 
+@(private = "file")
+submit_buffer_to_rtv :: proc(rhi: ^State, rtv: ^d3d11.IRenderTargetView, buffer: ^base.Prim_Buffer, width_px, height_px: i32) {
+    assert(rhi != nil && buffer != nil)
+    if buffer.layer_pass_count == 0 {
+        render_to_rtv(rhi, rtv, base.prim_slice(buffer), width_px, height_px)
+        return
+    }
+
+    // Passes are queued parent-before-child; render bottom-up so every child's pooled slot is ready for its parent.
+    pass_pool: [base.LAYER_PASS_MAX]int
+    for &p in pass_pool do p = -1
+    defer for &slot in rhi.layer_pool do slot.in_use = false
+
+    passes := base.prim_layer_passes(buffer)
+    for pass_idx := len(passes) - 1; pass_idx >= 0; pass_idx -= 1 {
+        pass := &passes[pass_idx]
+        pw   := max(i32(math.ceil(pass.rect_px.width_px)), 1)
+        ph   := max(i32(math.ceil(pass.rect_px.height_px)), 1)
+        pool_idx, pool_ok := acquire_layer_target(rhi, pw, ph)
+        if !pool_ok {
+            // Pool exhausted: hide composite quad cleanly rather than sampling garbage.
+            buffer.items[pass.composite_idx] = {}
+            continue
+        }
+        pass_pool[pass_idx] = pool_idx
+        target := &rhi.layer_pool[pool_idx]
+
+        pass_prims := buffer.items[pass.first_prim : pass.first_prim + pass.prim_count]
+        render_to_rtv(
+            rhi, target.rtv, pass_prims, pw, ph,
+            record_timer       = false,
+            viewport_origin_px = { pass.rect_px.x_px, pass.rect_px.y_px },
+            clear_override     = [4]f32{ 0, 0, 0, 0 },
+        )
+
+        // Release any child passes that were just composited into this pass.
+        for child_idx in pass_idx + 1 ..< len(passes) {
+            if passes[child_idx].parent_pass == i16(pass_idx) && pass_pool[child_idx] >= 0 {
+                rhi.layer_pool[pass_pool[child_idx]].in_use = false
+                pass_pool[child_idx] = -1
+            }
+        }
+
+        // Patch parent's placeholder composite primitive with this pooled texture and group opacity/radii.
+        comp := &buffer.items[pass.composite_idx]
+        comp.pos_px     = { pass.rect_px.x_px, pass.rect_px.y_px }
+        comp.size_px    = { f32(pw), f32(ph) }
+        comp.radii_px   = pass.radii_px
+        comp.clip_px    = pass.clip_px
+        comp.uv_rect    = { 0, 0, f32(pw) / f32(target.width_px), f32(ph) / f32(target.height_px) }
+        comp.fill_color = base.rgba8(255, 255, 255, u8(clamp(math.round(pass.opacity * 255.0), 0.0, 255.0)))
+        comp.kind       = .Image
+        comp.flags      = { .Premultiplied }
+        comp.tex_slot   = LAYER_SLOT_BASE + u16(pool_idx)
+    }
+
+    render_to_rtv(rhi, rtv, base.prim_root_slice(buffer), width_px, height_px)
+}
+
 submit_frame :: proc(rhi: ^State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
     if rhi.device_lost do return
     render_to_rtv(rhi, rhi.swapchain_rtv, prims, width_px, height_px)
 }
 
+submit_buffer :: proc(rhi: ^State, buffer: ^base.Prim_Buffer, width_px, height_px: i32) {
+    if rhi.device_lost do return
+    submit_buffer_to_rtv(rhi, rhi.swapchain_rtv, buffer, width_px, height_px)
+}
+
 submit_offscreen :: proc(rhi: ^State, prims: []base.Primitive_Instance, width_px, height_px: i32) {
+    if rhi.device_lost do return
     ensure_offscreen(rhi, width_px, height_px)
+    if rhi.offscreen_rtv == nil do return
     render_to_rtv(rhi, rhi.offscreen_rtv, prims, width_px, height_px)
 }
 
@@ -899,16 +1305,21 @@ submit_to_texture :: proc(
     rhi.device_context->OMSetRenderTargets(0, nil, nil)
 }
 
-// Renders offscreen and writes a PNG.
-@(require_results)
-capture_png :: proc(
+// Renders offscreen and copies RGBA8 pixels into `out_rgba8` (len >= width_px * height_px * 4).
+@(private, require_results)
+readback_offscreen_rgba8 :: proc(
     rhi:       ^State,
     prims:     []base.Primitive_Instance,
     width_px:  i32,
     height_px: i32,
-    out_path:  string,
+    out_rgba8: []u8,
 ) -> bool {
+    row_bytes   := int(width_px) * 4
+    total_bytes := row_bytes * int(height_px)
+    assert(len(out_rgba8) >= total_bytes)
+
     submit_offscreen(rhi, prims, width_px, height_px)
+    if rhi.offscreen_tex == nil do return false
 
     staging_desc := d3d11.TEXTURE2D_DESC{
         Width          = u32(width_px),
@@ -921,7 +1332,7 @@ capture_png :: proc(
         CPUAccessFlags = { .READ },
     }
     staging: ^d3d11.ITexture2D
-    if rhi.device->CreateTexture2D(&staging_desc, nil, &staging) < 0 || staging == nil {
+    if !check(rhi, rhi.device->CreateTexture2D(&staging_desc, nil, &staging)) || staging == nil {
         return false
     }
     defer staging->Release()
@@ -929,31 +1340,18 @@ capture_png :: proc(
     rhi.device_context->CopyResource(staging, rhi.offscreen_tex)
 
     mapped: d3d11.MAPPED_SUBRESOURCE
-    if rhi.device_context->Map(staging, 0, .READ, {}, &mapped) < 0 {
+    if !check(rhi, rhi.device_context->Map(staging, 0, .READ, {}, &mapped)) {
         return false
     }
     defer rhi.device_context->Unmap(staging, 0)
 
-    row_bytes   := int(width_px) * 4
-    total_bytes := row_bytes * int(height_px)
-    pixels      := make([dynamic]byte, total_bytes)
-    defer delete(pixels)
-
     src_base := cast([^]u8)mapped.pData
     for row_idx in 0 ..< int(height_px) {
         src_row := src_base[row_idx * int(mapped.RowPitch):]
-        dst_row := pixels[row_idx * row_bytes : (row_idx + 1) * row_bytes]
+        dst_row := out_rgba8[row_idx * row_bytes : (row_idx + 1) * row_bytes]
         copy(dst_row, src_row[:row_bytes])
     }
-
-    img := image.Image{
-        width    = int(width_px),
-        height   = int(height_px),
-        channels = 4,
-        depth    = 8,
-        pixels   = pixels,
-    }
-    return png.save_to_file(out_path, &img) == nil
+    return true
 }
 
 @(require_results)
@@ -1013,20 +1411,20 @@ texture_create :: proc(rhi: ^State, desc: Texture_Desc) -> (handle: Texture_Hand
     }
 
     tex: ^d3d11.ITexture2D
-    if rhi.device->CreateTexture2D(&tex_desc, init_ptr, &tex) < 0 || tex == nil {
+    if !check(rhi, rhi.device->CreateTexture2D(&tex_desc, init_ptr, &tex)) || tex == nil {
         return TEXTURE_NIL, false
     }
     defer if !ok && tex != nil do tex->Release()
 
     srv: ^d3d11.IShaderResourceView
-    if rhi.device->CreateShaderResourceView(tex, nil, &srv) < 0 || srv == nil {
+    if !check(rhi, rhi.device->CreateShaderResourceView(tex, nil, &srv)) || srv == nil {
         return TEXTURE_NIL, false
     }
     defer if !ok && srv != nil do srv->Release()
 
     rtv: ^d3d11.IRenderTargetView
     if desc.render_target {
-        if rhi.device->CreateRenderTargetView(tex, nil, &rtv) < 0 || rtv == nil {
+        if !check(rhi, rhi.device->CreateRenderTargetView(tex, nil, &rtv)) || rtv == nil {
             return TEXTURE_NIL, false
         }
     }
@@ -1103,4 +1501,8 @@ texture_live_count :: proc(rhi: ^State) -> u32 {
         if rhi.textures[slot_idx].in_use do count += 1
     }
     return count
+}
+
+} else {
+    _ :: fmt; _ :: math; _ :: mem; _ :: w32; _ :: time; _ :: d3d11; _ :: dxgi; _ :: base; _ :: platform
 }

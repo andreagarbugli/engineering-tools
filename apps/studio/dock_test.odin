@@ -56,7 +56,7 @@ test_dock_fuzz_invariants :: proc(t: ^testing.T) {
                 _ = kit.dock_close_tab(tree, src_g, src_t)
             } else if action == 1 {
                 v := dock.views[int(next_u64(&rng) % u64(dock.view_count))].id
-                _ = kit.dock_add_tab(tree, src_g, v)
+                _ = kit.dock_add_tab(dock, tree, src_g, v)
             } else {
                 dst_g := groups[int(next_u64(&rng) % u64(group_count))]
                 zone  := zones[int(next_u64(&rng) % u64(len(zones)))]

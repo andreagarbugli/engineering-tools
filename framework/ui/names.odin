@@ -128,7 +128,7 @@ write_box_label :: proc(ctx: ^State, out: ^strings.Builder, box_idx: i32) {
 
     name, index, _, _ := name_of(ctx, box.id)
     if len(name) > 0       do fmt.sbprintf(out, " %q", name)
-    if index != INDEX_NONE do fmt.sbprintf(out, "[%d]" if abs(index) < 1 << 31 else "[%#x]", index)
+    if index != INDEX_NONE do fmt.sbprintf(out, "[%d]" if abs(i64(index)) < 1 << 31 else "[%#x]", index)
     if draw.style.font_id == font.ICONS && len(draw.text) > 0 {
         glyph, _ := utf8.decode_rune(draw.text)
         fmt.sbprintf(out, " icon=%v", font.Icon(glyph))

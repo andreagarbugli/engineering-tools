@@ -420,6 +420,7 @@ studio_run_shot :: proc(out_path: string, theme_kind: kit.Theme_Kind) {
 		_ = ui.end_frame(&state.host.ui)
 	}
 
+	font.flush_atlas(&state.host.text)
 	gfx.set_clear_color(&state.host.rhi, base.color_to_f32(state.host.theme.ground))
 	gfx.set_text_gamma(&state.host.rhi, state.host.theme.text_gamma)
 	ok := gfx.capture_png(&state.host.rhi, base.prim_slice(&state.host.prims), SHOT_W, SHOT_H, out_path)

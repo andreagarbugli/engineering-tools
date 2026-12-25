@@ -74,7 +74,8 @@ title_bar_window_controls :: proc(host: ^App) {
 		if max_sig.clicked {
 			platform.window_toggle_maximize(&host.os, host.window)
 		}
-		if rect, has_rect := ui.prev_rect(&host.ui, max_id); has_rect {
+		if max_sig.prev_rect.width_px > 0 && max_sig.prev_rect.height_px > 0 {
+			rect := max_sig.prev_rect
 			win.title_bar_max_rect_px = {
 				i32(rect.x_px),
 				i32(rect.y_px),
@@ -104,11 +105,12 @@ sync_title_bar_hit_rects :: proc(host: ^App, win: ^platform.Window) {
 	}
 
 	bar_h := f32(win.title_bar_height_px)
+	INTERACTIVE :: ui.Box_Flags{ .Clickable, .Draggable }
 	for box_idx in 1 ..< host.ui.box_count {
 		box := &host.ui.boxes[box_idx]
 		if box.rect.width_px <= 0 || box.rect.height_px <= 0 do continue
 		if box.rect.y_px >= bar_h do continue
-		if .Clickable not_in box.flags && box.layer == 0 do continue
+		if box.flags & INTERACTIVE == {} && !(box.layer > 0 && .Floating in box.flags) do continue
 		if win.title_bar_client_rect_count >= platform.TITLE_BAR_RECT_CAP do break
 
 		win.title_bar_client_rects_px[win.title_bar_client_rect_count] = {

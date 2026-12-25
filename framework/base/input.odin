@@ -1,5 +1,4 @@
 package base
-
 import "core:time"
 
 // =================================================================================================
@@ -28,6 +27,12 @@ Mouse_Button :: enum u8 {
     Middle,
 }
 Mouse_Button_Set :: bit_set[Mouse_Button; u8]
+
+Pointer_Kind :: enum u8 {
+    Mouse = 0, // Zeroed Event is a primary mouse event
+    Touch = 1,
+    Pen   = 2,
+}
 
 Key_Modifier :: enum u8 {
     Shift,
@@ -74,6 +79,7 @@ Event_Kind :: enum u8 {
     Mouse_Move,
     Mouse_Button,
     Mouse_Wheel,
+    Pinch, // Trackpad / multi-touch zoom delta (pinch_scale > 0)
     Key,
     Text_Char,
     Mouse_Leave,
@@ -88,11 +94,14 @@ Event :: struct {
     is_down:       bool,
     is_repeat:     bool,
     mouse_button:  Mouse_Button,
+    pointer_kind:  Pointer_Kind, // .Mouse on desktop, .Touch/.Pen on mobile/tablet
+    pointer_id:    u32,          // 0 = primary mouse; distinct per active finger
     key:           Key_Code,
     codepoint:     rune,
     pos_px:        [2]f32, // Client area
     screen_pos_px: [2]f32, // Virtual desktop
     wheel_delta:   [2]f32, // Notches: + right, + up
+    pinch_scale:   f32,    // Multiplicative scale delta for .Pinch (e.g. 1.05)
     ui_target:     Id,     // Box under a press, filled by ui.begin_frame
     ui_layer:      u8,     // ... and its layer
 }
@@ -115,6 +124,7 @@ Input_State :: struct {
     key_down:            Key_Set,
     modifiers:           Key_Modifier_Set,
     wheel_delta:         [2]f32,
+    pinch_scale:         f32, // 1.0 when idle; multiplied by .Pinch events this frame
     focus_lost:          bool, // A drag in progress is cancelled
 
     // Multi-click: 1 = single, 2 = double, 3 = triple
@@ -126,15 +136,23 @@ Input_State :: struct {
 }
 
 event_push :: proc(queue: ^Event_Queue, event: Event) {
-    // Only the last of a run of moves matters. Merging keeps room for the button-up after a slow frame.
+    // Only the last of a run of moves for the same pointer matters. Merging keeps room for button-up after a slow frame.
     if event.kind == .Mouse_Move && queue.tail != queue.head {
         last := &queue.items[(queue.tail - 1) & u32(EVENT_CAPACITY - 1)]
-        if last.kind == .Mouse_Move && last.window == event.window {
+        if last.kind == .Mouse_Move && last.window == event.window &&
+           last.pointer_id == event.pointer_id && last.pointer_kind == event.pointer_kind {
             last^ = event
             return
         }
     }
     if (queue.tail - queue.head) >= EVENT_CAPACITY {
+        // Never drop release/focus-lost events when the ring fills during a hitch: overwrite the tail slot.
+        is_critical := event.kind == .Focus_Lost ||
+            (event.kind == .Mouse_Button && !event.is_down) ||
+            (event.kind == .Key && !event.is_down)
+        if is_critical {
+            queue.items[(queue.tail - 1) & u32(EVENT_CAPACITY - 1)] = event
+        }
         return
     }
     mask := u32(EVENT_CAPACITY - 1)
@@ -146,6 +164,7 @@ event_push :: proc(queue: ^Event_Queue, event: Event) {
 input_begin_frame :: proc(input: ^Input_State, queue: ^Event_Queue) {
     input.prev_mouse_pos_px = input.mouse_pos_px
     input.wheel_delta       = {}
+    input.pinch_scale       = 1.0
     input.focus_lost        = false
 
     mask := u32(EVENT_CAPACITY - 1)
@@ -193,6 +212,13 @@ input_begin_frame :: proc(input: ^Input_State, queue: ^Event_Queue) {
             input.mouse_screen_pos_px = ev.screen_pos_px
             input.modifiers           = ev.modifiers
             input.wheel_delta        += ev.wheel_delta
+
+        case .Pinch:
+            input.mouse_window        = ev.window
+            input.mouse_pos_px        = ev.pos_px
+            input.mouse_screen_pos_px = ev.screen_pos_px
+            input.modifiers           = ev.modifiers
+            if ev.pinch_scale > 0 do input.pinch_scale *= ev.pinch_scale
 
         case .Key:
             input.modifiers = ev.modifiers

@@ -1,6 +1,5 @@
 package kit
 
-import "core:testing"
 import "../base"
 import "../ui"
 
@@ -507,23 +506,4 @@ theme_apply_flat :: proc(theme: ^Theme) {
     theme.key_inset_lp        = 0
     theme.well_inset_lp       = 0
     theme_set_radius(theme, 2.0)
-}
-
-// WCAG AA for every enabled control.
-@(test)
-test_theme_control_text_contrast :: proc(testing_ctx: ^testing.T) {
-    themes := [2]Theme{ theme_make_dark(), theme_make_light() }
-    for &theme in themes {
-        for states, role in theme.controls {
-            for surface, state in states {
-                if state == .Disabled do continue
-                fills := [3]base.Color{ surface.fill, surface.fill_mid, surface.fill_end }
-                for fill in fills {
-                    behind := fill if base.color_alpha(fill) > 0 else (theme.menu if role == .Item else theme.isle)
-                    ratio  := base.color_contrast(surface.text, behind)
-                    testing.expectf(testing_ctx, ratio >= THEME_TEXT_CONTRAST_MIN, "%v / %v: text contrast is only %.2f", role, state, ratio)
-                }
-            }
-        }
-    }
 }

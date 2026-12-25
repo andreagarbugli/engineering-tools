@@ -133,7 +133,7 @@ devtools_box_at :: proc(ctx: ^ui.State, pos_px: [2]f32) -> base.Id {
     for box_idx := ctx.box_count - 1; box_idx > int(ui.BOX_ROOT); box_idx -= 1 {
         box := &ctx.boxes[box_idx]
         if int(box.layer) <= found_layer do continue
-        if hit_rect, ok := ui.prev_hit_rect(ctx, box.id); ok && base.rect_contains(hit_rect, pos_px) {
+        if hit_rect, ok := ui.peek_hit_rect(ctx, box.id); ok && base.rect_contains(hit_rect, pos_px) {
             found, found_layer = box.id, int(box.layer)
         }
     }
@@ -312,8 +312,9 @@ devtools :: proc(host: ^App) {
     }
 
     ctx.viewport_size_px.x += dt.width_px
+    prev_overlay_depth     := ctx.overlay_depth
     ctx.overlay_depth       = ui.LAYER_COUNT - 2
-    defer ctx.overlay_depth = 0
+    defer ctx.overlay_depth = prev_overlay_depth
 
     if ui.overlay(ctx, panel_rect, {
         id     = "__devtools",

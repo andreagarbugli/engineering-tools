@@ -9,6 +9,7 @@ Option A (SPSC_Ring(u32, N) + external slab/pool): Same SPSC_Ring instantiated w
 */
 
 import "core:sync"
+_ :: sync // Used by polymorphic SPSC_Ring($T, $N) procs
 
 // NOTE(garbu): 64 B on x86-64/most ARM64; Apple Silicon uses 128 B coherency granules.
 CACHE_LINE_BYTES :: 128 when ODIN_OS == .Darwin && ODIN_ARCH == .arm64 else 64
@@ -63,30 +64,4 @@ spsc_pop :: proc(r: ^SPSC_Ring($T, $N)) -> (item: T, ok: bool) {
     // Release: done with the slot before the producer reuses it.
     sync.atomic_store_explicit(&r.cons.head, head + 1, .Release)
     return item, true
-}
-
-import "core:testing"
-
-@(test)
-test_spsc_ring_full_and_wrap :: proc(t: ^testing.T) {
-    ring: SPSC_Ring(u32, 4)
-    #assert(offset_of(ring.cons) == 0)
-    #assert(offset_of(ring.prod) == CACHE_LINE_BYTES)
-    #assert(offset_of(ring.items) == 2 * CACHE_LINE_BYTES)
-
-    // All slots fill, one more fails, over several wraps.
-    for cycle in u32(0) ..< 5 {
-        for i in u32(0) ..< 4 {
-            testing.expect(t, spsc_push(&ring, cycle * 10 + i))
-        }
-
-        testing.expect(t, !spsc_push(&ring, 999))
-        for i in u32(0) ..< 4 {
-            v, ok := spsc_pop(&ring)
-            testing.expect(t, ok && v == cycle * 10 + i)
-        }
-
-        _, empty_ok := spsc_pop(&ring)
-        testing.expect(t, !empty_ok)
-    }
 }

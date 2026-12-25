@@ -13,6 +13,7 @@ import "../kit"
 
 OCCLUDED_WAIT_MS        :: 100
 IDLE_RELEASE_MS         :: 30_000 // No frame for this long: unused memory is given back
+LIVE_RESIZE_MIN_MS      :: 8.0    // Cap modal drag-resize redraws at ~120 Hz
 STARTUP_STEP_COUNT      :: 15     // After these, or when first idle, start-up is over
 DEVICE_RECOVER_TRY_MAX  :: 20
 DEVICE_RECOVER_WAIT_MS  :: 250
@@ -76,9 +77,10 @@ App :: struct {
     devtools:          Devtools_State,
     device_generation: u32, // Changed: upload your textures again
 
-    ui_zoom:           f32,
-    last_frame_tick:   time.Tick,
-    frame_start_tick:  time.Tick,
+    ui_zoom:               f32,
+    last_frame_tick:       time.Tick,
+    last_live_resize_tick: time.Tick,
+    frame_start_tick:      time.Tick,
     cpu_last_duration: time.Duration,
     frame_alloc_count: int, // Optional, for the HUD
 
@@ -125,17 +127,24 @@ on_os_live_resize :: proc(user_data: rawptr, window: base.Window_Handle) {
         host.os.needs_redraw = true
         return
     }
+    now := time.tick_now()
+    if host.last_live_resize_tick._nsec != 0 &&
+       time.duration_milliseconds(time.tick_diff(host.last_live_resize_tick, now)) < LIVE_RESIZE_MIN_MS {
+        host.os.needs_redraw = true
+        return
+    }
+    host.last_live_resize_tick = now
+
     host.flags += { .In_Live_Resize }
     defer host.flags -= { .In_Live_Resize }
 
     // Windows runs its own loop until the edge is released, so step() does not run.
+    // Leave os.events intact so WM_SIZE outside a modal drag never drops queued input events.
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    base.input_begin_frame(&host.input, &host.os.events)
     if begin_frame(host) {
         host.live_resize_proc(host, host.live_resize_data)
         end_frame(host, 0)
     }
-    base.input_end_frame(&host.os.events)
 }
 
 // Everything the GPU held is built again; glyphs re-rasterize on use.
@@ -343,11 +352,17 @@ step :: proc(host: ^App) -> bool {
     }
 
     if !host.os.needs_redraw {
-        // An idle app wakes up once, to give memory back.
-        woken := .Memory_Released not_in host.flags && platform.wait_events(&host.os, IDLE_RELEASE_MS)
-        if !woken {
-            release_unused_memory(host)
-            _ = platform.wait_events(&host.os)
+        if host.ui.next_wakeup_ms > 0 {
+            if !platform.wait_events(&host.os, host.ui.next_wakeup_ms) {
+                host.os.needs_redraw = true
+            }
+        } else {
+            // An idle app wakes up once, to give memory back.
+            woken := .Memory_Released not_in host.flags && platform.wait_events(&host.os, IDLE_RELEASE_MS)
+            if !woken {
+                release_unused_memory(host)
+                _ = platform.wait_events(&host.os)
+            }
         }
     }
 
@@ -405,6 +420,7 @@ begin_frame :: proc(host: ^App) -> bool {
     ui.begin_frame(
         &host.ui, host.window, &host.input, &host.os.events,
         win.client_width_px - devtools_px, win.client_height_px, effective_scale, dt_s,
+        win.safe_insets_px,
     )
 
     host.ui.boxes[ui.BOX_ROOT].clip_px.z += f32(devtools_px)
@@ -450,14 +466,15 @@ end_frame :: proc(host: ^App, sync_interval: u32 = 1) {
     }
     platform.set_cursor(&host.os, host.ui.desired_cursor)
 
+    font.flush_atlas(&host.text)
     gfx.set_clear_color(&host.rhi, base.color_to_f32(host.theme.ground))
     gfx.set_text_gamma(&host.rhi, host.theme.text_gamma)
-    gfx.submit_frame(&host.rhi, base.prim_slice(&host.prims), win.client_width_px, win.client_height_px)
+    gfx.submit_buffer(&host.rhi, &host.prims, win.client_width_px, win.client_height_px)
 
     host.cpu_last_duration = time.tick_diff(host.frame_start_tick, time.tick_now())
     draw_calls, instances := gfx.frame_stats(&host.rhi)
     debug_hud_record_frame(
-        &host.debug_hud,
+        host,
         f32(time.duration_milliseconds(host.cpu_last_duration)),
         gfx.gpu_last_ms(&host.rhi),
         draw_calls,
@@ -485,6 +502,7 @@ Procs :: struct($T: typeid) {
 }
 
 // The loop most apps need, with live resize. For another one, call step, begin_frame and end_frame yourself.
+// On Web (js_wasm32), `host` and `state` must outlive `main()` (global or heap-allocated) because `requestAnimationFrame` drives frames asynchronously.
 run :: proc(host: ^App, state: ^$T, procs: Procs(T)) {
     assert(procs.frame != nil, "app.run needs a frame procedure")
     Call :: struct {
@@ -497,14 +515,20 @@ run :: proc(host: ^App, state: ^$T, procs: Procs(T)) {
         call.procs.frame(host, call.state, make_kit(host))
     }
 
-    call := Call{ state = state, procs = procs }
-    set_live_resize(host, on_frame, &call)
-    defer set_live_resize(host, nil)
+    when ODIN_OS == .JS {
+        call := new(Call)
+        call^ = Call{ state = state, procs = procs }
+        js_start_loop(host, on_frame, call)
+    } else {
+        call := Call{ state = state, procs = procs }
+        set_live_resize(host, on_frame, &call)
+        defer set_live_resize(host, nil)
 
-    for step(host) {
-        if begin_frame(host) {
-            on_frame(host, &call)
-            end_frame(host)
+        for step(host) {
+            if begin_frame(host) {
+                on_frame(host, &call)
+                end_frame(host)
+            }
         }
     }
 }

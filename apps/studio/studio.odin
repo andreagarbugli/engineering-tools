@@ -472,7 +472,7 @@ studio_stream_menu :: proc(state: ^App_State, k: kit.Kit, selected_row, row_coun
 	case .Copy_Name:
 		_ = ui.clipboard_set(k.ui, base.text_buf_str(&stream.name))
 	case .Show_In_Project:
-		if kit.dock_add_tab(&state.dock.active_tree, project_group, "project") do studio_show_in_tree(state)
+		if kit.dock_add_tab(&state.dock, &state.dock.active_tree, project_group, "project") do studio_show_in_tree(state)
 	case .Find:
 		kit.search_open(&state.streams_search)
 	case .Delete:
@@ -496,10 +496,12 @@ studio_show_in_tree :: proc(state: ^App_State) {
 // The group that has the view as a tab. Behind a maximized group it counts as not there.
 @(private = "file", require_results)
 studio_find_tab :: proc(dock: ^kit.Dock_State, view_id: string) -> (group_idx: i32, ok: bool) {
+	view_idx, found := kit.dock_find_view_index(dock, view_id)
+	if !found do return kit.DOCK_NODE_NIL, false
 	tree := &dock.active_tree
 	for &node, node_idx in tree.nodes {
 		if node.kind != .Group || (tree.maximized_group != kit.DOCK_NODE_NIL && tree.maximized_group != i32(node_idx)) do continue
-		if slice.contains(node.tabs[:node.tab_count], view_id) do return i32(node_idx), true
+		if slice.contains(node.tabs[:node.tab_count], view_idx) do return i32(node_idx), true
 	}
 	return kit.DOCK_NODE_NIL, false
 }

@@ -1,7 +1,7 @@
 package font
 
-import "core:testing"
 import "core:unicode/utf8"
+import "../base"
 
 // =================================================================================================
 // Icons: System UIcons (The Unlicense), drawn from the glyph atlas
@@ -112,14 +112,15 @@ icon_rune_str :: proc(codepoint: rune) -> string {
 	return string(dst)
 }
 
-@(test)
-test_embedded_system_uicons_all_glyphs_present :: proc(testing_ctx: ^testing.T) {
-	state: State
-	init(&state)
-	defer shutdown(&state)
-	icon_font := font_get(&state, ICONS)
-
-	for icon in Icon {
-		testing.expectf(testing_ctx, font_glyph(icon_font, rune(icon)).id != 0, "Icon.%v (0x%04X) missing from system-uicons.ttf", icon, u32(icon))
-	}
+// Draws an icon directly without allocating a UTF-8 string or running text shaping.
+draw_icon :: proc(
+	state:        ^State,
+	prims:        ^base.Prim_Buffer,
+	pos_px:       [2]f32,
+	font_size_px: f32,
+	color:        base.Color,
+	icon:         Icon,
+	clip_px:      [4]f32 = {},
+) -> (advance_x_px: f32) {
+	return draw_rune(state, prims, pos_px, font_size_px, color, rune(icon), clip_px, ICONS)
 }

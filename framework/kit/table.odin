@@ -2,7 +2,6 @@ package kit
 
 import "base:runtime"
 import "core:fmt"
-import "core:testing"
 import "../base"
 import "../ui"
 
@@ -26,7 +25,7 @@ List_Range :: struct {
 	bot_spacer_lp:  f32, // ... and below
 }
 
-@(private = "file", require_results)
+@(private, require_results)
 list_range_compute :: proc(
 	scroll_y_lp: f32,
 	view_height_lp: f32,
@@ -157,7 +156,7 @@ list_menu :: proc(
 		row_y_px := clamp(top_px + f32(pressed_row) * row_h_px, list_rect.y_px, list_rect.y_px + list_rect.height_px - row_h_px)
 		anchor = {list_rect.x_px, row_y_px, list_rect.width_px, row_h_px}
 	}
-	ctx.focus_id = scroll_id
+	ui.set_focus(ctx, scroll_id)
 	menu_open(ctx, scroll_id, anchor, by_mouse)
 	return 0, pressed_row
 }
@@ -280,7 +279,7 @@ table_pop :: proc(
 			},
 		)
 	}
-	body_box := &k.ui.boxes[k.ui.parent_stack[k.ui.parent_depth - 1]]
+	body_box := ui.current_box(k.ui)
 	scrollbar_overlay(k, body_box.id, body_box.flags)
 	ui.pop_parent(k.ui) // Body
 	ui.pop_parent(k.ui) // Table
@@ -369,7 +368,7 @@ table :: proc(
 				style       = header_style,
 			},
 		) {
-			header_box := &ctx.boxes[ctx.parent_stack[ctx.parent_depth - 1]]
+			header_box := ui.current_box(ctx)
 			header_box.scroll_offset_px.x = scroll_x_px
 
 			for col_idx in 0 ..< state.column_count {
@@ -520,7 +519,7 @@ table_row :: proc(
 	state.row_hovered = state.hovered_id == row_id
 	if signal.clicked {
 		state.clicked_row = row_idx
-		k.ui.focus_id     = state.body_id
+		ui.set_focus(k.ui, state.body_id)
 	}
 
 	row_style := ui.Box_Style{}
@@ -662,18 +661,4 @@ table_navigate :: proc(
 	new_row = list_navigate(k.ui, state.body_id, current_row, row_count, state.active_row_h_lp)
 	if new_row == ui.INDEX_NONE do return current_row, false
 	return new_row, new_row != current_row
-}
-
-@(test)
-test_kit_list_range :: proc(testing_ctx: ^testing.T) {
-	empty_range := list_range_compute(0, 400, 0, 24)
-	testing.expect_value(testing_ctx, empty_range.first_row, 0)
-	testing.expect_value(testing_ctx, empty_range.last_row, 0)
-
-	// 120,000 px / 24 px = row 5000
-	mid_range := list_range_compute(120_000, 240, 10_000, 24, overscan_rows = 2)
-	testing.expect_value(testing_ctx, mid_range.first_row, 4998)
-	testing.expect_value(testing_ctx, mid_range.last_row, 5013)
-	testing.expect_value(testing_ctx, mid_range.top_spacer_lp, f32(4998 * 24))
-	testing.expect_value(testing_ctx, mid_range.bot_spacer_lp, f32((10_000 - 5013) * 24))
 }

@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:math"
+_ :: math // Used by polymorphic inspector procs
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
@@ -30,7 +31,42 @@ Inspect_Layout :: enum u8 {
     Rows,    // Label beside it, edge to edge
 }
 
-@(private = "file") KIT_INSPECT_VALUE_W_LP :: f32(48.0) // Fixed, so the tracks of all rows line up
+@(private = "file") KIT_INSPECT_VALUE_W_LP   :: f32(48.0) // Fixed, so the tracks of all rows line up
+@(private = "file") INSPECT_TYPE_CACHE_MAX   :: 64
+@(private = "file") INSPECT_FIELDS_CACHE_MAX :: 64
+
+@(private = "file")
+Inspect_Type_Cache_Entry :: struct {
+    id:          typeid,
+    field_count: int,
+    rules:       [INSPECT_FIELDS_CACHE_MAX]Field_Rule,
+}
+
+@(private = "file")
+inspect_type_cache:       [INSPECT_TYPE_CACHE_MAX]Inspect_Type_Cache_Entry
+@(private = "file")
+inspect_type_cache_count: int
+
+// Caches parsed `ui:"..."` struct tags once per typeid instead of re-parsing floats every frame.
+@(private = "file")
+inspect_cached_rules :: proc(id: typeid, fields: #soa[]reflect.Struct_Field) -> []Field_Rule {
+    for idx in 0 ..< inspect_type_cache_count {
+        if inspect_type_cache[idx].id == id {
+            return inspect_type_cache[idx].rules[:inspect_type_cache[idx].field_count]
+        }
+    }
+    if inspect_type_cache_count < INSPECT_TYPE_CACHE_MAX && len(fields) <= INSPECT_FIELDS_CACHE_MAX {
+        entry := &inspect_type_cache[inspect_type_cache_count]
+        entry.id          = id
+        entry.field_count = len(fields)
+        for field, field_idx in fields {
+            entry.rules[field_idx] = parse_field_tag(field.name, field.tag)
+        }
+        inspect_type_cache_count += 1
+        return entry.rules[:entry.field_count]
+    }
+    return nil
+}
 
 Field_Rule_Proc :: #type proc(user_data: rawptr, field_name: string) -> Field_Rule
 
@@ -183,7 +219,7 @@ inspect_cell_end :: proc(k: Kit, _: string, _: string, _: bool, _: Inspect_Layou
 inspect_cell :: proc(k: Kit, field_id: string, text: string, read_only: bool, layout: Inspect_Layout) -> bool {
     theme := k.theme
     tone  := Tone.Dim if read_only else .Secondary
-    desc  := ui.Box_Desc{ id = fmt.tprintf("%s_c", field_id), width = ui.size_grow() }
+    desc  := ui.Box_Desc{ id_override = ui.id_from_int(k.ui, field_id, 1), width = ui.size_grow() }
     switch layout {
     case .Stacked:
         desc.gap_lp = 3
@@ -196,7 +232,18 @@ inspect_cell :: proc(k: Kit, field_id: string, text: string, read_only: bool, la
         desc.cross_align = .Center
         desc.style       = { border_color = theme.hair, borders_px = { 0, 0, 1, 0 } }
         if !ui.push_container(k.ui, .Row, desc) do return false
-        if ui.row(k.ui, { id = "name", width = ui.size_percent(0.5), flags = { .Clip_Children } }) do label(k, text, tone)
+        _ = ui.push_box(k.ui, {
+            id    = ui.id_from_string(k.ui, "__name"),
+            flags = { .Draw_Text, .Clip_Children },
+            size  = { ui.size_percent(0.5), ui.size_fit() },
+            text  = text,
+            style = ui.Box_Style{
+                font_id       = k.fonts[k.font],
+                font_size_lp  = k.font_size_lp if k.font_size_lp > 0 else theme.text_lp[.Control],
+                text_overflow = .Ellipsis,
+                text_color    = tone_color(theme, tone),
+            },
+        })
     }
     return true
 }
@@ -225,8 +272,8 @@ inspect_int :: proc(k: Kit, field_id: string, value: ^$T, rule: Field_Rule, layo
     // f64 rounds past 2^53, and a bound outside T would wrap when converted.
     min_val, max_val := min(T), max(T)
     if rule.has_range {
-        min_val = T(rule.min_f64) if rule.min_f64 > f64(min(T)) && rule.min_f64 < f64(max(T)) else min(T)
-        max_val = T(rule.max_f64) if rule.max_f64 > f64(min(T)) && rule.max_f64 < f64(max(T)) else max(T)
+        min_val = T(clamp(rule.min_f64, f64(min(T)), f64(max(T)))) if rule.min_f64 < f64(max(T)) else max(T)
+        max_val = T(clamp(rule.max_f64, f64(min(T)), f64(max(T)))) if rule.max_f64 < f64(max(T)) else max(T)
     }
     is_slider := rule.has_range && rule.step_f64 > 0
     label     := rule.label
@@ -273,9 +320,10 @@ inspect_struct :: proc(
 ) -> (changed: bool) {
     assert(ptr != nil)
 
-    fields := reflect.struct_fields_zipped(T)
-    for field in fields {
-        rule := parse_field_tag(field.name, field.tag)
+    fields       := reflect.struct_fields_zipped(T)
+    cached_rules := inspect_cached_rules(T, fields)
+    for field, field_idx in fields {
+        rule := cached_rules[field_idx] if len(cached_rules) == len(fields) else parse_field_tag(field.name, field.tag)
         if rule_proc != nil {
             dyn := rule_proc(rule_user_data, field.name)
             if len(dyn.label) > 0 do rule.label = dyn.label

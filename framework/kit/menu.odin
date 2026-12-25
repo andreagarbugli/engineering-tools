@@ -30,7 +30,7 @@ popup_rect :: proc(ctx: ^ui.State, anchor: base.Rect, wanted_px: [2]f32, side: P
     first_px  := [2]f32{ anchor.x_px, anchor.y_px }
     last_px   := first_px + { anchor.width_px, anchor.height_px }
     window_px := ctx.viewport_size_px
-    if anchor.x_px >= window_px.x do window_px.x = ctx.boxes[ui.BOX_ROOT].clip_px.z // In DevTools, beside the app
+    if anchor.x_px >= window_px.x do window_px.x = ui.root_bounds_px(ctx).x // In DevTools, beside the app
     room_px   := window_px - margin_px * 2
     size_px   := [2]f32{ min(wanted_px.x, room_px.x), min(wanted_px.y, room_px.y) }
 
@@ -90,7 +90,7 @@ context_click :: proc(ctx: ^ui.State, id: base.Id) -> (anchor: base.Rect, by_mou
         return { x_px = event.pos_px.x, y_px = event.pos_px.y }, true, true
     }
 
-    if ctx.focus_id != id || ctx.menu.id != base.ID_NIL || !ui.keyboard_allowed(ctx) do return {}, false, false
+    if !ui.is_focused(ctx, id) || ctx.menu.id != base.ID_NIL || !ui.keyboard_allowed(ctx) do return {}, false, false
     if !base.input_consume_key_press(ctx.events, .Menu) && !base.input_consume_key_press(ctx.events, .F10, { .Shift }) do return {}, false, false
     rect, _ := ui.prev_rect(ctx, id)
     return rect, false, true
@@ -243,9 +243,8 @@ menu :: proc(k: Kit, menu_id: base.Id, items: []Menu_Item, min_w_px: f32 = 0, ma
         menu.cursor[0]   = menu_next_row(items, ui.INDEX_NONE, +1)
         menu.picks_first = false
     }
-    closes         := ctx.input.focus_lost
-    modal_below    := ctx.cur_modal_layer
-    overlays_below := ctx.cur_overlay_count
+    closes       := ctx.input.focus_lost
+    overlay_save := ui.overlay_mark(ctx)
 
     // The open levels, from the items of this frame
     levels: [ui.MENU_DEPTH_MAX]Menu_Level
@@ -408,10 +407,9 @@ menu :: proc(k: Kit, menu_id: base.Id, items: []Menu_Item, min_w_px: f32 = 0, ma
     if pressed_outside(ctx, ..rects[:menu.level_count]) do closes = true
     if closes || picked != 0 {
         // Blocks nothing from here on. One more frame without the keys, and a text field would commit and close.
-        menu.id               = base.ID_NIL
-        ctx.cur_modal_layer   = modal_below
-        ctx.cur_overlay_count = overlays_below
-        ctx.needs_redraw      = true
+        menu.id = base.ID_NIL
+        ui.overlay_restore(ctx, overlay_save)
+        ctx.needs_redraw = true
     }
     return picked
 }

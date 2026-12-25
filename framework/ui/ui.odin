@@ -21,6 +21,7 @@ BOX_CAPACITY_DEFAULT          :: 2048
 CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2
 SCROLL_CACHE_CAPACITY_DEFAULT :: 128  // Power of 2
 WRAPPED_LINES_DEFAULT         :: 2048 // Per frame
+TEXT_ARENA_CAPACITY           :: 64 * 1024 // Per frame linear text buffer for box labels
 PARENT_STACK_CAPACITY         :: 32
 OVERLAY_CAPACITY              :: 16
 POINTER_PATH_CAPACITY         :: 8    // The target and its ancestors
@@ -264,22 +265,26 @@ Box :: struct {
 
 // Cold: what only text measuring and drawing read.
 Box_Draw :: struct {
-    style:            Box_Style,
-    text:             string,
-    custom_draw:      Box_Custom_Draw_Proc,
-    custom_draw_data: rawptr,
-    first_line:       i32,
-    line_height_px:   f32,
-    line_count:       u16,
-    debug_hits:       Debug_Flags, // This frame
+    style:               Box_Style,
+    text:                string,
+    custom_draw:         Box_Custom_Draw_Proc,
+    custom_draw_data:    rawptr,
+    first_line:          i32,
+    subtree_end:         i32,    // Exclusive end box index of this container's descendants
+    line_height_px:      f32,
+    layer_opacity:       f32,    // 0 = normal, < 0 = explicit 0% (culled), (0, 1) = offscreen opacity group
+    layer_clip_radii_lp: [4]f32, // Non-zero = offscreen rounded-rect clip group
+    line_count:          u16,
+    debug_hits:          Debug_Flags, // This frame
 }
 
 Rect_Cache_Entry :: struct {
     id:       base.Id,   // 0 = empty slot
     rect:     base.Rect,
     hit_rect: base.Rect, // Clipped by its ancestors
+    frame:    u32,       // Matches ctx.rect_cache_frame when live
 }
-#assert(size_of(Rect_Cache_Entry) == 40)
+#assert(size_of(Rect_Cache_Entry) == 48)
 
 Scroll_Entry :: struct {
     id:          base.Id,  // 0 = empty slot
@@ -304,6 +309,7 @@ Tooltip_State :: struct {
     text:        string,
     timed_id:    base.Id,     // The one that waits or shows
     wait_s:      f32,
+    wait_start:  time.Tick,
     muted:       bool,        // Pressed: quiet until the mouse is on something else
     shown_at:    time.Tick,
 
@@ -343,13 +349,19 @@ State :: struct {
     input:                ^base.Input_State,
     events:               ^base.Event_Queue,
     viewport_size_px:     [2]f32,
+    safe_insets_px:       [4]f32, // Top, right, bottom, left (mobile notches / soft keyboard)
     dpi_scale:            f32,
     dt_s:                 f32,
     animating:            bool,
     needs_redraw:         bool,
+    next_wakeup_ms:       u32, // 0 = no timed wakeup; else sleep at most this long when idle
     desired_cursor:       base.Cursor,
     scrollbar_mode:       Scrollbar_Mode,
     max_layer_used:       u8,                      // 0 -> a single pass over the boxes
+    has_wrapped_text:     bool,                    // False -> skip Pass 3 completely
+    has_layer_groups:     bool,                    // False -> zero-overhead single-pass draw_boxes
+    layer_first_box:      [LAYER_COUNT]int,
+    layer_last_box:       [LAYER_COUNT]int,
 
     // Diagnostics, off while debug_flags is empty
     debug_flags:              Debug_Flags,
@@ -421,6 +433,7 @@ State :: struct {
 
     // Last frame's rects by id
     rect_cache:           []Rect_Cache_Entry,
+    rect_cache_frame:     u32, // Live generation in rect_cache; avoids mem.zero_slice per frame
     scroll_cache:         []Scroll_Entry,
     scroll_count:         int,
     frame_index:          u32,
@@ -432,9 +445,11 @@ State :: struct {
     made_hash:            u64, // Of the same places after its layout
     prev_used_hash:       u64,
 
-    // This frame's wrapped lines
+    // This frame's wrapped lines & linear text arena
     wrapped_lines:        []font.Line,
     wrapped_line_count:   int,
+    text_arena:           []u8,
+    text_arena_used:      int,
 }
 
 init :: proc(ctx: ^State, desc: Desc = {}, allocator := context.allocator) {
@@ -459,6 +474,7 @@ init :: proc(ctx: ^State, desc: Desc = {}, allocator := context.allocator) {
     ctx.scroll_cache  = make([]Scroll_Entry, scroll_cap, allocator)
     ctx.used_rects    = make([]Rect_Cache_Entry, box_cap, allocator)
     ctx.wrapped_lines = make([]font.Line, line_cap, allocator)
+    ctx.text_arena    = make([]u8, TEXT_ARENA_CAPACITY, allocator)
 }
 
 shutdown :: proc(ctx: ^State) {
@@ -469,6 +485,7 @@ shutdown :: proc(ctx: ^State) {
     delete(ctx.scroll_cache, ctx.allocator)
     delete(ctx.used_rects, ctx.allocator)
     delete(ctx.wrapped_lines, ctx.allocator)
+    delete(ctx.text_arena, ctx.allocator)
     free(ctx.names, ctx.allocator)
     ctx^ = {}
 }
@@ -505,6 +522,20 @@ draw_text :: proc(
 ) -> (advance_x_px: f32) {
     if ctx == nil || ctx.text == nil || ctx.prims == nil do return 0
     return font.draw(ctx.text, ctx.prims, pos_px, font_size_px, color, text, clip_px, font_id)
+}
+
+draw_text_colored :: proc(
+    ctx:           ^State,
+    pos_px:        [2]f32,
+    font_size_px:  f32,
+    default_color: base.Color,
+    text:          string,
+    spans:         []font.Color_Span,
+    clip_px:       [4]f32  = {},
+    font_id:       font.Id = font.DEFAULT,
+) -> (advance_x_px: f32) {
+    if ctx == nil || ctx.text == nil || ctx.prims == nil do return 0
+    return font.draw_colored(ctx.text, ctx.prims, pos_px, font_size_px, default_color, text, spans, clip_px, font_id)
 }
 
 draw_text_ellipsis :: proc(
@@ -567,9 +598,11 @@ id_from_string :: proc(ctx: ^State, text: string, loc := #caller_location) -> ba
     } else if len(text) > 0 {
         combined = hash_combine(parent_seed, text)
     } else {
-        combined = hash_combine(parent_seed, loc.file_path)
-        loc_pair := [2]i32{ loc.line, loc.column }
-        combined = hash.fnv64a(mem.any_to_bytes(loc_pair), combined)
+        // loc.file_path is static storage in the binary: mix its pointer + line/column instead of hashing 60+ path bytes.
+        loc_key := (u64(uintptr(raw_data(loc.file_path))) * 0x9e3779b97f4a7c15) ~
+                   (u64(u32(loc.line)) << 32) ~ u64(u32(loc.column))
+        mixed   := (parent_seed ~ loc_key) * 0xbf58476d1ce4e5b9
+        combined = mixed ~ (mixed >> 27)
     }
     id := base.Id(combined != 0 ? combined : 1)
     if ctx.names != nil do name_record(ctx.names, id, text, INDEX_NONE, loc)
@@ -630,14 +663,15 @@ rect_intersect_clip :: proc(r: base.Rect, clip_px: [4]f32) -> base.Rect {
 
 @(private = "file")
 cache_get_entry :: proc(ctx: ^State, id: base.Id) -> (rect: base.Rect, hit_rect: base.Rect, ok: bool) {
-    if id == base.ID_NIL || len(ctx.rect_cache) == 0 do return {}, {}, false
-    cap  := len(ctx.rect_cache)
-    mask := u64(cap - 1)
-    slot := cache_slot_hash(id) & mask
+    if id == base.ID_NIL || len(ctx.rect_cache) == 0 || ctx.rect_cache_frame == 0 do return {}, {}, false
+    cap   := len(ctx.rect_cache)
+    mask  := u64(cap - 1)
+    slot  := cache_slot_hash(id) & mask
+    frame := ctx.rect_cache_frame
     for _ in 0 ..< cap {
         entry := &ctx.rect_cache[slot]
-        if entry.id == base.ID_NIL do return {}, {}, false
-        if entry.id == id        do return entry.rect, entry.hit_rect, true
+        if entry.frame != frame do return {}, {}, false
+        if entry.id == id       do return entry.rect, entry.hit_rect, true
         slot = (slot + 1) & mask
     }
     return {}, {}, false
@@ -680,18 +714,19 @@ layout_moved :: proc(ctx: ^State) -> bool {
 @(private = "file")
 cache_put :: proc(ctx: ^State, id: base.Id, rect: base.Rect, hit_rect: base.Rect) -> (was_duplicate: bool) {
     if id == base.ID_NIL do return false
-    cap  := len(ctx.rect_cache)
+    cap   := len(ctx.rect_cache)
     assert(cap > 0, "ui.init must be called before ui.begin_frame")
-    mask := u64(cap - 1)
-    slot := cache_slot_hash(id) & mask
+    mask  := u64(cap - 1)
+    slot  := cache_slot_hash(id) & mask
+    frame := ctx.rect_cache_frame
     for _ in 0 ..< cap {
         entry := &ctx.rect_cache[slot]
-        if entry.id == base.ID_NIL {
-            entry^ = Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect }
+        if entry.frame != frame {
+            entry^ = Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, frame = frame }
             return false
         }
         if entry.id == id {
-            entry^ = Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect }
+            entry^ = Rect_Cache_Entry{ id = id, rect = rect, hit_rect = hit_rect, frame = frame }
             return true
         }
         slot = (slot + 1) & mask
@@ -709,6 +744,13 @@ prev_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
 @(require_results)
 prev_hit_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
     _, hit, ok := cache_use(ctx, id)
+    return hit, ok
+}
+
+// Non-recording lookup for tools (DevTools picker) so they do not flood `used_rects`.
+@(require_results)
+peek_hit_rect :: proc(ctx: ^State, id: base.Id) -> (base.Rect, bool) {
+    _, hit, ok := cache_get_entry(ctx, id)
     return hit, ok
 }
 
@@ -812,7 +854,7 @@ anim_rect :: proc(ctx: ^State, current: ^base.Rect, target: base.Rect, speed: f3
 
 // Last frame's boxes. Parents come first, so on one layer the highest index is on top.
 @(private = "file")
-pick :: proc(ctx: ^State, pos_px: [2]f32) -> (target, scroller: i32, layer_min: u8) {
+pick :: proc(ctx: ^State, pos_px: [2]f32, want_scroller: bool = true) -> (target, scroller: i32, layer_min: u8) {
     layer_min = max(ctx.prev_modal_layer, ctx.pointer_floor_layer)
     for overlay in ctx.prev_overlays[:ctx.prev_overlay_count] {
         if overlay.layer > layer_min && base.rect_contains(overlay.rect, pos_px) {
@@ -820,8 +862,9 @@ pick :: proc(ctx: ^State, pos_px: [2]f32) -> (target, scroller: i32, layer_min: 
         }
     }
 
+    top_layer      := int(ctx.max_layer_used)
     target_layer   := -1
-    scroller_layer := -1
+    scroller_layer := top_layer if !want_scroller else -1
     for box_idx := ctx.box_count - 1; box_idx > int(BOX_ROOT); box_idx -= 1 {
         box   := &ctx.boxes[box_idx]
         layer := int(box.layer)
@@ -840,6 +883,7 @@ pick :: proc(ctx: ^State, pos_px: [2]f32) -> (target, scroller: i32, layer_min: 
             scroller       = i32(box_idx)
             scroller_layer = layer
         }
+        if target_layer == top_layer && scroller_layer == top_layer do break
     }
     return target, scroller, layer_min
 }
@@ -875,7 +919,7 @@ route_pointer :: proc(ctx: ^State) {
     ctx.text_edit_blur     = false
 
     if ctx.input.mouse_window == ctx.window {
-        target, scroller, layer_min := pick(ctx, ctx.input.mouse_pos_px)
+        target, scroller, layer_min := pick(ctx, ctx.input.mouse_pos_px, ctx.input.wheel_delta != {})
         ctx.pointer_layer_min = layer_min
         ctx.pointer_target_id = ctx.boxes[target].id if target != BOX_NIL else base.ID_NIL
 
@@ -902,7 +946,7 @@ route_pointer :: proc(ctx: ^State) {
     for event_idx := ctx.events.head; event_idx != ctx.events.tail; event_idx += 1 {
         event := &ctx.events.items[event_idx & mask]
         if event.kind != .Mouse_Button || !event.is_down || event.window != ctx.window do continue
-        target, _, layer := pick(ctx, event.pos_px)
+        target, _, layer := pick(ctx, event.pos_px, false)
         // A middle press on a button in a canvas is for the canvas: take the first box that wants it.
         for box_idx := target; box_idx != BOX_NIL; box_idx = ctx.boxes[box_idx].parent {
             if ctx.boxes[box_idx].flags & BUTTON_FLAGS[event.mouse_button] != {} {
@@ -952,7 +996,8 @@ begin_frame :: proc(
     viewport_width:  i32,
     viewport_height: i32,
     dpi_scale:       f32,
-    dt_s:            f32 = 1.0 / 60.0,
+    dt_s:            f32    = 1.0 / 60.0,
+    safe_insets_px:  [4]f32 = {},
 ) {
     assert(ctx != nil)
     assert(len(ctx.boxes) > 0, "ui.init must be called before ui.begin_frame")
@@ -963,16 +1008,30 @@ begin_frame :: proc(
     ctx.input                    = input
     ctx.events                   = events
     ctx.viewport_size_px         = { f32(viewport_width), f32(viewport_height) }
+    ctx.safe_insets_px           = safe_insets_px
     ctx.dpi_scale                = dpi_scale
     ctx.dt_s                     = clamp(dt_s, 0.001, 0.05)
     ctx.animating                = false
     ctx.needs_redraw             = false
+    ctx.next_wakeup_ms           = 0
     ctx.desired_cursor           = .Arrow
     ctx.debug_overflow_count     = 0
     ctx.debug_duplicate_id_count = 0
     ctx.dropped_box_count        = 0
     ctx.frame_index             += 1
+    if ctx.frame_index == 0 {
+        mem.zero_slice(ctx.rect_cache)
+        ctx.rect_cache_frame = 0
+        ctx.frame_index      = 1
+    }
     ctx.used_rect_count          = 0
+    ctx.text_arena_used          = 0
+    ctx.has_wrapped_text         = false
+    ctx.has_layer_groups         = false
+    for l in 0 ..< LAYER_COUNT {
+        ctx.layer_first_box[l] = max(int)
+        ctx.layer_last_box[l]  = -1
+    }
     if ctx.names != nil do names_begin_frame(ctx.names)
     ctx.cur_capture_tab          = false
     ctx.frame_start_hot          = ctx.hot_id
@@ -1043,6 +1102,17 @@ request_redraw :: proc(ctx: ^State) {
     ctx.needs_redraw = true
 }
 
+// Schedules a one-shot wakeup after `delay_ms` so timed UI (e.g. tooltip hover) sleeps instead of spinning frames.
+request_wakeup_ms :: proc(ctx: ^State, delay_ms: u32) {
+    if delay_ms == 0 {
+        ctx.needs_redraw = true
+        return
+    }
+    if ctx.next_wakeup_ms == 0 || delay_ms < ctx.next_wakeup_ms {
+        ctx.next_wakeup_ms = delay_ms
+    }
+}
+
 @(require_results)
 end_frame :: proc(ctx: ^State) -> (needs_redraw: bool) {
     assert(ctx != nil)
@@ -1077,7 +1147,9 @@ end_frame :: proc(ctx: ^State) -> (needs_redraw: bool) {
     atlas_generation := ctx.text.atlas_generation if ctx.text != nil else 0
     draw_boxes(ctx)
     if ctx.text != nil && ctx.prims != nil && ctx.text.atlas_generation != atlas_generation {
-        ctx.prims.count = first_prim
+        ctx.prims.count            = first_prim
+        ctx.prims.root_count       = 0
+        ctx.prims.layer_pass_count = 0
         draw_boxes(ctx)
         if first_prim > 0 do ctx.needs_redraw = true // Text drawn by the app itself
     }
@@ -1092,8 +1164,7 @@ end_frame :: proc(ctx: ^State) -> (needs_redraw: bool) {
            ctx.animating ||
            modal_changed ||
            (ctx.focus_id  != ctx.frame_start_focus) ||
-           (ctx.active_id != ctx.frame_start_active) ||
-           (ctx.hot_id    != ctx.frame_start_hot)
+           (ctx.active_id != ctx.frame_start_active)
 }
 
 // =================================================================================================
@@ -1116,8 +1187,18 @@ push_box :: proc(ctx: ^State, spec: Box_Spec) -> i32 {
 
     box_text := spec.text
     if len(box_text) > 0 && .Draw_Text in spec.flags {
-        // Copied: the caller's buffer may be gone when it is drawn.
-        box_text = strings.clone(box_text, context.temp_allocator)
+        // Copied into the per-frame linear arena: the caller's buffer may be gone when it is drawn.
+        if ctx.text_arena_used + len(box_text) <= len(ctx.text_arena) {
+            dst := ctx.text_arena[ctx.text_arena_used : ctx.text_arena_used + len(box_text)]
+            copy(dst, box_text)
+            ctx.text_arena_used += len(box_text)
+            box_text = string(dst)
+        } else {
+            box_text = strings.clone(box_text, context.temp_allocator)
+        }
+        if spec.style.text_overflow == .Wrap_Word || spec.style.text_overflow == .Wrap_Char {
+            ctx.has_wrapped_text = true
+        }
     }
 
     box_layer := spec.layer
@@ -1127,6 +1208,8 @@ push_box :: proc(ctx: ^State, spec: Box_Spec) -> i32 {
     if box_layer > ctx.max_layer_used {
         ctx.max_layer_used = box_layer
     }
+    if int(idx) < ctx.layer_first_box[box_layer] do ctx.layer_first_box[box_layer] = int(idx)
+    if int(idx) > ctx.layer_last_box[box_layer]  do ctx.layer_last_box[box_layer]  = int(idx)
 
     ctx.boxes[idx] = Box{
         id               = spec.id,
@@ -1174,6 +1257,8 @@ push_parent :: proc(ctx: ^State, box_idx: i32) {
 
 pop_parent :: proc(ctx: ^State) {
     assert(ctx.parent_depth > 1, "UI parent stack underflow")
+    closed_idx := ctx.parent_stack[ctx.parent_depth - 1]
+    ctx.box_draws[closed_idx].subtree_end = i32(ctx.box_count)
     ctx.parent_depth -= 1
 }
 
@@ -1236,6 +1321,7 @@ push_container :: proc(
         custom_draw      = desc.custom_draw,
         custom_draw_data = desc.custom_draw_data,
     })
+    if box_idx == BOX_NIL do return false
     push_parent(ctx, box_idx)
     return true
 }
@@ -1276,6 +1362,42 @@ floating_col :: proc(ctx: ^State, rect: base.Rect, desc: Box_Desc = {}, loc := #
     return push_container(ctx, .Col, desc, loc, rect)
 }
 
+@(private = "file")
+pop_layer_group :: proc(
+    ctx:      ^State,
+    _:        f32,
+    _:        [4]f32,
+    _:        Axis,
+    _:        Box_Desc,
+    _:        runtime.Source_Code_Location,
+    entered:  bool,
+) {
+    if entered do pop_parent(ctx)
+}
+
+// Renders this container and its entire subtree into a pooled offscreen target, then composites it at `opacity`
+// with optional rounded-rect `radii_lp` clipping (no double-blending seams on overlapping children).
+@(deferred_in_out = pop_layer_group)
+layer_group :: proc(
+    ctx:      ^State,
+    opacity:  f32      = 1.0,
+    radii_lp: [4]f32   = {},
+    axis:     Axis     = .Col,
+    desc:     Box_Desc = {},
+    loc := #caller_location,
+) -> bool {
+    if !push_container(ctx, axis, desc, loc) do return false
+    clamped := clamp(opacity, 0.0, 1.0)
+    if clamped < 0.999 || radii_lp != {} {
+        box_idx := ctx.parent_stack[ctx.parent_depth - 1]
+        draw    := &ctx.box_draws[box_idx]
+        draw.layer_opacity       = -1.0 if clamped <= 0.001 else clamped
+        draw.layer_clip_radii_lp = radii_lp
+        ctx.has_layer_groups     = true
+    }
+    return true
+}
+
 // 0 outside any overlay.
 @(require_results)
 layer :: proc(ctx: ^State) -> u8 {
@@ -1291,6 +1413,76 @@ pointer_allowed :: proc(ctx: ^State) -> bool {
 @(require_results)
 keyboard_allowed :: proc(ctx: ^State) -> bool {
     return layer(ctx) >= max(ctx.prev_modal_layer, ctx.cur_modal_layer)
+}
+
+// Boundary accessors for widget libraries (`kit`): avoids reaching into parent_stack, boxes, box_draws, or overlay internals.
+
+@(require_results)
+current_box :: proc(ctx: ^State) -> ^Box {
+    assert(ctx != nil && ctx.parent_depth > 0)
+    return &ctx.boxes[ctx.parent_stack[ctx.parent_depth - 1]]
+}
+
+@(require_results)
+current_box_id :: proc(ctx: ^State) -> base.Id {
+    return current_box(ctx).id
+}
+
+set_current_custom_draw :: proc(ctx: ^State, draw_proc: Box_Custom_Draw_Proc, user_data: rawptr) {
+    assert(ctx != nil && ctx.parent_depth > 0)
+    draw := &ctx.box_draws[ctx.parent_stack[ctx.parent_depth - 1]]
+    draw.custom_draw      = draw_proc
+    draw.custom_draw_data = user_data
+}
+
+set_focus :: proc(ctx: ^State, id: base.Id) {
+    ctx.focus_id = id
+}
+
+clear_focus :: proc(ctx: ^State) {
+    ctx.focus_id = base.ID_NIL
+}
+
+@(require_results)
+is_focused :: proc(ctx: ^State, id: base.Id) -> bool {
+    return id != base.ID_NIL && ctx.focus_id == id
+}
+
+set_text_input :: proc(ctx: ^State, pos_px: [2]f32, height_px: f32) {
+    ctx.text_input_active    = true
+    ctx.text_input_pos_px    = pos_px
+    ctx.text_input_height_px = height_px
+}
+
+set_text_input_pos :: proc(ctx: ^State, pos_px: [2]f32) {
+    ctx.text_input_pos_px = pos_px
+}
+
+@(require_results)
+root_bounds_px :: proc(ctx: ^State) -> [2]f32 {
+    return { ctx.boxes[BOX_ROOT].clip_px.z, ctx.boxes[BOX_ROOT].clip_px.w }
+}
+
+// Top, right, bottom, left safe-area insets in logical px (0 on desktop; notch/home-bar/keyboard on mobile).
+@(require_results)
+safe_insets_lp :: proc(ctx: ^State) -> [4]f32 {
+    scale := max(ctx.dpi_scale, 0.25)
+    return ctx.safe_insets_px / scale
+}
+
+Overlay_Mark :: struct {
+    modal_layer:   u8,
+    overlay_count: int,
+}
+
+@(require_results)
+overlay_mark :: proc(ctx: ^State) -> Overlay_Mark {
+    return { modal_layer = ctx.cur_modal_layer, overlay_count = ctx.cur_overlay_count }
+}
+
+overlay_restore :: proc(ctx: ^State, mark: Overlay_Mark) {
+    ctx.cur_modal_layer   = mark.modal_layer
+    ctx.cur_overlay_count = mark.overlay_count
 }
 
 @(require_results)
@@ -1645,6 +1837,24 @@ resolve_main_axis_sizes :: proc(
     }
 }
 
+@(private = "file", require_results)
+box_gutter_px :: proc(ctx: ^State, box: ^Box, inner_w_px, inner_h_px, scale: f32) -> (gutter_x_px, gutter_y_px: f32) {
+    if ctx.scrollbar_mode != .Gutter || .Hide_Scrollbars in box.flags do return 0, 0
+    has_scroll_x := .Scroll_X in box.flags
+    has_scroll_y := .Scroll_Y in box.flags
+    if !has_scroll_x && !has_scroll_y do return 0, 0
+    entry := scroll_entry_ptr(ctx, box.id)
+    if entry == nil do return 0, 0
+    gutter_px := metric_scrollbar_gutter_lp(ctx.metrics) * scale
+    if has_scroll_y && entry.content_px.y > entry.view_px.y + 0.5 && inner_w_px > gutter_px * 2 {
+        gutter_x_px = gutter_px
+    }
+    if has_scroll_x && entry.content_px.x > entry.view_px.x + 0.5 && inner_h_px > gutter_px * 2 {
+        gutter_y_px = gutter_px
+    }
+    return gutter_x_px, gutter_y_px
+}
+
 @(private = "file")
 measure_axis :: proc(ctx: ^State, axis: Axis, scale: f32) {
     axis_idx    := int(axis)
@@ -1657,7 +1867,13 @@ measure_axis :: proc(ctx: ^State, axis: Axis, scale: f32) {
             if .Draw_Text in box.flags {
                 draw := &ctx.box_draws[box_idx]
                 if len(draw.text) > 0 && draw.style.font_size_lp > 0 {
-                    box.text_size_px = measure_text(ctx, draw.style.font_size_lp * scale, draw.text, draw.style.font_id)
+                    is_wrapped := box.text_overflow == .Wrap_Word || box.text_overflow == .Wrap_Char
+                    if is_wrapped && box.size[0].kind != .Fit {
+                        // Width does not depend on unwrapped text: avoid shaping the full paragraph before Pass 3 wraps it.
+                        box.text_size_px = { 0, font.line_height(ctx.text, draw.style.font_size_lp * scale, draw.style.font_id) }
+                    } else {
+                        box.text_size_px = measure_text(ctx, draw.style.font_size_lp * scale, draw.text, draw.style.font_id)
+                    }
                 }
             }
         }
@@ -1673,8 +1889,10 @@ measure_axis :: proc(ctx: ^State, axis: Axis, scale: f32) {
         flow_child_count: u32 = 0
         is_wrap_row := box.axis == .Row && .Wrap_Children in box.flags
         if is_wrap_row && axis == .Col {
-            // Pass 4 for .Wrap_Children: the sum of its lines.
-            inner_width_px := max(box.computed_size_px.x - box.pad_lp.x * 2 * scale, 1.0)
+            // Pass 4 for .Wrap_Children: the sum of its lines (accounting for .Gutter scrollbar width).
+            raw_inner_w    := max(box.computed_size_px.x - box.pad_lp.x * 2 * scale, 0)
+            gutter_x_px, _ := box_gutter_px(ctx, box, raw_inner_w, 0, scale)
+            inner_width_px := max(raw_inner_w - gutter_x_px, 1.0)
             gap_px         := box.gap_lp * scale
             line_x_px      := f32(0)
             line_h_px      := f32(0)
@@ -1820,24 +2038,28 @@ layout_solve :: proc(ctx: ^State) {
     // 1. Widths, bottom up
     measure_axis(ctx, .Row, scale)
 
-    // 2. Grow and shrink widths, top down
+    // 2. Grow and shrink widths, top down (accounting for .Gutter scrollbar width)
     for box_idx := int(BOX_ROOT); box_idx < ctx.box_count; box_idx += 1 {
         box := &ctx.boxes[box_idx]
         if box.first_child == BOX_NIL do continue
-        inner_width_px := max(box.computed_size_px.x - box.pad_lp.x * scale * 2, 0)
+        raw_inner_w    := max(box.computed_size_px.x - box.pad_lp.x * scale * 2, 0)
+        gutter_x_px, _ := box_gutter_px(ctx, box, raw_inner_w, 0, scale)
+        inner_width_px := max(raw_inner_w - gutter_x_px, 0)
         resolve_axis_sizes(ctx, box, .Row, inner_width_px, box.gap_lp * scale, scale)
     }
 
-    // 3. Wrap text
+    // 3. Wrap text (skipped when no box wraps)
     ctx.wrapped_line_count = 0
-    for box_idx := int(BOX_ROOT) + 1; box_idx < ctx.box_count; box_idx += 1 {
-        box     := &ctx.boxes[box_idx]
-        is_wrap := box.text_overflow == .Wrap_Word || box.text_overflow == .Wrap_Char
-        if is_wrap && .Draw_Text in box.flags {
-            draw := &ctx.box_draws[box_idx]
-            if len(draw.text) > 0 && draw.style.font_size_lp > 0 {
-                avail_width_px := max(box.computed_size_px.x - box.pad_lp.x * 2 * scale, 1.0)
-                wrap_box_text(ctx, box, draw, avail_width_px, draw.style.font_size_lp * scale)
+    if ctx.has_wrapped_text {
+        for box_idx := int(BOX_ROOT) + 1; box_idx < ctx.box_count; box_idx += 1 {
+            box     := &ctx.boxes[box_idx]
+            is_wrap := box.text_overflow == .Wrap_Word || box.text_overflow == .Wrap_Char
+            if is_wrap && .Draw_Text in box.flags {
+                draw := &ctx.box_draws[box_idx]
+                if len(draw.text) > 0 && draw.style.font_size_lp > 0 {
+                    avail_width_px := max(box.computed_size_px.x - box.pad_lp.x * 2 * scale, 1.0)
+                    wrap_box_text(ctx, box, draw, avail_width_px, draw.style.font_size_lp * scale)
+                }
             }
         }
     }
@@ -1846,7 +2068,7 @@ layout_solve :: proc(ctx: ^State) {
     measure_axis(ctx, .Col, scale)
 
     // 5. Grow and shrink heights, place, clip and cache, top down
-    mem.zero_slice(ctx.rect_cache)
+    ctx.rect_cache_frame = ctx.frame_index
     ctx.used_hash, ctx.made_hash = 0, 0
     check_diag := ctx.debug_flags != {}
     for box_idx := int(BOX_ROOT); box_idx < ctx.box_count; box_idx += 1 {
@@ -1895,17 +2117,9 @@ layout_solve :: proc(ctx: ^State) {
         has_scroll_y := .Scroll_Y in box.flags
 
         // Room for the .Gutter scrollbar.
-        if ctx.scrollbar_mode == .Gutter && (has_scroll_x || has_scroll_y) && .Hide_Scrollbars not_in box.flags {
-            if entry := scroll_entry_ptr(ctx, box.id); entry != nil {
-                gutter_px := metric_scrollbar_gutter_lp(ctx.metrics) * scale
-                if has_scroll_y && entry.content_px.y > entry.view_px.y + 0.5 && inner_size.x > gutter_px * 2 {
-                    inner_size.x -= gutter_px
-                }
-                if has_scroll_x && entry.content_px.x > entry.view_px.x + 0.5 && inner_size.y > gutter_px * 2 {
-                    inner_size.y -= gutter_px
-                }
-            }
-        }
+        gutter_x_px, gutter_y_px := box_gutter_px(ctx, box, inner_size.x, inner_size.y, scale)
+        inner_size.x -= gutter_x_px
+        inner_size.y -= gutter_y_px
 
         if box.axis == .Row && .Wrap_Children in box.flags {
             // Must match the heights of pass 4.
@@ -2081,111 +2295,222 @@ draw_surface :: proc(ctx: ^State, rect: base.Rect, clip_px: [4]f32, style: ^Box_
 }
 
 @(private = "file")
-draw_boxes :: proc(ctx: ^State) {
+Deferred_Layer_Job :: struct {
+    pass_idx:    i16,
+    box_idx:     int,
+    subtree_end: int,
+    layer:       u8,
+}
+
+@(private = "file")
+draw_box_range :: proc(
+    ctx:          ^State,
+    first_box:    int,
+    last_box:     int,
+    draw_layer:   u8,
+    root_box_idx: int, // Box index already owning the current offscreen pass (-1 for root pass)
+    cur_pass_idx: i16,
+    jobs:         ^[base.LAYER_PASS_MAX]Deferred_Layer_Job,
+    job_count:    ^int,
+    cut_text:     ^int,
+) {
     scale    := ctx.dpi_scale
-    cut_text := int(BOX_NIL) // Box with cut-off text under the mouse
+    ring_box := BOX_NIL
 
-    for draw_layer in u8(0) ..= ctx.max_layer_used {
-        ring_box := BOX_NIL
-        for box_idx := int(BOX_ROOT) + 1; box_idx < ctx.box_count; box_idx += 1 {
-            box := &ctx.boxes[box_idx]
-            if box.layer != draw_layer do continue
-            if box.clip_px.z <= box.clip_px.x || box.clip_px.w <= box.clip_px.y do continue
+    for box_idx := first_box; box_idx <= last_box; box_idx += 1 {
+        box := &ctx.boxes[box_idx]
+        if box.layer != draw_layer do continue
+        if box.clip_px.z <= box.clip_px.x || box.clip_px.w <= box.clip_px.y do continue
 
-            draw  := &ctx.box_draws[box_idx]
-            rect  := box.rect
-            style := draw.style
+        rect := box.rect
+        // Cull non-shadowed boxes before fetching cold Box_Draw cache lines.
+        if .Draw_Shadow not_in box.flags {
+            if rect.x_px + rect.width_px  < box.clip_px.x ||
+               rect.x_px                  > box.clip_px.z ||
+               rect.y_px + rect.height_px < box.clip_px.y ||
+               rect.y_px                  > box.clip_px.w {
+                continue
+            }
+        }
 
-            shadow_pad_px := (style.shadow_blur_lp * 2.0 + max(abs(style.shadow_offset_lp.x), abs(style.shadow_offset_lp.y))) * scale if (.Draw_Shadow in box.flags) else 0.0
+        draw  := &ctx.box_draws[box_idx]
+        style := &draw.style
+
+        if .Draw_Shadow in box.flags {
+            shadow_pad_px := (style.shadow_blur_lp * 2.0 + max(abs(style.shadow_offset_lp.x), abs(style.shadow_offset_lp.y))) * scale
             if rect.x_px + rect.width_px + shadow_pad_px < box.clip_px.x ||
                rect.x_px - shadow_pad_px > box.clip_px.z ||
                rect.y_px + rect.height_px + shadow_pad_px < box.clip_px.y ||
                rect.y_px - shadow_pad_px > box.clip_px.w {
                 continue
             }
+        }
 
-            if .Focus_Ring in box.flags do ring_box = i32(box_idx)
-            draw_surface(ctx, rect, box.clip_px, &style, box.flags)
-
-            if draw.custom_draw != nil {
-                draw.custom_draw(ctx, box, draw.custom_draw_data)
+        // Offscreen opacity / rounded-clip layer group: reserve a placeholder quad and defer subtree to its own pass.
+        if ctx.has_layer_groups && box_idx != root_box_idx &&
+           (draw.layer_opacity != 0 || draw.layer_clip_radii_lp != {}) {
+            sub_end := int(draw.subtree_end) if int(draw.subtree_end) > box_idx else box_idx + 1
+            if draw.layer_opacity < 0 {
+                // Explicit 0% opacity: skip entire subtree cleanly.
+                box_idx = sub_end - 1
+                continue
             }
-
-            if .Draw_Text in box.flags && len(draw.text) > 0 && style.font_size_lp > 0 {
-                font_px := style.font_size_lp * scale
-                pos     := [2]f32{ rect.x_px + box.pad_lp.x * scale, rect.y_px + box.pad_lp.y * scale }
-                if style.text_centered {
-                    avail_w := max(rect.width_px - box.pad_lp.x * 2 * scale, 0)
-                    pos.x = rect.x_px + box.pad_lp.x * scale + max(avail_w - box.text_size_px.x, 0) * 0.5
-                    pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
-                } else if style.text_vcentered {
-                    pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
-                    if style.text_right do pos.x += max(rect.width_px - box.pad_lp.x * 2 * scale - box.text_size_px.x, 0)
+            if ctx.prims != nil &&
+               ctx.prims.layer_pass_count < base.LAYER_PASS_MAX &&
+               job_count^ < base.LAYER_PASS_MAX &&
+               int(ctx.prims.count) < len(ctx.prims.items) {
+                has_radii := draw.layer_clip_radii_lp != {}
+                layer_bounds := rect
+                if !has_radii {
+                    layer_bounds = rect_intersect_clip(rect, box.clip_px)
                 }
-                pos.x += style.text_offset_x_lp * scale
-                pos.y += style.text_offset_y_lp * scale
-
-                text_clip := box.clip_px
-                if .Clip_Children in box.flags {
-                    pad_x := box.pad_lp.x * scale
-                    self_clip := [4]f32{
-                        rect.x_px + pad_x,
-                        rect.y_px,
-                        max(rect.x_px + rect.width_px - pad_x, rect.x_px + pad_x),
-                        rect.y_px + rect.height_px,
+                x0 := math.floor(layer_bounds.x_px)
+                y0 := math.floor(layer_bounds.y_px)
+                x1 := math.ceil(layer_bounds.x_px + layer_bounds.width_px)
+                y1 := math.ceil(layer_bounds.y_px + layer_bounds.height_px)
+                if x1 > x0 && y1 > y0 {
+                    snapped := base.Rect{ x0, y0, x1 - x0, y1 - y0 }
+                    comp_idx := ctx.prims.count
+                    push_primitive(ctx, base.Primitive_Instance{
+                        pos_px  = { snapped.x_px, snapped.y_px },
+                        size_px = { snapped.width_px, snapped.height_px },
+                        clip_px = box.clip_px,
+                        kind    = .Image,
+                    })
+                    pass_idx := ctx.prims.layer_pass_count
+                    ctx.prims.layer_passes[pass_idx] = base.Layer_Pass{
+                        rect_px       = snapped,
+                        radii_px      = draw.layer_clip_radii_lp * scale,
+                        clip_px       = box.clip_px,
+                        opacity       = draw.layer_opacity if draw.layer_opacity > 0 else 1.0,
+                        composite_idx = comp_idx,
+                        parent_pass   = cur_pass_idx,
                     }
-                    text_clip = {
-                        max(text_clip.x, self_clip.x),
-                        max(text_clip.y, self_clip.y),
-                        min(text_clip.z, self_clip.z),
-                        min(text_clip.w, self_clip.w),
+                    ctx.prims.layer_pass_count += 1
+                    jobs[job_count^] = Deferred_Layer_Job{
+                        pass_idx    = i16(pass_idx),
+                        box_idx     = box_idx,
+                        subtree_end = min(sub_end, last_box + 1),
+                        layer       = draw_layer,
                     }
+                    job_count^ += 1
+                    box_idx = sub_end - 1
+                    continue
                 }
-
-                if text_clip.z <= text_clip.x || text_clip.w <= text_clip.y do continue
-
-                if draw.line_count > 0 {
-                    for line_idx in 0 ..< int(draw.line_count) {
-                        span := ctx.wrapped_lines[int(draw.first_line) + line_idx]
-                        if span.end > span.start {
-                            line_pos := [2]f32{ pos.x, pos.y + f32(line_idx) * draw.line_height_px }
-                            _ = draw_text(ctx, line_pos, font_px, style.text_color, draw.text[span.start:span.end], text_clip, style.font_id)
-                        }
-                    }
-                } else if (box.text_overflow == .Ellipsis || box.text_overflow == .Ellipsis_Middle) &&
-                          box.text_size_px.x > max(rect.width_px - box.pad_lp.x * 2 * scale, 0) + 0.5 {
-                    avail_w := max(rect.width_px - box.pad_lp.x * 2 * scale, 0)
-                    draw_text_ellipsis(
-                        ctx, pos, avail_w, font_px, style.text_color, draw.text, text_clip, style.font_id,
-                        box.text_overflow == .Ellipsis_Middle,
-                    )
-                    is_hovered := ctx.input.mouse_window == ctx.window && box.layer >= ctx.pointer_layer_min
-                    if is_hovered && base.rect_contains(rect_intersect_clip(rect, text_clip), ctx.input.mouse_pos_px) {
-                        cut_text = box_idx
-                    }
-                } else {
-                    _ = draw_text(ctx, pos, font_px, style.text_color, draw.text, text_clip, style.font_id)
-                }
-            }
-
-            // Magenta = outside its parent, amber = id used twice.
-            if draw.debug_hits != {} {
-                diag_color := base.rgba8(255, 32, 160, 235) if (.Highlight_Overflow in draw.debug_hits) else base.rgba8(255, 196, 0, 235)
-                push_primitive(ctx, base.Primitive_Instance{
-                    pos_px       = { rect.x_px, rect.y_px },
-                    size_px      = { max(rect.width_px, 2.0), max(rect.height_px, 2.0) },
-                    borders_px   = base.borders_all(max(2.0 * scale, 1.0)),
-                    clip_px      = { 0, 0, ctx.viewport_size_px.x, ctx.viewport_size_px.y },
-                    border_color = diag_color,
-                    kind         = .Rect,
-                })
             }
         }
 
-        // Drawn last, so it shows next to any neighbour.
-        if ring_box != BOX_NIL {
-            box := &ctx.boxes[ring_box]
-            draw_focus_ring(ctx, box.rect, ctx.box_draws[ring_box].style.radii_lp, box.clip_px)
+        if .Focus_Ring in box.flags do ring_box = i32(box_idx)
+        draw_surface(ctx, rect, box.clip_px, style, box.flags)
+
+        if draw.custom_draw != nil {
+            draw.custom_draw(ctx, box, draw.custom_draw_data)
+        }
+
+        if .Draw_Text in box.flags && len(draw.text) > 0 && style.font_size_lp > 0 {
+            font_px := style.font_size_lp * scale
+            pos     := [2]f32{ rect.x_px + box.pad_lp.x * scale, rect.y_px + box.pad_lp.y * scale }
+            if style.text_centered {
+                avail_w := max(rect.width_px - box.pad_lp.x * 2 * scale, 0)
+                pos.x = rect.x_px + box.pad_lp.x * scale + max(avail_w - box.text_size_px.x, 0) * 0.5
+                pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
+            } else if style.text_vcentered {
+                pos.y = rect.y_px + (rect.height_px - box.text_size_px.y) * 0.5
+                if style.text_right do pos.x += max(rect.width_px - box.pad_lp.x * 2 * scale - box.text_size_px.x, 0)
+            }
+            pos.x += style.text_offset_x_lp * scale
+            pos.y += style.text_offset_y_lp * scale
+
+            text_clip := box.clip_px
+            if .Clip_Children in box.flags {
+                pad_x := box.pad_lp.x * scale
+                self_clip := [4]f32{
+                    rect.x_px + pad_x,
+                    rect.y_px,
+                    max(rect.x_px + rect.width_px - pad_x, rect.x_px + pad_x),
+                    rect.y_px + rect.height_px,
+                }
+                text_clip = {
+                    max(text_clip.x, self_clip.x),
+                    max(text_clip.y, self_clip.y),
+                    min(text_clip.z, self_clip.z),
+                    min(text_clip.w, self_clip.w),
+                }
+            }
+
+            if text_clip.z <= text_clip.x || text_clip.w <= text_clip.y do continue
+
+            if draw.line_count > 0 {
+                line_h := draw.line_height_px
+                for line_idx in 0 ..< int(draw.line_count) {
+                    line_y := pos.y + f32(line_idx) * line_h
+                    if line_y + line_h < text_clip.y do continue
+                    if line_y > text_clip.w do break
+                    span := ctx.wrapped_lines[int(draw.first_line) + line_idx]
+                    if span.end > span.start {
+                        _ = draw_text(ctx, { pos.x, line_y }, font_px, style.text_color, draw.text[span.start:span.end], text_clip, style.font_id)
+                    }
+                }
+            } else if (box.text_overflow == .Ellipsis || box.text_overflow == .Ellipsis_Middle) &&
+                      box.text_size_px.x > max(rect.width_px - box.pad_lp.x * 2 * scale, 0) + 0.5 {
+                avail_w := max(rect.width_px - box.pad_lp.x * 2 * scale, 0)
+                draw_text_ellipsis(
+                    ctx, pos, avail_w, font_px, style.text_color, draw.text, text_clip, style.font_id,
+                    box.text_overflow == .Ellipsis_Middle,
+                )
+                is_hovered := ctx.input.mouse_window == ctx.window && box.layer >= ctx.pointer_layer_min
+                if is_hovered && base.rect_contains(rect_intersect_clip(rect, text_clip), ctx.input.mouse_pos_px) {
+                    cut_text^ = box_idx
+                }
+            } else {
+                _ = draw_text(ctx, pos, font_px, style.text_color, draw.text, text_clip, style.font_id)
+            }
+        }
+
+        // Magenta = outside its parent, amber = id used twice.
+        if draw.debug_hits != {} {
+            diag_color := base.rgba8(255, 32, 160, 235) if (.Highlight_Overflow in draw.debug_hits) else base.rgba8(255, 196, 0, 235)
+            push_primitive(ctx, base.Primitive_Instance{
+                pos_px       = { rect.x_px, rect.y_px },
+                size_px      = { max(rect.width_px, 2.0), max(rect.height_px, 2.0) },
+                borders_px   = base.borders_all(max(2.0 * scale, 1.0)),
+                clip_px      = { 0, 0, ctx.viewport_size_px.x, ctx.viewport_size_px.y },
+                border_color = diag_color,
+                kind         = .Rect,
+            })
+        }
+    }
+
+    // Drawn last, so it shows next to any neighbour.
+    if ring_box != BOX_NIL {
+        box := &ctx.boxes[ring_box]
+        draw_focus_ring(ctx, box.rect, ctx.box_draws[ring_box].style.radii_lp, box.clip_px)
+    }
+}
+
+@(private = "file")
+draw_boxes :: proc(ctx: ^State) {
+    scale    := ctx.dpi_scale
+    cut_text := int(BOX_NIL) // Box with cut-off text under the mouse
+    jobs: [base.LAYER_PASS_MAX]Deferred_Layer_Job
+    job_count := 0
+
+    for draw_layer in u8(0) ..= ctx.max_layer_used {
+        first_box := ctx.layer_first_box[draw_layer]
+        last_box  := ctx.layer_last_box[draw_layer]
+        if last_box < first_box do continue
+        draw_box_range(ctx, first_box, last_box, draw_layer, -1, -1, &jobs, &job_count, &cut_text)
+    }
+
+    if ctx.prims != nil && job_count > 0 {
+        ctx.prims.root_count = ctx.prims.count
+        // Drain deferred offscreen passes in BFS order (parents before nested children) so each pass is contiguous.
+        for job_idx := 0; job_idx < job_count; job_idx += 1 {
+            job  := jobs[job_idx]
+            pass := &ctx.prims.layer_passes[job.pass_idx]
+            pass.first_prim = ctx.prims.count
+            draw_box_range(ctx, job.box_idx, job.subtree_end - 1, job.layer, job.box_idx, job.pass_idx, &jobs, &job_count, &cut_text)
+            pass.prim_count = ctx.prims.count - pass.first_prim
         }
     }
 

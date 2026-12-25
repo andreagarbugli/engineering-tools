@@ -55,7 +55,7 @@ search_bar :: proc(
 	if row(k, {id = id_str, width = ui.size_grow(), gap_lp = 6, cross_align = .Center}, loc) {
 		field_id := ui.id_from_string(ctx, "text", loc)
 		if search.takes_focus {
-			ctx.focus_id          = field_id
+			ui.set_focus(ctx, field_id)
 			ctx.focus_by_keyboard = true
 		}
 
@@ -81,7 +81,7 @@ search_bar :: proc(
 		is_enter := res.committed && !was_blurred && ctx.focus_id == base.ID_NIL
 		if is_enter || sig.focused && has_keys && base.input_consume_key_press(ctx.events, .Down) {
 			result.entered = true
-			ctx.focus_id   = list_id
+			ui.set_focus(ctx, list_id)
 		}
 
 		if search.text.len > 0 do mono_f(k, "%d", match_count, tone = .Dim)
@@ -92,7 +92,7 @@ search_bar :: proc(
 	if closes {
 		result       = {changed = result.changed || search.text.len > 0, closed = true}
 		search^      = {}
-		ctx.focus_id = list_id
+		ui.set_focus(ctx, list_id)
 		ui.request_redraw(ctx)
 	}
 	return result
@@ -114,25 +114,30 @@ Text_Mark :: struct {
 // For the custom_draw_data of the box with the text. nil = nothing to mark.
 @(private, require_results)
 text_mark_make :: proc(k: Kit, text, find: string, font_id: font.Id, font_size_lp: f32, align: f32 = 0) -> ^Text_Mark {
-	if len(find) == 0 || !base.text_has_words(text, find) do return nil
-	ranges, range_count := text_mark_ranges(text, find)
+	if len(find) == 0 do return nil
+	ranges, range_count, matched := text_mark_ranges(text, find)
+	if !matched || range_count == 0 do return nil
 	return new_clone(
 		Text_Mark{text, ranges, range_count, font_id, font_size_lp, align, base.color_with_alpha(k.theme.amber, 80)},
 		context.temp_allocator,
 	)
 }
 
-// From left to right, without overlaps: two marks on top of each other would be darker.
+// Single pass: verifies every query word matches and collects merged, non-overlapping highlight ranges.
 @(private, require_results)
-text_mark_ranges :: proc(text, find: string) -> (ranges: [TEXT_MARKS_MAX][2]int, count: int) {
-	rest := find
+text_mark_ranges :: proc(text, find: string) -> (ranges: [TEXT_MARKS_MAX][2]int, count: int, all_matched: bool) {
+	rest      := find
+	word_seen := false
 	for word in strings.fields_iterator(&rest) {
-		if count == TEXT_MARKS_MAX do break
+		word_seen = true
 		first, last, ok := base.text_find(text, word)
-		if !ok do continue
-		ranges[count] = {first, last}
-		count += 1
+		if !ok do return {}, 0, false
+		if count < TEXT_MARKS_MAX {
+			ranges[count] = {first, last}
+			count += 1
+		}
 	}
+	if !word_seen do return {}, 0, false
 	slice.sort_by(ranges[:count], proc(a, b: [2]int) -> bool {return a[0] < b[0] || a[0] == b[0] && a[1] > b[1]})
 
 	found     := ranges
@@ -144,7 +149,7 @@ text_mark_ranges :: proc(text, find: string) -> (ranges: [TEXT_MARKS_MAX][2]int,
 		marked_to    = range[1]
 		kept        += 1
 	}
-	return ranges, kept
+	return ranges, kept, true
 }
 
 // Below the text, and only as far as the box shows it.

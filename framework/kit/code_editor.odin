@@ -1,10 +1,9 @@
 package kit
 
-import "core:fmt"
 import "core:math"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
-import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
 import "../base"
@@ -140,7 +139,7 @@ code_editor_init :: proc(
 code_editor_shutdown :: proc(state: ^Code_Editor_State) {
 	assert(state != nil)
 	base.text_buffer_shutdown(&state.buf)
-	base.undo_tree_shutdown(&state.undo, state.allocator)
+	base.undo_tree_shutdown(&state.undo)
 	if state.undo_slab != nil do delete(state.undo_slab, state.allocator)
 	state^ = {}
 }
@@ -201,7 +200,7 @@ code_undo_slice_valid :: proc(state: ^Code_Editor_State, offset, length, epoch: 
 	return (epoch + 1 == state.undo_slab_epoch) && (offset >= state.undo_slab_head)
 }
 
-@(private = "file")
+@(private)
 code_apply_edit :: proc(
 	state:      ^Code_Editor_State,
 	start_byte: int,
@@ -292,7 +291,7 @@ code_apply_edit :: proc(
 	}
 }
 
-@(private = "file")
+@(private)
 code_undo_step :: proc(state: ^Code_Editor_State, is_redo: bool) -> bool {
 	// Check before moving `undo.head`, so overwritten text fails cleanly.
 	if is_redo {
@@ -481,14 +480,60 @@ code_edit_lines :: proc(
 	return true
 }
 
+CODE_FIND_RECOUNT_MAX :: 10_000
+
+@(private = "file", require_results)
+code_buf_byte :: proc(buf: ^base.Text_Buffer, pos: int) -> u8 {
+	if pos < buf.gap_start do return buf.bytes[pos]
+	return buf.bytes[pos + (buf.gap_end - buf.gap_start)]
+}
+
+@(private = "file", require_results)
+code_query_any_case :: proc(query: string) -> bool {
+	for byte_idx in 0 ..< len(query) {
+		if query[byte_idx] >= 'A' && query[byte_idx] <= 'Z' do return false
+	}
+	return true
+}
+
+@(private = "file", require_results)
+code_buf_match_at :: proc(buf: ^base.Text_Buffer, start: int, query: string, any_case: bool) -> bool {
+	for matched in 0 ..< len(query) {
+		ch := code_buf_byte(buf, start + matched)
+		if any_case && ch >= 'A' && ch <= 'Z' do ch += 'a' - 'A'
+		if ch != query[matched] do return false
+	}
+	return true
+}
+
+// Searches directly over the gap buffer without copying the document.
+@(private = "file", require_results)
+code_buf_find_forward :: proc(buf: ^base.Text_Buffer, query: string, from: int) -> int {
+	n := base.text_buffer_len(buf)
+	if len(query) == 0 || len(query) > n do return ui.INDEX_NONE
+	any_case := code_query_any_case(query)
+	for start := max(from, 0); start + len(query) <= n; start += 1 {
+		if code_buf_match_at(buf, start, query, any_case) do return start
+	}
+	return ui.INDEX_NONE
+}
+
+@(private = "file", require_results)
+code_buf_find_backward :: proc(buf: ^base.Text_Buffer, query: string, before: int) -> int {
+	n := base.text_buffer_len(buf)
+	if len(query) == 0 || len(query) > n do return ui.INDEX_NONE
+	any_case := code_query_any_case(query)
+	for start := min(before - 1, n - len(query)); start >= 0; start -= 1 {
+		if code_buf_match_at(buf, start, query, any_case) do return start
+	}
+	return ui.INDEX_NONE
+}
+
 // At or after `from`, or ui.INDEX_NONE. A lower-case query matches any case.
 @(private = "file")
 code_find_index :: proc(text, query: string, from: int) -> int {
 	if len(query) == 0 do return ui.INDEX_NONE
-	any_case := true
-	for byte_idx in 0 ..< len(query) {
-		if query[byte_idx] >= 'A' && query[byte_idx] <= 'Z' do any_case = false
-	}
+	any_case := code_query_any_case(query)
 	for start := max(from, 0); start + len(query) <= len(text); start += 1 {
 		matched := 0
 		for matched < len(query) {
@@ -506,20 +551,16 @@ code_find_index :: proc(text, query: string, from: int) -> int {
 @(private = "file")
 code_find_step :: proc(state: ^Code_Editor_State, direction: int) -> bool {
 	query := base.text_buf_str(&state.find_text)
-	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
-	lo    := min(state.cursor_byte, state.mark_byte)
-	hit   := ui.INDEX_NONE
+	if len(query) == 0 do return false
+	lo  := min(state.cursor_byte, state.mark_byte)
+	hit := ui.INDEX_NONE
 	if direction >= 0 {
 		// 0 keeps a match at the selection (while typing), +1 moves past it.
-		hit = code_find_index(text, query, lo + direction)
-		if hit < 0 do hit = code_find_index(text, query, 0)
+		hit = code_buf_find_forward(&state.buf, query, lo + direction)
+		if hit < 0 do hit = code_buf_find_forward(&state.buf, query, 0)
 	} else {
-		last := ui.INDEX_NONE
-		for at := code_find_index(text, query, 0); at >= 0; at = code_find_index(text, query, at + 1) {
-			if at < lo do hit = at
-			last = at
-		}
-		if hit < 0 do hit = last
+		hit = code_buf_find_backward(&state.buf, query, lo)
+		if hit < 0 do hit = code_buf_find_backward(&state.buf, query, base.text_buffer_len(&state.buf))
 	}
 	if hit < 0 do return false
 	state.mark_byte       = hit
@@ -532,10 +573,10 @@ code_find_step :: proc(state: ^Code_Editor_State, direction: int) -> bool {
 @(private = "file")
 code_find_recount :: proc(state: ^Code_Editor_State) {
 	query := base.text_buf_str(&state.find_text)
-	text  := base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf))
 	state.find_count     = 0
 	state.find_count_rev = state.buf.revision
-	for at := code_find_index(text, query, 0); at >= 0; at = code_find_index(text, query, at + len(query)) {
+	if len(query) == 0 do return
+	for at := code_buf_find_forward(&state.buf, query, 0); at >= 0 && state.find_count < CODE_FIND_RECOUNT_MAX; at = code_buf_find_forward(&state.buf, query, at + len(query)) {
 		state.find_count += 1
 	}
 }
@@ -948,7 +989,7 @@ code_editor :: proc(
 				} else if state.cursor_byte != state.mark_byte {
 					state.mark_byte = state.cursor_byte
 				} else {
-					ctx.focus_id        = base.ID_NIL
+					ui.clear_focus(ctx)
 					ctx.focus_anchor_id = editor_id
 				}
 			}
@@ -997,8 +1038,6 @@ code_editor :: proc(
 		},
 		loc,
 	) {
-		editor_box_idx := ctx.parent_stack[ctx.parent_depth - 1]
-		editor_draw    := &ctx.box_draws[editor_box_idx]
 		draw_ctx := new(Code_Draw_Ctx, context.temp_allocator)
 		draw_ctx^ = Code_Draw_Ctx{
 			state          = state,
@@ -1014,8 +1053,7 @@ code_editor :: proc(
 			line_count     = line_count,
 			focused        = signal.focused,
 		}
-		editor_draw.custom_draw      = code_editor_draw_callback
-		editor_draw.custom_draw_data = draw_ctx
+		ui.set_current_custom_draw(ctx, code_editor_draw_callback, draw_ctx)
 
 		// An empty box with the size of the whole document.
 		_ = ui.push_box(ctx, {
@@ -1067,13 +1105,13 @@ code_find_bar :: proc(k: Kit, state: ^Code_Editor_State, editor_id: base.Id) {
 		field_id := ui.id_from_string(ctx, "find_text")
 		if state.find_focus {
 			if _, laid_out := ui.prev_rect(ctx, field_id); laid_out {
-				ctx.focus_id          = field_id
+				ui.set_focus(ctx, field_id)
 				ctx.focus_by_keyboard = true
 				state.find_focus      = false
 			}
 			ui.request_redraw(ctx)
 		}
-		if ctx.focus_id == field_id && ui.keyboard_allowed(ctx) {
+		if ui.is_focused(ctx, field_id) && ui.keyboard_allowed(ctx) {
 			if base.input_consume_key_press(ctx.events, .Enter, {}, true)          do step = +1
 			if base.input_consume_key_press(ctx.events, .Enter, { .Shift }, true) do step = -1
 			if base.input_consume_key_press(ctx.events, .Escape)                   do close = true
@@ -1094,7 +1132,7 @@ code_find_bar :: proc(k: Kit, state: ^Code_Editor_State, editor_id: base.Id) {
 	if close {
 		state.find_open  = false
 		ctx.text_edit.id = base.ID_NIL
-		ctx.focus_id     = editor_id
+		ui.set_focus(ctx, editor_id)
 		ui.request_redraw(ctx)
 	}
 }
@@ -1158,13 +1196,16 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 	has_selection := sel_hi > sel_lo
 
 	if draw_ctx.focused {
-		ctx.text_input_active    = true
-		ctx.text_input_pos_px    = { text_clip.x, text_clip.y }
-		ctx.text_input_height_px = draw_ctx.line_height_px
+		ui.set_text_input(ctx, { text_clip.x, text_clip.y }, draw_ctx.line_height_px)
 	}
 
 	spans:         [CODE_LINE_SPANS_MAX]Code_Span
+	color_spans:   [CODE_LINE_SPANS_MAX]font.Color_Span
 	find_query    := base.text_buf_str(&state.find_text) if state.find_open else ""
+
+	gutter_font_px := draw_ctx.font_px * 0.9
+	digit_sz       := ui.measure_text(ctx, gutter_font_px, "0", draw_ctx.font_id) if show_gutter else [2]f32{}
+	num_buf: [16]u8
 
 	for line_idx in visible_range.first_row ..< visible_range.last_row {
 		row_y_px := math.round(ed_rect.y_px + f32(line_idx) * draw_ctx.line_height_px - scroll_px.y)
@@ -1181,12 +1222,12 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 		}
 
 		if show_gutter {
-			num_str := fmt.tprintf("%d", line_idx + 1)
-			num_sz  := ui.measure_text(ctx, draw_ctx.font_px * 0.9, num_str, draw_ctx.font_id)
-			num_x   := ed_rect.x_px + draw_ctx.gutter_w_px - num_sz.x - 8.0 * scale
-			num_y   := row_y_px + (draw_ctx.line_height_px - num_sz.y) * 0.5
+			num_str := strconv.write_int(num_buf[:], i64(line_idx + 1), 10)
+			num_w   := digit_sz.x * f32(len(num_str))
+			num_x   := ed_rect.x_px + draw_ctx.gutter_w_px - num_w - 8.0 * scale
+			num_y   := row_y_px + (draw_ctx.line_height_px - digit_sz.y) * 0.5
 			num_col := theme.ink if line_idx == caret_line else theme.line_number
-			_ = ui.draw_text(ctx, { num_x, num_y }, draw_ctx.font_px * 0.9, num_col, num_str, ed_clip, draw_ctx.font_id)
+			_ = ui.draw_text(ctx, { num_x, num_y }, gutter_font_px, num_col, num_str, ed_clip, draw_ctx.font_id)
 		}
 
 		text_x0_px := ed_rect.x_px + draw_ctx.content_x0_d - scroll_px.x
@@ -1230,28 +1271,27 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 		if len(line_text) > 0 {
 			line_w_px: f32 = 0
 			if desc.tokenize_line != nil {
-				span_count := clamp(desc.tokenize_line(desc.tokenize_data, line_idx, line_text, spans[:]), 0, CODE_LINE_SPANS_MAX)
-				cursor_b := 0
-				pen_x_px := text_x0_px
+				span_count  := clamp(desc.tokenize_line(desc.tokenize_data, line_idx, line_text, spans[:]), 0, CODE_LINE_SPANS_MAX)
+				color_count := 0
+				cursor_b    := 0
 				for span_idx in 0 ..< span_count {
 					sp       := spans[span_idx]
 					sp_start := clamp(int(sp.start_byte), cursor_b, len(line_text))
 					sp_end   := clamp(int(sp.end_byte), sp_start, len(line_text))
-					if sp_start > cursor_b {
-						gap_str := line_text[cursor_b:sp_start]
-						pen_x_px += ui.draw_text(ctx, { pen_x_px, text_y_px }, draw_ctx.font_px, theme.ink, gap_str, text_clip, draw_ctx.font_id)
-					}
 					if sp_end > sp_start {
-						tok_str := line_text[sp_start:sp_end]
-						pen_x_px += ui.draw_text(ctx, { pen_x_px, text_y_px }, draw_ctx.font_px, code_token_color(theme, sp.kind), tok_str, text_clip, draw_ctx.font_id)
+						color_spans[color_count] = {
+							start = u32(sp_start),
+							end   = u32(sp_end),
+							color = code_token_color(theme, sp.kind),
+						}
+						color_count += 1
 					}
 					cursor_b = sp_end
 				}
-				if cursor_b < len(line_text) {
-					tail_str := line_text[cursor_b:]
-					pen_x_px += ui.draw_text(ctx, { pen_x_px, text_y_px }, draw_ctx.font_px, theme.ink, tail_str, text_clip, draw_ctx.font_id)
-				}
-				line_w_px = pen_x_px - text_x0_px
+				line_w_px = ui.draw_text_colored(
+					ctx, { text_x0_px, text_y_px }, draw_ctx.font_px, theme.ink,
+					line_text, color_spans[:color_count], text_clip, draw_ctx.font_id,
+				)
 			} else {
 				line_w_px = ui.draw_text(ctx, { text_x0_px, text_y_px }, draw_ctx.font_px, theme.ink, line_text, text_clip, draw_ctx.font_id)
 			}
@@ -1264,7 +1304,7 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 		if draw_ctx.focused && line_idx == caret_line {
 			col_rel := clamp(state.cursor_byte - line_start, 0, len(line_text))
 			caret_x := ui.text_x_for_byte(ctx, draw_ctx.font_px, line_text, col_rel, draw_ctx.font_id)
-			ctx.text_input_pos_px = { math.round(text_x0_px + caret_x), row_y_px }
+			ui.set_text_input_pos(ctx, { math.round(text_x0_px + caret_x), row_y_px })
 			ui.push_primitive(ctx, base.Primitive_Instance{
 				pos_px     = { math.round(text_x0_px + caret_x), row_y_px + 2.0 * scale },
 				size_px    = { max(2.0 * scale, 1.5), max(draw_ctx.line_height_px - 4.0 * scale, 4.0) },
@@ -1274,44 +1314,4 @@ code_editor_draw_callback :: proc(ctx: ^ui.State, box: ^ui.Box, user_data: rawpt
 			})
 		}
 	}
-}
-
-@(test)
-test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
-	state: Code_Editor_State
-	code_editor_init(&state, "")
-	defer code_editor_shutdown(&state)
-
-	// Fast typing is one step. A space or a pause starts the next one.
-	Typed :: struct { text: string, now_ms: f64 }
-	for typed, byte_idx in ([?]Typed{ { "h", 100 }, { "i", 140 }, { " ", 180 }, { "y", 1200 }, { "o", 1250 } }) {
-		code_apply_edit(&state, byte_idx, byte_idx, typed.text, coalesce = true, now_ms = typed.now_ms)
-	}
-	for expected in ([?]string{ "hi ", "hi", "" }) {
-		testing.expect(t, code_undo_step(&state, false))
-		testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), expected)
-	}
-	testing.expect(t, code_undo_step(&state, true))
-	testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), "hi")
-}
-
-@(test)
-test_code_editor_undo_stops_at_overwritten_text :: proc(t: ^testing.T) {
-	state: Code_Editor_State
-	code_editor_init(&state, "ABCDEFGHIJ")
-	defer code_editor_shutdown(&state)
-	delete(state.undo_slab, state.allocator)
-	state.undo_slab = make([]u8, 24, state.allocator)
-
-	code_apply_edit(&state, 0, 10, "")
-	code_apply_edit(&state, 0, 0, "0123456789")
-	code_apply_edit(&state, 10, 10, "XXXXXXXXXXXX") // Wraps around, over the first edit's text
-
-	for expected in ([?]string{ "0123456789", "" }) {
-		testing.expect(t, code_undo_step(&state, false))
-		testing.expect_value(t, base.text_buffer_view_range(&state.buf, 0, base.text_buffer_len(&state.buf)), expected)
-	}
-	head := state.undo.head
-	testing.expect(t, !code_undo_step(&state, false))
-	testing.expect(t, state.undo.head == head && base.text_buffer_len(&state.buf) == 0)
 }
