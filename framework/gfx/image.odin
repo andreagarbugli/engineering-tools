@@ -38,8 +38,6 @@ image_load_from_bytes :: proc(
 	})
 }
 
-when ODIN_OS != .JS {
-
 @(require_results)
 image_load_from_file :: proc(
 	rhi:    ^State,
@@ -90,8 +88,4 @@ capture_png :: proc(
 		pixels   = pixels,
 	}
 	return png.save_to_file(out_path, &img) == nil
-}
-
-} else {
-	_ :: base
 }

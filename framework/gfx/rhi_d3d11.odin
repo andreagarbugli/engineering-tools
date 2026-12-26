@@ -15,8 +15,6 @@ import "../platform"
 // D3D11 Backend
 // =================================================================================================
 
-when GFX_BACKEND == "d3d11" {
-
 @(private = "file")
 PRIM_VS_BYTECODE          :: #load("../../build/prim_vs.cso")
 @(private = "file")
@@ -86,9 +84,6 @@ _State :: struct {
     device_context:          ^d3d11.IDeviceContext,
     dxgi_swapchain:          ^dxgi.ISwapChain1,
     swapchain_rtv:           ^d3d11.IRenderTargetView,
-    swapchain_flags:         dxgi.SWAP_CHAIN,
-    frame_latency_waitable:  w32.HANDLE,
-    frame_wait_pending:      bool,
 
     prim_vertex_shader:      ^d3d11.IVertexShader,
     prim_pixel_shader:       ^d3d11.IPixelShader,
@@ -599,7 +594,6 @@ init :: proc(
     hr = rhi.dxgi_adapter->GetParent(dxgi.IFactory2_UUID, cast(^rawptr)&rhi.dxgi_factory)
     assert(hr >= 0)
 
-    swapchain_flags := dxgi.SWAP_CHAIN{ .FRAME_LATENCY_WAITABLE_OBJECT }
     swapchain_desc := dxgi.SWAP_CHAIN_DESC1{
         Format      = .R8G8B8A8_UNORM, // Not sRGB: blends match the browser goldens
         SampleDesc  = { Count = 1 },
@@ -607,27 +601,11 @@ init :: proc(
         BufferCount = 2,
         SwapEffect  = .FLIP_DISCARD,
         Scaling     = .NONE,
-        Flags       = swapchain_flags,
     }
     hr = rhi.dxgi_factory->CreateSwapChainForHwnd(rhi.device, native_window.hwnd, &swapchain_desc, nil, nil, &rhi.dxgi_swapchain)
     if hr < 0 {
-        // Fallback if waitable swapchain flag is unsupported by an older driver.
-        swapchain_flags = {}
-        swapchain_desc.Flags = {}
-        hr = rhi.dxgi_factory->CreateSwapChainForHwnd(rhi.device, native_window.hwnd, &swapchain_desc, nil, nil, &rhi.dxgi_swapchain)
-    }
-    if hr < 0 {
         fmt.eprintfln("CreateSwapChainForHwnd failed: 0x%08x", u32(hr))
         return false
-    }
-    rhi.swapchain_flags = swapchain_flags
-    if .FRAME_LATENCY_WAITABLE_OBJECT in swapchain_flags {
-        sc2: ^dxgi.ISwapChain2
-        if rhi.dxgi_swapchain->QueryInterface(dxgi.ISwapChain2_UUID, cast(^rawptr)&sc2) >= 0 && sc2 != nil {
-            defer sc2->Release()
-            _ = sc2->SetMaximumFrameLatency(1)
-            rhi.frame_latency_waitable = sc2->GetFrameLatencyWaitableObject()
-        }
     }
 
     rhi.dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
@@ -796,7 +774,6 @@ shutdown :: proc(rhi: ^State) {
     if rhi.prim_glass_pixel_shader != nil do rhi.prim_glass_pixel_shader->Release()
     if rhi.prim_pixel_shader != nil       do rhi.prim_pixel_shader->Release()
     if rhi.prim_vertex_shader != nil      do rhi.prim_vertex_shader->Release()
-    if rhi.frame_latency_waitable != nil  do w32.CloseHandle(rhi.frame_latency_waitable)
     if rhi.swapchain_rtv != nil           do rhi.swapchain_rtv->Release()
     if rhi.dxgi_swapchain != nil          do rhi.dxgi_swapchain->Release()
     if rhi.dxgi_factory != nil            do rhi.dxgi_factory->Release()
@@ -806,8 +783,7 @@ shutdown :: proc(rhi: ^State) {
     rhi^ = {}
 }
 
-@(private)
-backend_resize :: proc(rhi: ^State, width_px, height_px: i32) {
+resize :: proc(rhi: ^State, width_px, height_px: i32) {
     assert(rhi != nil && rhi.device_context != nil && rhi.dxgi_swapchain != nil)
     assert(width_px > 0 && height_px > 0)
 
@@ -817,7 +793,7 @@ backend_resize :: proc(rhi: ^State, width_px, height_px: i32) {
         rhi.swapchain_rtv = nil
     }
 
-    hr := rhi.dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, rhi.swapchain_flags)
+    hr := rhi.dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, {})
     if !check(rhi, hr) {
         assert(rhi.device_lost, "ResizeBuffers failed")
         return
@@ -1377,13 +1353,6 @@ readback_offscreen_rgba8 :: proc(
     return true
 }
 
-// Sleeps until DXGI releases a swapchain back buffer so input is sampled right before VSync.
-wait_for_frame :: proc(rhi: ^State) {
-    if rhi == nil || rhi.device_lost || rhi.frame_latency_waitable == nil || !rhi.frame_wait_pending do return
-    _ = w32.WaitForSingleObjectEx(rhi.frame_latency_waitable, 100, false)
-    rhi.frame_wait_pending = false
-}
-
 @(require_results)
 present :: proc(rhi: ^State, sync_interval: u32) -> Present_Result {
     assert(rhi != nil && rhi.dxgi_swapchain != nil)
@@ -1394,7 +1363,6 @@ present :: proc(rhi: ^State, sync_interval: u32) -> Present_Result {
         assert(rhi.device_lost, "Present failed")
         return .Device_Lost
     }
-    if rhi.frame_latency_waitable != nil do rhi.frame_wait_pending = true
     return .Ok
 }
 
@@ -1535,8 +1503,4 @@ texture_live_count :: proc(rhi: ^State) -> u32 {
         if rhi.textures[slot_idx].in_use do count += 1
     }
     return count
-}
-
-} else {
-    _ :: fmt; _ :: math; _ :: mem; _ :: w32; _ :: time; _ :: d3d11; _ :: dxgi; _ :: base; _ :: platform
 }

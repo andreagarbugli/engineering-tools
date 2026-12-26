@@ -149,6 +149,18 @@ canvas_input :: proc(ctx: ^State, id: base.Id, view: ^Canvas_View, desc: Canvas_
         view.is_panning = false
     }
 
+    if ctx.input.pinch_scale != 0 && (sig.hovered || sig.hovered_within) {
+        axes         := desc.zoom_axes if desc.zoom_axes != {} else { .Row, .Col }
+        anchor_world := canvas_world_from_px(canvas_transform_make(view^, sig.prev_rect, scale), ctx.input.mouse_pos_px)
+        factor       := f64(ctx.input.pinch_scale)
+        for axis in axes {
+            zoom  := view.lp_per_unit[int(axis)]
+            factor = clamp(factor, desc.lp_per_unit_min / zoom, desc.lp_per_unit_max / zoom)
+        }
+        for axis in axes do view.lp_per_unit[int(axis)] *= factor
+        canvas_anchor_world_at_px(view, sig.prev_rect, scale, anchor_world, ctx.input.mouse_pos_px)
+    }
+
     wheel := sig.wheel
     if wheel.y != 0 && (!desc.wheel_pans || primary_modifier() in ctx.input.modifiers) {
         axes         := desc.zoom_axes if desc.zoom_axes != {} else { .Row, .Col }

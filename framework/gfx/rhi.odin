@@ -21,20 +21,9 @@ import "../base"
 //   submit_to_texture(rhi, handle, prims, clear_rgba)
 //   readback_offscreen_rgba8(rhi, prims, w, h, out_rgba8) -> bool   (private; used by image.odin capture_png)
 //   present(rhi, sync_interval) -> Present_Result
-//   wait_for_frame(rhi)                                        Wait for swapchain frame slot before sampling input
 //   gpu_wait_last_ms(rhi) -> (ms: f32, ok: bool)
 //   texture_create / texture_update / texture_destroy / texture_slot / texture_info / texture_prim_flags / texture_live_count
 // =================================================================================================
-
-// Backend selection: defaults to D3D11 on Windows, WebGL2 on JS/WASM, OpenGL 4.5 elsewhere.
-// Override on desktop with `-define:GFX_BACKEND=gl45` or `-define:GFX_BACKEND=d3d11`.
-GFX_BACKEND_DEFAULT :: "d3d11" when ODIN_OS == .Windows else ("webgl2" when ODIN_OS == .JS else "gl45")
-GFX_BACKEND         :: #config(GFX_BACKEND, GFX_BACKEND_DEFAULT)
-
-// Kept at file scope (outside `when`) so `-vet-shadowing` allows shadowing Odin's builtin `resize`.
-resize :: proc(rhi: ^State, width_px, height_px: i32) {
-    backend_resize(rhi, width_px, height_px)
-}
 
 // Doubles up to primitives_capacity.
 PRIMS_ROOM_START :: u32(8_192)

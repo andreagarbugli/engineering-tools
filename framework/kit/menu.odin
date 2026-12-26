@@ -134,6 +134,11 @@ Menu :: struct {
     items: []Menu_Item,
 }
 
+@(private = "file", require_results)
+menu_fade_anim_id :: proc(menu_id: base.Id, depth: int) -> base.Id {
+    return base.Id(u64(menu_id) ~ (u64(depth + 1) * 0x9e3779b97f4a7c15))
+}
+
 // `menu_id` = the box that opens it: it keeps the focus, and the menu closes when the box is gone.
 menu_open :: proc(ctx: ^ui.State, menu_id: base.Id, anchor: base.Rect, by_mouse := true, align: ui.Align = .Start, cursor := ui.INDEX_NONE) {
     assert(menu_id != base.ID_NIL)
@@ -150,6 +155,7 @@ menu_open :: proc(ctx: ^ui.State, menu_id: base.Id, anchor: base.Rect, by_mouse 
     ctx.menu.cursor    = ui.INDEX_NONE
     ctx.menu.cursor[0] = cursor
     ctx.needs_redraw   = true
+    ui.animate_reset(ctx, menu_fade_anim_id(menu_id, 0), 0.0)
 }
 
 // Right click, or the menu key on the focused box. For nested boxes, call the inner one first.
@@ -338,6 +344,8 @@ menu :: proc(k: Kit, menu_id: base.Id, items: []Menu_Item, min_w_px: f32 = 0, ma
             flags       = { .Scroll_Y },
             style       = style_popover(theme),
         }, modal = true) {
+            menu_alpha := ui.animate_f32(ctx, menu_fade_anim_id(menu_id, depth), 1.0, 0.014, 0.0, 0.004)
+            ui.set_current_layer_opacity(ctx, menu_alpha)
             for &item, row in level.items {
                 row_h_px  := math.round(menu_row_h_lp(theme, &item) * scale)
                 is_cursor := row == menu.cursor[depth]
@@ -421,6 +429,7 @@ menu_open_sub :: proc(ctx: ^ui.State, depth: int) {
     ctx.menu.level_count       = depth + 2
     ctx.menu.wait_s            = 0
     ctx.needs_redraw           = true
+    ui.animate_reset(ctx, menu_fade_anim_id(ctx.menu.id, depth + 1), 0.0)
 }
 
 @(private = "file")

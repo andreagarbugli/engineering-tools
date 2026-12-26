@@ -20,6 +20,7 @@ BOX_ROOT                        :: i32(1)
 BOX_CAPACITY_DEFAULT          :: 2048
 CACHE_CAPACITY_DEFAULT        :: 4096 // Power of 2
 SCROLL_CACHE_CAPACITY_DEFAULT :: 128  // Power of 2
+ANIM_CACHE_CAPACITY_DEFAULT   :: 256  // Power of 2
 WRAPPED_LINES_DEFAULT         :: 2048 // Per frame
 TEXT_ARENA_CAPACITY           :: 64 * 1024 // Per frame linear text buffer for box labels
 PARENT_STACK_CAPACITY         :: 32
@@ -27,6 +28,9 @@ OVERLAY_CAPACITY              :: 16
 POINTER_PATH_CAPACITY         :: 8    // The target and its ancestors
 LAYER_COUNT                   :: 3    // 0 = normal, 1 = popups and dialogs, 2 = tooltips
 WHEEL_SCROLL_STEP_LP          :: f32(36.0)
+SCROLL_WHEEL_HALF_LIFE_S      :: f32(0.028) // Smooth wheel easing half-life (snaps within 0.25 px)
+SCROLL_KINETIC_DECAY          :: f32(6.5)   // Exponential momentum decay for touch fling (1/s)
+SCROLL_KINETIC_STOP_PX_S      :: f32(12.0)  // Stop coasting below this speed so app goes idle
 SCROLLBAR_GUTTER_LP           :: f32(10.0)
 DRAG_THRESHOLD_LP             :: f32(6.0)
 SCROLLBAR_MIN_THUMB_LP        :: f32(20.0)
@@ -287,14 +291,28 @@ Rect_Cache_Entry :: struct {
 #assert(size_of(Rect_Cache_Entry) == 48)
 
 Scroll_Entry :: struct {
-    id:          base.Id,  // 0 = empty slot
-    offset_px:   [2]f32,
-    content_px:  [2]f32,
-    view_px:     [2]f32,
-    thumb_alpha: f32,
-    used_frame:  u32,      // The longest unused one makes room for a new one
+    id:                 base.Id,  // 0 = empty slot
+    offset_px:          [2]f32,
+    target_offset_px:   [2]f32,   // Wheel scroll target eased smoothly into offset_px
+    velocity_px_s:      [2]f32,   // Kinetic inertia after touch drag release
+    content_px:         [2]f32,
+    view_px:            [2]f32,
+    thumb_alpha:        f32,
+    touch_start_px:     [2]f32,
+    touch_last_px:      [2]f32,
+    touch_pointer_id:   u32,
+    used_frame:         u32,      // The longest unused one makes room for a new one
+    is_touch_dragging:  bool,
+    touch_scrolled:     bool,     // True once touch movement exceeds drag slop; cancels child click
 }
-#assert(size_of(Scroll_Entry) == 40)
+
+Anim_Entry :: struct {
+    id:         base.Id, // 0 = empty slot
+    value:      f32,
+    velocity:   f32,
+    used_frame: u32,
+}
+#assert(size_of(Anim_Entry) == 24)
 
 Overlay :: struct {
     rect:  base.Rect,
@@ -436,6 +454,8 @@ State :: struct {
     rect_cache_frame:     u32, // Live generation in rect_cache; avoids mem.zero_slice per frame
     scroll_cache:         []Scroll_Entry,
     scroll_count:         int,
+    anim_cache:           []Anim_Entry,
+    anim_count:           int,
     frame_index:          u32,
 
     // What this frame read from the cache, see layout_moved
@@ -472,6 +492,7 @@ init :: proc(ctx: ^State, desc: Desc = {}, allocator := context.allocator) {
     ctx.box_draws     = make([]Box_Draw, box_cap, allocator)
     ctx.rect_cache    = make([]Rect_Cache_Entry, cache_cap, allocator)
     ctx.scroll_cache  = make([]Scroll_Entry, scroll_cap, allocator)
+    ctx.anim_cache    = make([]Anim_Entry, ANIM_CACHE_CAPACITY_DEFAULT, allocator)
     ctx.used_rects    = make([]Rect_Cache_Entry, box_cap, allocator)
     ctx.wrapped_lines = make([]font.Line, line_cap, allocator)
     ctx.text_arena    = make([]u8, TEXT_ARENA_CAPACITY, allocator)
@@ -483,6 +504,7 @@ shutdown :: proc(ctx: ^State) {
     delete(ctx.box_draws, ctx.allocator)
     delete(ctx.rect_cache, ctx.allocator)
     delete(ctx.scroll_cache, ctx.allocator)
+    delete(ctx.anim_cache, ctx.allocator)
     delete(ctx.used_rects, ctx.allocator)
     delete(ctx.wrapped_lines, ctx.allocator)
     delete(ctx.text_arena, ctx.allocator)
@@ -849,6 +871,147 @@ anim_rect :: proc(ctx: ^State, current: ^base.Rect, target: base.Rect, speed: f3
 }
 
 // =================================================================================================
+// Per-ID Animation & Spring Table (fixed-capacity, zero allocations, auto-settles to 0% CPU)
+// =================================================================================================
+
+@(private = "file")
+anim_entry_ptr :: proc(ctx: ^State, id: base.Id) -> ^Anim_Entry {
+    cap := len(ctx.anim_cache)
+    if cap == 0 || id == base.ID_NIL do return nil
+    mask := u64(cap - 1)
+    slot := cache_slot_hash(id) & mask
+    for _ in 0 ..< cap {
+        entry := &ctx.anim_cache[slot]
+        if entry.id == base.ID_NIL do return nil
+        if entry.id == id          do return entry
+        slot = (slot + 1) & mask
+    }
+    return nil
+}
+
+@(private = "file")
+anim_drop_oldest :: proc(ctx: ^State) {
+    mask       := u64(len(ctx.anim_cache) - 1)
+    hole       := u64(0)
+    oldest_age := i64(-1)
+    for &entry, idx in ctx.anim_cache {
+        age := i64(ctx.frame_index - entry.used_frame)
+        if entry.id != base.ID_NIL && age > oldest_age do hole, oldest_age = u64(idx), age
+    }
+    assert(oldest_age >= 0)
+
+    slot := hole
+    for _ in 1 ..< len(ctx.anim_cache) {
+        slot   = (slot + 1) & mask
+        entry := ctx.anim_cache[slot]
+        if entry.id == base.ID_NIL do break
+        if (slot - cache_slot_hash(entry.id)) & mask >= (slot - hole) & mask {
+            ctx.anim_cache[hole] = entry
+            hole = slot
+        }
+    }
+    ctx.anim_cache[hole] = {}
+    ctx.anim_count      -= 1
+}
+
+@(private = "file")
+anim_get_or_create :: proc(ctx: ^State, id: base.Id, initial: f32) -> ^Anim_Entry {
+    assert(id != base.ID_NIL)
+    cap := len(ctx.anim_cache)
+    assert(cap > 0, "ui.init must be called before ui.animate_f32")
+    if entry := anim_entry_ptr(ctx, id); entry != nil {
+        entry.used_frame = ctx.frame_index
+        return entry
+    }
+
+    if ctx.anim_count >= cap - cap / 4 do anim_drop_oldest(ctx)
+    mask := u64(cap - 1)
+    slot := cache_slot_hash(id) & mask
+    for _ in 0 ..< cap {
+        entry := &ctx.anim_cache[slot]
+        if entry.id == base.ID_NIL {
+            entry^ = Anim_Entry{ id = id, value = initial, used_frame = ctx.frame_index }
+            ctx.anim_count += 1
+            return entry
+        }
+        slot = (slot + 1) & mask
+    }
+    unreachable()
+}
+
+// Resets a per-ID animation slot to `value` (with zero velocity) so freshly opened popups fade cleanly from 0.
+animate_reset :: proc(ctx: ^State, id: base.Id, value: f32) {
+    if ctx == nil || id == base.ID_NIL || len(ctx.anim_cache) == 0 do return
+    entry := anim_get_or_create(ctx, id, value)
+    entry.value    = value
+    entry.velocity = 0
+}
+
+// Frame-rate-independent exponential decay keyed by `id`. Requests redraws only while moving.
+@(require_results)
+animate_f32 :: proc(
+    ctx:         ^State,
+    id:          base.Id,
+    target:      f32,
+    half_life_s: f32        = 0.045,
+    initial:     Maybe(f32) = nil,
+    epsilon:     f32        = 0.001,
+) -> f32 {
+    if ctx == nil || id == base.ID_NIL || len(ctx.anim_cache) == 0 do return target
+    entry := anim_get_or_create(ctx, id, initial.? or_else target)
+    diff  := target - entry.value
+    if math.abs(diff) <= epsilon {
+        entry.value    = target
+        entry.velocity = 0
+        return target
+    }
+    alpha := 1.0 - math.pow(f32(0.5), ctx.dt_s / max(half_life_s, 0.001))
+    entry.value += diff * alpha
+    if math.abs(target - entry.value) <= epsilon {
+        entry.value    = target
+        entry.velocity = 0
+    } else {
+        ctx.animating = true
+    }
+    return entry.value
+}
+
+// Critically-damped (or underdamped) spring keyed by `id`. Snaps cleanly so idle apps sleep at 0% CPU.
+@(require_results)
+spring_f32 :: proc(
+    ctx:       ^State,
+    id:        base.Id,
+    target:    f32,
+    stiffness: f32        = 300.0,
+    damping:   f32        = 32.0,
+    initial:   Maybe(f32) = nil,
+    epsilon:   f32        = 0.001,
+) -> f32 {
+    if ctx == nil || id == base.ID_NIL || len(ctx.anim_cache) == 0 do return target
+    entry := anim_get_or_create(ctx, id, initial.? or_else target)
+    if math.abs(target - entry.value) <= epsilon && math.abs(entry.velocity) <= epsilon * 10.0 {
+        entry.value    = target
+        entry.velocity = 0
+        return target
+    }
+
+    // Two semi-implicit substeps keep the spring unconditionally stable even at high stiffness.
+    sub_dt := min(ctx.dt_s, 1.0 / 30.0) * 0.5
+    for _ in 0 ..< 2 {
+        accel          := (target - entry.value) * stiffness - entry.velocity * damping
+        entry.velocity += accel * sub_dt
+        entry.value    += entry.velocity * sub_dt
+    }
+    if math.abs(target - entry.value) <= epsilon && math.abs(entry.velocity) <= epsilon * 10.0 {
+        entry.value    = target
+        entry.velocity = 0
+    } else {
+        ctx.animating = true
+    }
+    return entry.value
+}
+
+// =================================================================================================
 // Pointer Routing
 // =================================================================================================
 
@@ -898,7 +1061,8 @@ box_takes_wheel :: proc(ctx: ^State, box: ^Box) -> bool {
     // At its end, a list lets the wheel through to the page.
     can_move :: proc(entry: ^Scroll_Entry, axis: int, step: f32) -> bool {
         limit_px := entry.content_px[axis] - entry.view_px[axis]
-        return entry.offset_px[axis] < limit_px - 0.5 if step > 0 else limit_px > 0.5 && entry.offset_px[axis] > 0.5
+        pos_px   := entry.target_offset_px[axis]
+        return pos_px < limit_px - 0.5 if step > 0 else limit_px > 0.5 && pos_px > 0.5
     }
     wheel    := ctx.input.wheel_delta
     scroll_x := .Scroll_X in box.flags
@@ -1283,22 +1447,134 @@ push_container :: proc(
     scroll_offset: [2]f32
     if has_scroll_x || has_scroll_y {
         flags += { .Clip_Children }
-        entry := scroll_get_or_create(ctx, id)
-        prev  := entry.offset_px
+        entry  := scroll_get_or_create(ctx, id)
+        prev   := entry.offset_px
+        max_px := [2]f32{
+            max(entry.content_px.x - entry.view_px.x, 0) if has_scroll_x else 0,
+            max(entry.content_px.y - entry.view_px.y, 0) if has_scroll_y else 0,
+        }
 
-        if id == ctx.wheel_target_id {
-            wheel_step_px := metric_wheel_step_lp(ctx.metrics) * ctx.dpi_scale
-            step_px       := ctx.input.wheel_delta * wheel_step_px
-            if has_scroll_x do entry.offset_px.x += step_px.x
-            if has_scroll_x && (!has_scroll_y || .Shift in ctx.input.modifiers) {
-                entry.offset_px.x -= step_px.y
-            } else {
-                entry.offset_px.y -= step_px.y
+        // 1. Touch drag-to-scroll with slop disambiguation (tap -> child click; drag >= 6 lp -> scroll & cancel child active_id).
+        _, hit_rect, has_hit := cache_get_entry(ctx, id)
+        if has_hit && hit_rect.width_px > 0 && hit_rect.height_px > 0 && pointer_allowed(ctx) {
+            slop_px          := metric_drag_threshold_lp(ctx.metrics) * ctx.dpi_scale
+            mask             := u32(base.EVENT_CAPACITY - 1)
+            touch_down_ev:   ^base.Event = nil
+            for ev_idx := ctx.events.head; ev_idx != ctx.events.tail; ev_idx += 1 {
+                ev := &ctx.events.items[ev_idx & mask]
+                if ev.window != ctx.window || ev.pointer_kind != .Touch do continue
+                if ev.kind == .Mouse_Button && ev.is_down && !ev.consumed && !entry.is_touch_dragging &&
+                   ctx.active_id == base.ID_NIL && base.rect_contains(hit_rect, ev.pos_px) {
+                    entry.is_touch_dragging = true
+                    entry.touch_scrolled    = false
+                    entry.touch_pointer_id  = ev.pointer_id
+                    entry.touch_start_px    = ev.pos_px
+                    entry.touch_last_px     = ev.pos_px
+                    entry.velocity_px_s     = {}
+                    entry.target_offset_px  = entry.offset_px
+                    touch_down_ev           = ev
+                } else if entry.is_touch_dragging && ev.pointer_id == entry.touch_pointer_id {
+                    if ev.kind == .Mouse_Move {
+                        if !entry.touch_scrolled {
+                            total      := ev.pos_px - entry.touch_start_px
+                            scroll_d   := (math.abs(total.x) if has_scroll_x else 0) + (math.abs(total.y) if has_scroll_y else 0)
+                            cross_d    := (math.abs(total.x) if !has_scroll_x else 0) + (math.abs(total.y) if !has_scroll_y else 0)
+                            if cross_d >= slop_px && cross_d > scroll_d * 1.2 {
+                                // Perpendicular drag (e.g. horizontal slider inside vertical scroll list): yield to child.
+                                entry.is_touch_dragging = false
+                                continue
+                            }
+                            if scroll_d < slop_px do continue
+                            entry.touch_scrolled = true
+                            entry.touch_last_px  = ev.pos_px
+                            // Cancel any tentative child click grabbed on touch-down so lifting the finger never clicks a row.
+                            if touch_down_ev != nil do touch_down_ev.consumed = true
+                            ctx.active_id = base.ID_NIL
+                            ctx.hot_id    = base.ID_NIL
+                        }
+                        delta := ev.pos_px - entry.touch_last_px
+                        entry.touch_last_px = ev.pos_px
+                        if has_scroll_x do entry.offset_px.x -= delta.x
+                        if has_scroll_y do entry.offset_px.y -= delta.y
+                        entry.target_offset_px = entry.offset_px
+                        inst_vel := -delta / max(ctx.dt_s, 0.004)
+                        entry.velocity_px_s = entry.velocity_px_s * 0.55 + inst_vel * 0.45
+                        entry.thumb_alpha   = 1.0
+                        ev.consumed         = true
+                    } else if ev.kind == .Mouse_Button && !ev.is_down {
+                        was_scrolled := entry.touch_scrolled
+                        entry.is_touch_dragging = false
+                        entry.touch_scrolled    = false
+                        if was_scrolled {
+                            ev.consumed   = true
+                            ctx.active_id = base.ID_NIL
+                            if !has_scroll_x do entry.velocity_px_s.x = 0
+                            if !has_scroll_y do entry.velocity_px_s.y = 0
+                        } else {
+                            entry.velocity_px_s = {}
+                        }
+                    }
+                }
+            }
+            if ctx.input.focus_lost {
+                entry.is_touch_dragging = false
+                entry.touch_scrolled    = false
             }
         }
 
-        entry.offset_px.x = clamp(entry.offset_px.x, 0, max(entry.content_px.x - entry.view_px.x, 0)) if has_scroll_x else 0
-        entry.offset_px.y = clamp(entry.offset_px.y, 0, max(entry.content_px.y - entry.view_px.y, 0)) if has_scroll_y else 0
+        // 2. Smooth mouse-wheel scrolling (accumulates into target_offset_px and eases cleanly).
+        if id == ctx.wheel_target_id {
+            wheel_step_px := metric_wheel_step_lp(ctx.metrics) * ctx.dpi_scale
+            step_px       := ctx.input.wheel_delta * wheel_step_px
+            if has_scroll_x do entry.target_offset_px.x += step_px.x
+            if has_scroll_x && (!has_scroll_y || .Shift in ctx.input.modifiers) {
+                entry.target_offset_px.x -= step_px.y
+            } else {
+                entry.target_offset_px.y -= step_px.y
+            }
+            entry.velocity_px_s = {}
+        }
+
+        entry.target_offset_px.x = clamp(entry.target_offset_px.x, 0, max_px.x) if has_scroll_x else 0
+        entry.target_offset_px.y = clamp(entry.target_offset_px.y, 0, max_px.y) if has_scroll_y else 0
+
+        // 3. Kinetic momentum coasting after touch release, OR smooth wheel easing.
+        if !entry.is_touch_dragging {
+            if entry.velocity_px_s != {} {
+                entry.offset_px += entry.velocity_px_s * ctx.dt_s
+                decay := math.exp(-SCROLL_KINETIC_DECAY * ctx.dt_s)
+                entry.velocity_px_s *= decay
+                for axis in 0 ..< 2 {
+                    if entry.offset_px[axis] <= 0 || entry.offset_px[axis] >= max_px[axis] {
+                        entry.velocity_px_s[axis] = 0
+                    }
+                    if math.abs(entry.velocity_px_s[axis]) < SCROLL_KINETIC_STOP_PX_S {
+                        entry.velocity_px_s[axis] = 0
+                    }
+                }
+                entry.offset_px.x = clamp(entry.offset_px.x, 0, max_px.x) if has_scroll_x else 0
+                entry.offset_px.y = clamp(entry.offset_px.y, 0, max_px.y) if has_scroll_y else 0
+                entry.target_offset_px = entry.offset_px
+                if entry.velocity_px_s != {} {
+                    entry.thumb_alpha = 1.0
+                    ctx.animating     = true
+                }
+            } else if entry.offset_px != entry.target_offset_px {
+                alpha := 1.0 - math.pow(f32(0.5), ctx.dt_s / SCROLL_WHEEL_HALF_LIFE_S)
+                for axis in 0 ..< 2 {
+                    diff := entry.target_offset_px[axis] - entry.offset_px[axis]
+                    if math.abs(diff) <= 0.25 {
+                        entry.offset_px[axis] = entry.target_offset_px[axis]
+                    } else {
+                        entry.offset_px[axis] += diff * alpha
+                        ctx.animating          = true
+                    }
+                }
+            }
+        }
+
+        entry.offset_px.x = clamp(entry.offset_px.x, 0, max_px.x) if has_scroll_x else 0
+        entry.offset_px.y = clamp(entry.offset_px.y, 0, max_px.y) if has_scroll_y else 0
         if entry.offset_px != prev {
             entry.thumb_alpha = 1.0
             ctx.needs_redraw  = true
@@ -1375,6 +1651,23 @@ pop_layer_group :: proc(
     if entered do pop_parent(ctx)
 }
 
+// Applies an offscreen opacity/rounded-clip layer pass to `box_idx`. No-op at steady state (opacity >= 0.999 and radii == 0).
+set_box_layer_opacity :: proc(ctx: ^State, box_idx: i32, opacity: f32, radii_lp: [4]f32 = {}) {
+    if ctx == nil || box_idx <= BOX_ROOT || int(box_idx) >= ctx.box_count do return
+    clamped := clamp(opacity, 0.0, 1.0)
+    if clamped < 0.999 || radii_lp != {} {
+        draw := &ctx.box_draws[box_idx]
+        draw.layer_opacity       = -1.0 if clamped <= 0.001 else clamped
+        draw.layer_clip_radii_lp = radii_lp
+        ctx.has_layer_groups     = true
+    }
+}
+
+set_current_layer_opacity :: proc(ctx: ^State, opacity: f32, radii_lp: [4]f32 = {}) {
+    if ctx == nil || ctx.parent_depth <= 1 do return
+    set_box_layer_opacity(ctx, ctx.parent_stack[ctx.parent_depth - 1], opacity, radii_lp)
+}
+
 // Renders this container and its entire subtree into a pooled offscreen target, then composites it at `opacity`
 // with optional rounded-rect `radii_lp` clipping (no double-blending seams on overlapping children).
 @(deferred_in_out = pop_layer_group)
@@ -1387,14 +1680,7 @@ layer_group :: proc(
     loc := #caller_location,
 ) -> bool {
     if !push_container(ctx, axis, desc, loc) do return false
-    clamped := clamp(opacity, 0.0, 1.0)
-    if clamped < 0.999 || radii_lp != {} {
-        box_idx := ctx.parent_stack[ctx.parent_depth - 1]
-        draw    := &ctx.box_draws[box_idx]
-        draw.layer_opacity       = -1.0 if clamped <= 0.001 else clamped
-        draw.layer_clip_radii_lp = radii_lp
-        ctx.has_layer_groups     = true
-    }
+    set_current_layer_opacity(ctx, opacity, radii_lp)
     return true
 }
 
@@ -1540,7 +1826,10 @@ scroll_set_content :: proc(ctx: ^State, id: base.Id, content_px: [2]f32) {
 scroll_set_x :: proc(ctx: ^State, id: base.Id, offset_x_px: f32) {
     entry := scroll_get_or_create(ctx, id)
     prev  := entry.offset_px.x
-    entry.offset_px.x = clamp(offset_x_px, 0, max(entry.content_px.x - entry.view_px.x, 0))
+    clamped := clamp(offset_x_px, 0, max(entry.content_px.x - entry.view_px.x, 0))
+    entry.offset_px.x        = clamped
+    entry.target_offset_px.x = clamped
+    entry.velocity_px_s.x    = 0
     if entry.offset_px.x != prev {
         ctx.needs_redraw = true
     }
@@ -1549,7 +1838,10 @@ scroll_set_x :: proc(ctx: ^State, id: base.Id, offset_x_px: f32) {
 scroll_set_y :: proc(ctx: ^State, id: base.Id, offset_y_px: f32) {
     entry := scroll_get_or_create(ctx, id)
     prev  := entry.offset_px.y
-    entry.offset_px.y = clamp(offset_y_px, 0, max(entry.content_px.y - entry.view_px.y, 0))
+    clamped := clamp(offset_y_px, 0, max(entry.content_px.y - entry.view_px.y, 0))
+    entry.offset_px.y        = clamped
+    entry.target_offset_px.y = clamped
+    entry.velocity_px_s.y    = 0
     if entry.offset_px.y != prev {
         ctx.needs_redraw = true
     }
@@ -2362,7 +2654,11 @@ draw_box_range :: proc(
                 has_radii := draw.layer_clip_radii_lp != {}
                 layer_bounds := rect
                 if !has_radii {
-                    layer_bounds = rect_intersect_clip(rect, box.clip_px)
+                    if .Draw_Shadow in box.flags {
+                        spad := (style.shadow_blur_lp * 2.0 + max(abs(style.shadow_offset_lp.x), abs(style.shadow_offset_lp.y))) * scale
+                        layer_bounds = { rect.x_px - spad, rect.y_px - spad, rect.width_px + spad * 2.0, rect.height_px + spad * 2.0 }
+                    }
+                    layer_bounds = rect_intersect_clip(layer_bounds, box.clip_px)
                 }
                 x0 := math.floor(layer_bounds.x_px)
                 y0 := math.floor(layer_bounds.y_px)

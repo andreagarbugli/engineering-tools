@@ -370,7 +370,6 @@ step :: proc(host: ^App) -> bool {
         }
     }
 
-    gfx.wait_for_frame(&host.rhi)
     free_all(context.temp_allocator)
     platform.pump_events(&host.os)
     base.input_begin_frame(&host.input, &host.os.events)
@@ -561,7 +560,6 @@ Procs :: struct($T: typeid) {
 }
 
 // The loop most apps need, with live resize. For another one, call step, begin_frame and end_frame yourself.
-// On Web (js_wasm32), `host` and `state` must outlive `main()` (global or heap-allocated) because `requestAnimationFrame` drives frames asynchronously.
 run :: proc(host: ^App, state: ^$T, procs: Procs(T)) {
     assert(procs.frame != nil, "app.run needs a frame procedure")
     Call :: struct {
@@ -574,20 +572,14 @@ run :: proc(host: ^App, state: ^$T, procs: Procs(T)) {
         call.procs.frame(host, call.state, make_kit(host))
     }
 
-    when ODIN_OS == .JS {
-        call := new(Call)
-        call^ = Call{ state = state, procs = procs }
-        js_start_loop(host, on_frame, call)
-    } else {
-        call := Call{ state = state, procs = procs }
-        set_live_resize(host, on_frame, &call)
-        defer set_live_resize(host, nil)
+    call := Call{ state = state, procs = procs }
+    set_live_resize(host, on_frame, &call)
+    defer set_live_resize(host, nil)
 
-        for step(host) {
-            if begin_frame(host) {
-                on_frame(host, &call)
-                end_frame(host)
-            }
+    for step(host) {
+        if begin_frame(host) {
+            on_frame(host, &call)
+            end_frame(host)
         }
     }
 }

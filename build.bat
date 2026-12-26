@@ -2,13 +2,14 @@
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
-rem Arguments in any order. A program is named by its folder in apps\ or examples\, or by how that name begins.
+rem Arguments in any order. A program is named by its folder in apps\, demos\ or examples\, or by how
+rem that name begins.
 rem   build.bat                       -> debug studio
 rem   build.bat release studio        -> release studio
 rem   build.bat demo_themes demo_data -> two demos
 rem   build.bat demo                  -> all demos
 rem   build.bat arch_2                -> one architecture example, `arch` for all
-rem   build.bat release all           -> everything in apps\
+rem   build.bat release all           -> everything in apps\, demos\ and examples\
 rem   build.bat shaders studio        -> compile the shaders again too
 rem   build.bat test                  -> framework + studio unit tests
 rem   build.bat timings studio        -> show where the compiler spends its time
@@ -17,9 +18,9 @@ rem   build\debug\ and build\release\ -> haze-studio.exe, minimal.exe, demos\, a
 set "programs="
 for %%a in (%*) do (
     set "%%a=1"
-    for /d %%d in (apps\%%a* examples\%%a*) do set "programs=!programs! %%d"
+    for /d %%d in (apps\%%a* demos\%%a* examples\%%a*) do if exist "%%d\main.odin" set "programs=!programs! %%d"
 )
-if "%all%"=="1" for /d %%d in (apps\*) do set "programs=!programs! %%d"
+if "%all%"=="1" for /d %%d in (apps\* demos\* examples\*) do if exist "%%d\main.odin" set "programs=!programs! %%d"
 if "%programs%"=="" if not "%test%"=="1" set "programs=apps\studio"
 
 set "mode=debug"

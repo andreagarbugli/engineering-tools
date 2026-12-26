@@ -583,6 +583,133 @@ test_ui_layer_group_nested_passes_and_zero_opacity_culling :: proc(t: ^testing.T
 }
 
 @(test)
+test_ui_animate_and_spring_converge_and_settle_idle :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+
+    exp_id    := base.Id(0x1111_0001)
+    spring_id := base.Id(0x1111_0002)
+    ui.animate_reset(&rig.ui, exp_id, 0.0)
+    ui.animate_reset(&rig.ui, spring_id, 0.0)
+
+    val_exp, val_spr: f32
+    settled_idle := false
+    for step_idx in 0 ..< 120 {
+        _ = rig_begin(rig)
+        val_exp = ui.animate_f32(&rig.ui, exp_id, 1.0, 0.03)
+        val_spr = ui.spring_f32(&rig.ui, spring_id, 1.0, 320.0, 34.0)
+        needs_redraw := rig_end(rig)
+        if step_idx > 5 && !needs_redraw {
+            settled_idle = true
+            break
+        }
+    }
+    testing.expect(t, settled_idle, "animations must snap and stop requesting redraws")
+    testing.expect_value(t, val_exp, f32(1.0))
+    testing.expect_value(t, val_spr, f32(1.0))
+}
+
+@(test)
+test_ui_smooth_wheel_and_touch_kinetic_scroll :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+
+    list_id := base.Id(0x2222_0001)
+    run_frame :: proc(rig: ^Test_Rig, list_id: base.Id) -> bool {
+        k := rig_begin(rig)
+        if ui.scroll_col(k.ui, { id_override = list_id, width = ui.size_lp(300), height = ui.size_lp(200) }) {
+            ui.scroll_set_content(k.ui, list_id, { 300, 2000 })
+            if ui.box(k.ui, .Col, { id = "tall", width = ui.size_lp(300), height = ui.size_lp(2000) }) {}
+        }
+        return rig_end(rig)
+    }
+
+    _ = run_frame(rig, list_id) // Establish layout rects
+    rig_move(rig, { 100, 100 })
+    rig_wheel(rig, { 100, 100 }, -2) // Scroll down 2 notches = 72 lp
+
+    _ = run_frame(rig, list_id)
+    off1, _, _, _ := ui.scroll_info(&rig.ui, list_id)
+    testing.expect(t, off1.y > 0 && off1.y < 72.0, "wheel scroll should ease smoothly rather than jumping instantly")
+
+    for _ in 0 ..< 40 {
+        _ = run_frame(rig, list_id)
+    }
+    off_end, _, _, _ := ui.scroll_info(&rig.ui, list_id)
+    testing.expect(t, abs(off_end.y - 72.0) < 0.5, "smooth wheel scroll should converge to target")
+
+    // Touch drag upward on a clickable row: crosses slop, scrolls without clicking the row, then coasts on release.
+    row_id := base.Id(0x2222_0002)
+    run_row_frame :: proc(rig: ^Test_Rig, list_id, row_id: base.Id) -> (clicked: bool) {
+        k := rig_begin(rig)
+        if ui.scroll_col(k.ui, { id_override = list_id, width = ui.size_lp(300), height = ui.size_lp(200) }) {
+            ui.scroll_set_content(k.ui, list_id, { 300, 2000 })
+            sig := ui.interact(k.ui, row_id, { .Clickable })
+            clicked = sig.clicked
+            if ui.box(k.ui, .Col, { id_override = row_id, width = ui.size_lp(300), height = ui.size_lp(2000), flags = { .Clickable } }) {}
+        }
+        _ = rig_end(rig)
+        return clicked
+    }
+    _ = run_row_frame(rig, list_id, row_id)
+
+    base.event_push(&rig.events, { kind = .Mouse_Button, window = TEST_WINDOW, pointer_kind = .Touch, pointer_id = 7, mouse_button = .Left, is_down = true, pos_px = { 100, 150 } })
+    _ = run_row_frame(rig, list_id, row_id)
+    // First move crosses 6 lp slop; second move scrolls further and builds kinetic velocity.
+    base.event_push(&rig.events, { kind = .Mouse_Move, window = TEST_WINDOW, pointer_kind = .Touch, pointer_id = 7, pos_px = { 100, 130 } })
+    _ = run_row_frame(rig, list_id, row_id)
+    base.event_push(&rig.events, { kind = .Mouse_Move, window = TEST_WINDOW, pointer_kind = .Touch, pointer_id = 7, pos_px = { 100, 70 } })
+    _ = run_row_frame(rig, list_id, row_id)
+    off_drag, _, _, _ := ui.scroll_info(&rig.ui, list_id)
+    testing.expect(t, off_drag.y > off_end.y + 50.0, "touch drag should move scroll offset 1:1")
+
+    base.event_push(&rig.events, { kind = .Mouse_Button, window = TEST_WINDOW, pointer_kind = .Touch, pointer_id = 7, mouse_button = .Left, is_down = false, pos_px = { 100, 70 } })
+    drag_clicked := run_row_frame(rig, list_id, row_id)
+    testing.expect(t, !drag_clicked, "scrolling with touch must not also click the row underneath")
+    _ = run_row_frame(rig, list_id, row_id)
+    off_coast, _, _, _ := ui.scroll_info(&rig.ui, list_id)
+    testing.expect(t, off_coast.y > off_drag.y + 1.0, "touch release should coast with kinetic inertia")
+
+    // Clean touch tap (< 6 lp movement) still clicks the row normally.
+    ui.scroll_set_y(&rig.ui, list_id, 0)
+    _ = run_row_frame(rig, list_id, row_id)
+    base.event_push(&rig.events, { kind = .Mouse_Button, window = TEST_WINDOW, pointer_kind = .Touch, pointer_id = 8, mouse_button = .Left, is_down = true, pos_px = { 100, 100 } })
+    _ = run_row_frame(rig, list_id, row_id)
+    base.event_push(&rig.events, { kind = .Mouse_Button, window = TEST_WINDOW, pointer_kind = .Touch, pointer_id = 8, mouse_button = .Left, is_down = false, pos_px = { 100, 102 } })
+    tap_clicked := run_row_frame(rig, list_id, row_id)
+    testing.expect(t, tap_clicked, "clean touch tap should still click the row")
+}
+
+@(test)
+test_canvas_pinch_zooms_anchored_at_pointer :: proc(t: ^testing.T) {
+    rig := rig_make()
+    defer rig_destroy(rig)
+
+    view := ui.Canvas_View{ origin_world = { 0, 0 }, lp_per_unit = { 1.0, 1.0 } }
+    canvas_id := base.Id(0x3333_0001)
+
+    step_canvas :: proc(rig: ^Test_Rig, canvas_id: base.Id, view: ^ui.Canvas_View) {
+        k := rig_begin(rig)
+        _ = ui.canvas_input(k.ui, canvas_id, view, { lp_per_unit_min = 0.1, lp_per_unit_max = 10.0 })
+        _ = ui.push_box(k.ui, { id = canvas_id, flags = { .Clickable, .Draggable, .Takes_Wheel }, size = { ui.size_lp(600), ui.size_lp(400) } })
+        _ = rig_end(rig)
+    }
+
+    step_canvas(rig, canvas_id, &view)
+    anchor_px := [2]f32{ 300, 200 }
+    rig_move(rig, anchor_px)
+    step_canvas(rig, canvas_id, &view)
+
+    before_world := ui.canvas_world_from_px(ui.canvas_transform_make(view, { 0, 0, 600, 400 }, 1.0), anchor_px)
+    base.event_push(&rig.events, { kind = .Pinch, window = TEST_WINDOW, pointer_kind = .Touch, pos_px = anchor_px, pinch_scale = 1.5 })
+    step_canvas(rig, canvas_id, &view)
+
+    testing.expect(t, abs(view.lp_per_unit.x - 1.5) < 0.01 && abs(view.lp_per_unit.y - 1.5) < 0.01)
+    after_px := ui.canvas_px_from_world(ui.canvas_transform_make(view, { 0, 0, 600, 400 }, 1.0), before_world)
+    testing.expect(t, abs(after_px.x - anchor_px.x) < 0.5 && abs(after_px.y - anchor_px.y) < 0.5)
+}
+
+@(test)
 test_code_editor_typing_becomes_undo_steps :: proc(t: ^testing.T) {
     state: Code_Editor_State
     code_editor_init(&state, "")

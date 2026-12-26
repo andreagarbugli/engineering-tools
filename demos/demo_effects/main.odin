@@ -438,23 +438,14 @@ effects_frame :: proc(host: ^app.App, state: ^Effects_Demo_State, k: kit.Kit) {
 }
 
 main :: proc() {
-	host := new(app.App)
-	if !app.init(host, { width = ui.size_lp(1200), height = ui.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
+	host: app.App
+	if !app.init(&host, { width = ui.size_lp(1200), height = ui.size_lp(740), title = "Demo — Frosted & Liquid Glass Effects", options = { .Quit_On_Escape }, devtools = .Always }) {
 		fmt.eprintln("demo_effects: app.init failed")
 		return
 	}
-	when ODIN_OS != .JS {
-		defer {
-			app.shutdown(host)
-			free(host)
-		}
-	}
+	defer app.shutdown(&host)
 
-	state := new(Effects_Demo_State)
-	when ODIN_OS != .JS {
-		defer free(state)
-	}
-	state^ = Effects_Demo_State{
+	state := Effects_Demo_State{
 		backdrop_mode   = 0,
 		animate_bg      = true,
 		frost_blur_lp   = 11.0,
@@ -469,5 +460,5 @@ main :: proc() {
 	}
 	state.tex_photo, _ = gfx.image_load_from_bytes(&host.rhi, PHOTO_PNG)
 
-	app.run(host, state, { frame = effects_frame })
+	app.run(&host, &state, { frame = effects_frame })
 }

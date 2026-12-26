@@ -2,6 +2,7 @@ package platform
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import w32 "core:sys/windows"
 import "../base"
@@ -12,6 +13,13 @@ import "../base"
 
 _Native_Window :: struct {
     hwnd: w32.HWND,
+}
+
+@(private = "file")
+W32_Touch_Point :: struct {
+    pointer_id: u32,
+    pos_px:     [2]f32,
+    active:     bool,
 }
 
 _Window :: struct {
@@ -25,6 +33,8 @@ _Window :: struct {
     ime_caret_h:     i32,
     ime_caret_valid: bool,
     mouse_tracked:   bool, // WM_MOUSELEAVE is armed; Windows disarms it after each one
+    touches:         [2]W32_Touch_Point,
+    last_pinch_dist: f32,
 }
 
 _State :: struct {
@@ -232,6 +242,102 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
         base.event_push(&os.events, base.Event{ kind = .Mouse_Leave, window = handle })
         os.needs_redraw = true
 
+    case W32_WM_POINTERDOWN, W32_WM_POINTERUPDATE, W32_WM_POINTERUP, W32_WM_POINTERCAPTURECHANGED:
+        pointer_id   := u32(wparam & 0xFFFF)
+        pointer_type := w32.DWORD(0)
+        if !GetPointerType(w32.UINT(pointer_id), &pointer_type) ||
+           (pointer_type != W32_PT_TOUCH && pointer_type != W32_PT_PEN) {
+            result = w32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        } else {
+            p_kind    := base.Pointer_Kind.Touch if pointer_type == W32_PT_TOUCH else base.Pointer_Kind.Pen
+            screen_pt := w32.POINT{ x = w32.GET_X_LPARAM(lparam), y = w32.GET_Y_LPARAM(lparam) }
+            client_pt := screen_pt
+            w32.ScreenToClient(hwnd, &client_pt)
+            pos_px    := [2]f32{ f32(client_pt.x), f32(client_pt.y) }
+            scr_px    := [2]f32{ f32(screen_pt.x), f32(screen_pt.y) }
+
+            switch msg {
+            case W32_WM_POINTERDOWN:
+                if p_kind == .Touch {
+                    for &tp in win.touches {
+                        if !tp.active {
+                            tp = { pointer_id = pointer_id, pos_px = pos_px, active = true }
+                            break
+                        }
+                    }
+                    if win.touches[0].active && win.touches[1].active {
+                        diff := win.touches[1].pos_px - win.touches[0].pos_px
+                        win.last_pinch_dist = math.sqrt(diff.x * diff.x + diff.y * diff.y)
+                    }
+                }
+                base.event_push(&os.events, base.Event{
+                    kind          = .Mouse_Button,
+                    window        = handle,
+                    pointer_kind  = p_kind,
+                    pointer_id    = pointer_id,
+                    modifiers     = w32_current_modifiers(),
+                    is_down       = true,
+                    mouse_button  = .Left,
+                    pos_px        = pos_px,
+                    screen_pos_px = scr_px,
+                })
+
+            case W32_WM_POINTERUPDATE:
+                if p_kind == .Touch {
+                    for &tp in win.touches {
+                        if tp.active && tp.pointer_id == pointer_id {
+                            tp.pos_px = pos_px
+                            break
+                        }
+                    }
+                    if win.touches[0].active && win.touches[1].active {
+                        diff := win.touches[1].pos_px - win.touches[0].pos_px
+                        dist := math.sqrt(diff.x * diff.x + diff.y * diff.y)
+                        if win.last_pinch_dist > 4.0 && dist > 4.0 {
+                            mid := (win.touches[0].pos_px + win.touches[1].pos_px) * 0.5
+                            base.event_push(&os.events, base.Event{
+                                kind         = .Pinch,
+                                window       = handle,
+                                pointer_kind = .Touch,
+                                pos_px       = mid,
+                                pinch_scale  = dist / win.last_pinch_dist,
+                            })
+                        }
+                        win.last_pinch_dist = dist
+                    }
+                }
+                base.event_push(&os.events, base.Event{
+                    kind          = .Mouse_Move,
+                    window        = handle,
+                    pointer_kind  = p_kind,
+                    pointer_id    = pointer_id,
+                    modifiers     = w32_current_modifiers(),
+                    pos_px        = pos_px,
+                    screen_pos_px = scr_px,
+                })
+
+            case W32_WM_POINTERUP, W32_WM_POINTERCAPTURECHANGED:
+                if p_kind == .Touch {
+                    for &tp in win.touches {
+                        if tp.active && tp.pointer_id == pointer_id do tp.active = false
+                    }
+                    win.last_pinch_dist = 0
+                }
+                base.event_push(&os.events, base.Event{
+                    kind          = .Mouse_Button,
+                    window        = handle,
+                    pointer_kind  = p_kind,
+                    pointer_id    = pointer_id,
+                    modifiers     = w32_current_modifiers(),
+                    is_down       = false,
+                    mouse_button  = .Left,
+                    pos_px        = pos_px,
+                    screen_pos_px = scr_px,
+                })
+            }
+            os.needs_redraw = true
+        }
+
     case w32.WM_MOUSEMOVE:
         if !win.mouse_tracked {
             track := w32.TRACKMOUSEEVENT{ cbSize = size_of(w32.TRACKMOUSEEVENT), dwFlags = w32.TME_LEAVE, hwndTrack = hwnd }
@@ -382,7 +488,9 @@ w32_window_procedure :: proc "system" (hwnd: w32.HWND, msg: w32.UINT, wparam: w3
             win.capture_buttons = {}
             w32.ReleaseCapture()
         }
-        win.high_surrogate = 0
+        win.high_surrogate  = 0
+        win.touches         = {}
+        win.last_pinch_dist = 0
         base.event_push(&os.events, base.Event{
             kind   = .Focus_Lost,
             window = handle,

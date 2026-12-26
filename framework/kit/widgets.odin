@@ -1468,6 +1468,7 @@ tooltip_show :: proc(k: Kit) {
         tip.wait_s     = TOOLTIP_DELAY_S if is_warm else 0
         tip.wait_start = time.tick_now()
         tip.muted      = false
+        ui.animate_reset(ctx, base.Id(0x5449505f46414445), 0.35 if is_warm else 0.0)
     }
     if ctx.active_id != base.ID_NIL do tip.muted = true // Also while something is dragged over it
     if tip.id == base.ID_NIL || tip.muted do return
@@ -1504,7 +1505,7 @@ tooltip_show :: proc(k: Kit) {
 
     ui.push_parent(ctx, ui.BOX_ROOT)
     defer ui.pop_parent(ctx)
-    _ = ui.push_box(ctx, {
+    tip_box := ui.push_box(ctx, {
         id            = ui.id_from_string(ctx, "__tooltip"),
         flags         = { .Floating, .Draw_Background, .Draw_Border, .Draw_Shadow, .Draw_Text, .Clip_Children },
         layer         = ui.LAYER_COUNT - 1,
@@ -1512,6 +1513,8 @@ tooltip_show :: proc(k: Kit) {
         style         = style,
         text          = tip.text,
     })
+    fade_alpha := ui.animate_f32(ctx, base.Id(0x5449505f46414445), 1.0, 0.024, 0.0, 0.004)
+    ui.set_box_layer_opacity(ctx, tip_box, fade_alpha)
 }
 
 // =================================================================================================

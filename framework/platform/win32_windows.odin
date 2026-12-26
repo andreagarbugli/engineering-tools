@@ -102,6 +102,7 @@ foreign user32 {
         dwWakeMask:     w32.DWORD,
         dwFlags:        w32.DWORD,
     ) -> w32.DWORD ---
+    GetPointerType :: proc(pointerId: w32.UINT, pointerType: ^w32.DWORD) -> w32.BOOL ---
 }
 
 @(default_calling_convention = "system")
@@ -116,7 +117,13 @@ foreign imm32 {
 W32_SM_CXFRAME       :: 32
 W32_SM_CYFRAME       :: 33
 W32_SM_CXPADDEDBORDER :: 92
-W32_WM_NCMOUSELEAVE  :: 0x02A2
+W32_WM_NCMOUSELEAVE          :: 0x02A2
+W32_WM_POINTERUPDATE         :: 0x0245
+W32_WM_POINTERDOWN           :: 0x0246
+W32_WM_POINTERUP             :: 0x0247
+W32_WM_POINTERCAPTURECHANGED :: 0x024C
+W32_PT_TOUCH                 :: 2
+W32_PT_PEN                   :: 3
 W32_HTCLIENT         :: 1
 W32_HTCAPTION        :: 2
 W32_HTMAXBUTTON      :: 9
