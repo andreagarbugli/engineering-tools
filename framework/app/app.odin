@@ -17,7 +17,8 @@ LIVE_RESIZE_MIN_MS      :: 8.0    // Cap modal drag-resize redraws at ~120 Hz
 STARTUP_STEP_COUNT      :: 15     // After these, or when first idle, start-up is over
 DEVICE_RECOVER_TRY_MAX  :: 20
 DEVICE_RECOVER_WAIT_MS  :: 250
-DROP_WARNING_PRIMS      :: 160 // Room made for the warning itself
+DROP_WARNING_PRIMS      :: 160  // Room made for the warning itself
+FRAME_HASH_PRIM_MAX     :: u32(4096) // Skip hashing huge active canvas frames
 
 // Builds in which DevTools and its key work.
 Devtools_Access :: enum u8 {
@@ -83,6 +84,8 @@ App :: struct {
     frame_start_tick:      time.Tick,
     cpu_last_duration: time.Duration,
     frame_alloc_count: int, // Optional, for the HUD
+    last_frame_hash:       u64,
+    last_frame_hash_valid: bool,
 
     options:           Options,
     flags:             Flags,
@@ -154,8 +157,9 @@ recover_device :: proc(host: ^App) -> bool {
         if gfx.recreate(&host.rhi) {
             font.reset_glyph_atlas(&host.text)
             win := platform.window_get(&host.os, host.window)
-            win.needs_resize       = false
-            host.device_generation += 1
+            win.needs_resize           = false
+            host.last_frame_hash_valid = false
+            host.device_generation    += 1
             return true
         }
         time.sleep(DEVICE_RECOVER_WAIT_MS * time.Millisecond) // The driver may still be restarting
@@ -366,6 +370,7 @@ step :: proc(host: ^App) -> bool {
         }
     }
 
+    gfx.wait_for_frame(&host.rhi)
     free_all(context.temp_allocator)
     platform.pump_events(&host.os)
     base.input_begin_frame(&host.input, &host.os.events)
@@ -400,7 +405,8 @@ begin_frame :: proc(host: ^App) -> bool {
 
     if win.needs_resize {
         gfx.resize(&host.rhi, win.client_width_px, win.client_height_px)
-        win.needs_resize = false
+        win.needs_resize           = false
+        host.last_frame_hash_valid = false
     }
 
     now := time.tick_now()
@@ -427,6 +433,39 @@ begin_frame :: proc(host: ^App) -> bool {
 
     host.flags += { .In_Frame }
     return true
+}
+
+@(private = "file")
+frame_hash_mix :: #force_inline proc(h, v: u64) -> u64 {
+    x := (h ~ v) * 0xbf58476d1ce4e5b9
+    return x ~ (x >> 27)
+}
+
+@(private = "file", require_results)
+frame_visual_hash :: proc(host: ^App, width_px, height_px: i32) -> u64 {
+    h := u64(0xcbf29ce484222325)
+    h = frame_hash_mix(h, (u64(u32(width_px)) << 32) | u64(u32(height_px)))
+    h = frame_hash_mix(h, host.rhi.content_revision)
+    h = frame_hash_mix(h, (u64(u32(host.theme.ground)) << 32) | u64(transmute(u32)host.theme.text_gamma))
+    h = frame_hash_mix(h, (u64(host.prims.count) << 32) | u64(host.prims.root_count))
+    h = frame_hash_mix(h, u64(host.prims.layer_pass_count))
+
+    prims := base.prim_slice(&host.prims)
+    if len(prims) > 0 {
+        words := (cast([^]u64)raw_data(prims))[:len(prims) * (size_of(base.Primitive_Instance) / size_of(u64))]
+        for w in words do h = frame_hash_mix(h, w)
+    }
+    passes := base.prim_layer_passes(&host.prims)
+    for &p in passes {
+        h = frame_hash_mix(h, (u64(p.first_prim) << 32) | u64(p.prim_count))
+        h = frame_hash_mix(h, (u64(transmute(u32)p.rect_px.x_px) << 32) | u64(transmute(u32)p.rect_px.y_px))
+        h = frame_hash_mix(h, (u64(transmute(u32)p.rect_px.width_px) << 32) | u64(transmute(u32)p.rect_px.height_px))
+        h = frame_hash_mix(h, (u64(transmute(u32)p.radii_px.x) << 32) | u64(transmute(u32)p.radii_px.y))
+        h = frame_hash_mix(h, (u64(transmute(u32)p.radii_px.z) << 32) | u64(transmute(u32)p.radii_px.w))
+        h = frame_hash_mix(h, (u64(transmute(u32)p.opacity) << 32) | u64(p.composite_idx))
+        h = frame_hash_mix(h, u64(u16(p.parent_pass)))
+    }
+    return h
 }
 
 end_frame :: proc(host: ^App, sync_interval: u32 = 1) {
@@ -467,6 +506,22 @@ end_frame :: proc(host: ^App, sync_interval: u32 = 1) {
     platform.set_cursor(&host.os, host.ui.desired_cursor)
 
     font.flush_atlas(&host.text)
+
+    // Skip GPU submission & Present when nothing visual changed (e.g. moving mouse over static pixels).
+    can_hash := host.prims.count <= FRAME_HASH_PRIM_MAX
+    cur_hash := frame_visual_hash(host, win.client_width_px, win.client_height_px) if can_hash else u64(0)
+    can_skip := can_hash &&
+        host.last_frame_hash_valid &&
+        cur_hash == host.last_frame_hash &&
+        .Window_Shown in host.flags &&
+        .In_Live_Resize not_in host.flags &&
+        !host.debug_hud.force_redraw
+    if can_skip {
+        host.cpu_last_duration = time.tick_diff(host.frame_start_tick, time.tick_now())
+        host.flags -= { .In_Frame }
+        return
+    }
+
     gfx.set_clear_color(&host.rhi, base.color_to_f32(host.theme.ground))
     gfx.set_text_gamma(&host.rhi, host.theme.text_gamma)
     gfx.submit_buffer(&host.rhi, &host.prims, win.client_width_px, win.client_height_px)
@@ -483,10 +538,14 @@ end_frame :: proc(host: ^App, sync_interval: u32 = 1) {
     host.flags -= { .In_Frame }
     switch gfx.present(&host.rhi, sync_interval) {
     case .Ok:
+        host.last_frame_hash       = cur_hash
+        host.last_frame_hash_valid = can_hash
     case .Occluded:
+        host.last_frame_hash_valid = false
         // No vsync to wait for: without this an animation behind a locked screen spins a core.
         _ = platform.wait_events(&host.os, OCCLUDED_WAIT_MS)
     case .Device_Lost:
+        host.last_frame_hash_valid = false
         host.os.needs_redraw = true // The next begin_frame rebuilds the device
     }
 

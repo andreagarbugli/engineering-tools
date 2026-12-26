@@ -619,6 +619,7 @@ glyph_atlas_upload_rect :: proc(
     gl.PixelStorei(gl.UNPACK_ROW_LENGTH, i32(row_pitch_bytes))
     gl.TexSubImage2D(gl.TEXTURE_2D, 0, i32(x_px), i32(y_px), i32(width_px), i32(height_px), gl.RED, gl.UNSIGNED_BYTE, pixels)
     gl.PixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+    rhi.content_revision += 1
 }
 
 @(private = "file")
@@ -638,6 +639,14 @@ gl45_render_to_fbo :: proc(
         rhi.viewport_h_px = height_px
     }
 
+    gl.BindFramebuffer(gl.FRAMEBUFFER, fbo)
+    gl.Viewport(0, 0, width_px, height_px)
+    gl.Enable(gl.SCISSOR_TEST)
+    gl.Scissor(0, 0, width_px, height_px)
+    clear_rgba := clear_override.? or_else rhi.clear_color
+    gl.ClearColor(clear_rgba.r, clear_rgba.g, clear_rgba.b, clear_rgba.a)
+    gl.Clear(gl.COLOR_BUFFER_BIT)
+
     slot_idx: u32
     slot:     ^GL45_Timer_Slot
     use_timer := false
@@ -648,14 +657,6 @@ gl45_render_to_fbo :: proc(
         use_timer = !slot.in_flight && slot.start_query != 0
         if use_timer do gl.QueryCounter(slot.start_query, gl.TIMESTAMP)
     }
-
-    gl.BindFramebuffer(gl.FRAMEBUFFER, fbo)
-    gl.Viewport(0, 0, width_px, height_px)
-    gl.Enable(gl.SCISSOR_TEST)
-    gl.Scissor(0, 0, width_px, height_px)
-    clear_rgba := clear_override.? or_else rhi.clear_color
-    gl.ClearColor(clear_rgba.r, clear_rgba.g, clear_rgba.b, clear_rgba.a)
-    gl.Clear(gl.COLOR_BUFFER_BIT)
 
     if record_timer {
         rhi.frame_draw_count     = 0
@@ -883,6 +884,7 @@ submit_to_texture :: proc(
     assert(entry.fbo != 0, "submit_to_texture requires Texture_Desc.render_target = true")
     gl45_render_to_fbo(rhi, entry.fbo, prims, i32(entry.width_px), i32(entry.height_px), record_timer = false, clear_override = clear_rgba)
     gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+    rhi.content_revision += 1
 }
 
 @(private, require_results)
@@ -903,6 +905,10 @@ readback_offscreen_rgba8 :: proc(
     gl.ReadPixels(0, 0, width_px, height_px, gl.RGBA, gl.UNSIGNED_BYTE, raw_data(out_rgba8))
     gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
     return true
+}
+
+wait_for_frame :: proc(rhi: ^State) {
+    _ = rhi
 }
 
 @(require_results)
@@ -963,6 +969,7 @@ texture_create :: proc(rhi: ^State, desc: Texture_Desc) -> (handle: Texture_Hand
         render_target = desc.render_target,
         in_use        = true,
     }
+    rhi.content_revision += 1
     return texture_handle_make(free_slot, next_gen), true
 }
 
@@ -974,6 +981,7 @@ texture_update :: proc(rhi: ^State, handle: Texture_Handle, rgba8_pixels: []u8) 
     gl.BindTexture(gl.TEXTURE_2D, entry.texture)
     gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.TexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, i32(entry.width_px), i32(entry.height_px), gl.RGBA, gl.UNSIGNED_BYTE, raw_data(rgba8_pixels))
+    rhi.content_revision += 1
 }
 
 texture_destroy :: proc(rhi: ^State, handle: Texture_Handle) {
@@ -984,6 +992,7 @@ texture_destroy :: proc(rhi: ^State, handle: Texture_Handle) {
     if entry.texture != 0 do gl.DeleteTextures(1, &entry.texture)
     saved_gen := entry.generation
     entry^ = GL45_Texture_Slot{ generation = saved_gen }
+    rhi.content_revision += 1
 }
 
 @(require_results)

@@ -86,6 +86,9 @@ _State :: struct {
     device_context:          ^d3d11.IDeviceContext,
     dxgi_swapchain:          ^dxgi.ISwapChain1,
     swapchain_rtv:           ^d3d11.IRenderTargetView,
+    swapchain_flags:         dxgi.SWAP_CHAIN,
+    frame_latency_waitable:  w32.HANDLE,
+    frame_wait_pending:      bool,
 
     prim_vertex_shader:      ^d3d11.IVertexShader,
     prim_pixel_shader:       ^d3d11.IPixelShader,
@@ -596,6 +599,7 @@ init :: proc(
     hr = rhi.dxgi_adapter->GetParent(dxgi.IFactory2_UUID, cast(^rawptr)&rhi.dxgi_factory)
     assert(hr >= 0)
 
+    swapchain_flags := dxgi.SWAP_CHAIN{ .FRAME_LATENCY_WAITABLE_OBJECT }
     swapchain_desc := dxgi.SWAP_CHAIN_DESC1{
         Format      = .R8G8B8A8_UNORM, // Not sRGB: blends match the browser goldens
         SampleDesc  = { Count = 1 },
@@ -603,11 +607,27 @@ init :: proc(
         BufferCount = 2,
         SwapEffect  = .FLIP_DISCARD,
         Scaling     = .NONE,
+        Flags       = swapchain_flags,
     }
     hr = rhi.dxgi_factory->CreateSwapChainForHwnd(rhi.device, native_window.hwnd, &swapchain_desc, nil, nil, &rhi.dxgi_swapchain)
     if hr < 0 {
+        // Fallback if waitable swapchain flag is unsupported by an older driver.
+        swapchain_flags = {}
+        swapchain_desc.Flags = {}
+        hr = rhi.dxgi_factory->CreateSwapChainForHwnd(rhi.device, native_window.hwnd, &swapchain_desc, nil, nil, &rhi.dxgi_swapchain)
+    }
+    if hr < 0 {
         fmt.eprintfln("CreateSwapChainForHwnd failed: 0x%08x", u32(hr))
         return false
+    }
+    rhi.swapchain_flags = swapchain_flags
+    if .FRAME_LATENCY_WAITABLE_OBJECT in swapchain_flags {
+        sc2: ^dxgi.ISwapChain2
+        if rhi.dxgi_swapchain->QueryInterface(dxgi.ISwapChain2_UUID, cast(^rawptr)&sc2) >= 0 && sc2 != nil {
+            defer sc2->Release()
+            _ = sc2->SetMaximumFrameLatency(1)
+            rhi.frame_latency_waitable = sc2->GetFrameLatencyWaitableObject()
+        }
     }
 
     rhi.dxgi_factory->MakeWindowAssociation(native_window.hwnd, { .NO_ALT_ENTER })
@@ -776,6 +796,7 @@ shutdown :: proc(rhi: ^State) {
     if rhi.prim_glass_pixel_shader != nil do rhi.prim_glass_pixel_shader->Release()
     if rhi.prim_pixel_shader != nil       do rhi.prim_pixel_shader->Release()
     if rhi.prim_vertex_shader != nil      do rhi.prim_vertex_shader->Release()
+    if rhi.frame_latency_waitable != nil  do w32.CloseHandle(rhi.frame_latency_waitable)
     if rhi.swapchain_rtv != nil           do rhi.swapchain_rtv->Release()
     if rhi.dxgi_swapchain != nil          do rhi.dxgi_swapchain->Release()
     if rhi.dxgi_factory != nil            do rhi.dxgi_factory->Release()
@@ -796,7 +817,7 @@ backend_resize :: proc(rhi: ^State, width_px, height_px: i32) {
         rhi.swapchain_rtv = nil
     }
 
-    hr := rhi.dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, {})
+    hr := rhi.dxgi_swapchain->ResizeBuffers(0, u32(width_px), u32(height_px), .UNKNOWN, rhi.swapchain_flags)
     if !check(rhi, hr) {
         assert(rhi.device_lost, "ResizeBuffers failed")
         return
@@ -935,6 +956,7 @@ glyph_atlas_upload_rect :: proc(
         back   = 1,
     }
     rhi.device_context->UpdateSubresource(rhi.glyph_atlas_texture, 0, &box, pixels, row_pitch_bytes, 0)
+    rhi.content_revision += 1
 }
 
 // Rewritten every frame, so there is nothing to copy.
@@ -985,6 +1007,15 @@ render_to_rtv :: proc(
     assert(rhi != nil && rhi.device_context != nil && rtv != nil)
     assert(width_px > 0 && height_px > 0)
 
+    // Textures drawn to must not be bound for reading.
+    null_srvs := [2]^d3d11.IShaderResourceView{ nil, nil }
+    rhi.device_context->PSSetShaderResources(2, 2, &null_srvs[0])
+
+    rtv_target := rtv
+    rhi.device_context->OMSetRenderTargets(1, &rtv_target, nil)
+    clear_rgba := clear_override.? or_else rhi.clear_color
+    rhi.device_context->ClearRenderTargetView(rtv, &clear_rgba)
+
     slot_idx: u32
     slot:     ^D3D11_Timer_Slot
     use_timer := false
@@ -998,15 +1029,6 @@ render_to_rtv :: proc(
             rhi.device_context->End(slot.start)
         }
     }
-
-    // Textures drawn to must not be bound for reading.
-    null_srvs := [2]^d3d11.IShaderResourceView{ nil, nil }
-    rhi.device_context->PSSetShaderResources(2, 2, &null_srvs[0])
-
-    rtv_target := rtv
-    rhi.device_context->OMSetRenderTargets(1, &rtv_target, nil)
-    clear_rgba := clear_override.? or_else rhi.clear_color
-    rhi.device_context->ClearRenderTargetView(rtv, &clear_rgba)
 
     mapped: d3d11.MAPPED_SUBRESOURCE
     {
@@ -1303,6 +1325,7 @@ submit_to_texture :: proc(
 
     render_to_rtv(rhi, entry.rtv, prims, i32(entry.width_px), i32(entry.height_px), record_timer = false)
     rhi.device_context->OMSetRenderTargets(0, nil, nil)
+    rhi.content_revision += 1
 }
 
 // Renders offscreen and copies RGBA8 pixels into `out_rgba8` (len >= width_px * height_px * 4).
@@ -1354,6 +1377,13 @@ readback_offscreen_rgba8 :: proc(
     return true
 }
 
+// Sleeps until DXGI releases a swapchain back buffer so input is sampled right before VSync.
+wait_for_frame :: proc(rhi: ^State) {
+    if rhi == nil || rhi.device_lost || rhi.frame_latency_waitable == nil || !rhi.frame_wait_pending do return
+    _ = w32.WaitForSingleObjectEx(rhi.frame_latency_waitable, 100, false)
+    rhi.frame_wait_pending = false
+}
+
 @(require_results)
 present :: proc(rhi: ^State, sync_interval: u32) -> Present_Result {
     assert(rhi != nil && rhi.dxgi_swapchain != nil)
@@ -1364,6 +1394,7 @@ present :: proc(rhi: ^State, sync_interval: u32) -> Present_Result {
         assert(rhi.device_lost, "Present failed")
         return .Device_Lost
     }
+    if rhi.frame_latency_waitable != nil do rhi.frame_wait_pending = true
     return .Ok
 }
 
@@ -1442,6 +1473,7 @@ texture_create :: proc(rhi: ^State, desc: Texture_Desc) -> (handle: Texture_Hand
         filter     = desc.filter,
         in_use     = true,
     }
+    rhi.content_revision += 1
     ok = true
     return texture_handle_make(free_slot, next_gen), true
 }
@@ -1452,6 +1484,7 @@ texture_update :: proc(rhi: ^State, handle: Texture_Handle, rgba8_pixels: []u8) 
     entry := &rhi.textures[slot_idx]
     assert(len(rgba8_pixels) >= int(entry.width_px) * int(entry.height_px) * 4)
     rhi.device_context->UpdateSubresource(entry.texture, 0, nil, raw_data(rgba8_pixels), entry.width_px * 4, 0)
+    rhi.content_revision += 1
 }
 
 texture_destroy :: proc(rhi: ^State, handle: Texture_Handle) {
@@ -1463,6 +1496,7 @@ texture_destroy :: proc(rhi: ^State, handle: Texture_Handle) {
     if entry.texture != nil do entry.texture->Release()
     saved_gen := entry.generation
     entry^ = D3D11_Texture_Slot{ generation = saved_gen } // Keeps old handles invalid
+    rhi.content_revision += 1
 }
 
 @(require_results)

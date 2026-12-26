@@ -21,6 +21,7 @@ import "../base"
 //   submit_to_texture(rhi, handle, prims, clear_rgba)
 //   readback_offscreen_rgba8(rhi, prims, w, h, out_rgba8) -> bool   (private; used by image.odin capture_png)
 //   present(rhi, sync_interval) -> Present_Result
+//   wait_for_frame(rhi)                                        Wait for swapchain frame slot before sampling input
 //   gpu_wait_last_ms(rhi) -> (ms: f32, ok: bool)
 //   texture_create / texture_update / texture_destroy / texture_slot / texture_info / texture_prim_flags / texture_live_count
 // =================================================================================================
@@ -45,6 +46,7 @@ State :: struct {
     frame_draw_count:     u32,
     frame_instance_count: u32,
     frame_scene_copies:   u32,
+    content_revision:     u64, // Bumped on texture/atlas/render-target writes so unchanged-frame skip stays exact
     gpu_last_ms:          f32,
     device_lost:          bool, // Nothing draws until recreate()
     is_software:          bool, // The CPU draws
